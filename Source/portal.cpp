@@ -5,6 +5,7 @@
  */
 #include "portal.h"
 
+#include "levels/town_data.h"
 #include "lighting.h"
 #include "missiles.h"
 #include "multi.h"
