@@ -172,7 +172,8 @@ void DrawPartyMemberInfoPanel(const Surface &out)
 
 			// Get the players remaining life
 			// If the player is using mana shield change the color
-			const int lifeTicks = ((player._pHitPoints.raw() * PortraitFrameSize.width) + (player._pMaxHP.raw() / 2)) / player._pMaxHP.raw();
+			// A player who just joined can be drawn before its first packet header carried its maximum life (0 here)
+			const int lifeTicks = player._pMaxHP.raw() > 0 ? ((player._pHitPoints.raw() * PortraitFrameSize.width) + (player._pMaxHP.raw() / 2)) / player._pMaxHP.raw() : 0;
 			const uint8_t hpBarColor = (player.pManaShield) ? PAL8_YELLOW + 5 : PAL8_RED + 4;
 			// Now draw the characters remaining life
 			DrawBar(gameScreen, { pos, { lifeTicks, HealthBarHeight } }, hpBarColor);
