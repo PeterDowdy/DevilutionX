@@ -19,15 +19,23 @@ inline constexpr uint8_t TristramTownId = 0;
 inline constexpr int MinModTownId = 1;
 inline constexpr int MaxTownId = 255;
 
-/** @brief Town portal spell anchor slots; must match MAXPORTAL in portal.h. */
-inline constexpr size_t NumTownPortalSlots = 4;
+/** @brief Town portal spell anchor slots; must match MAXPORTAL in portal.h (one per player, checked in portal.cpp). */
+inline constexpr size_t NumTownPortalSlots = 8;
 
-/** @brief Legacy positions for town portal missiles (one per player slot). */
+/**
+ * @brief Positions for town portal missiles (one per player slot). Players 1-4 keep the legacy spots (57..63, 40);
+ * players 5-8 are three rows further south (57..63, 43), where the squares and the arrival squares one down and
+ * right are open floor.
+ */
 inline constexpr std::array<Point, NumTownPortalSlots> DefaultTristramPortalPositions = { {
 	Point { 57, 40 },
 	Point { 59, 40 },
 	Point { 61, 40 },
 	Point { 63, 40 },
+	Point { 57, 43 },
+	Point { 59, 43 },
+	Point { 61, 43 },
+	Point { 63, 43 },
 } };
 
 /**
