@@ -99,6 +99,9 @@ endif()
 if(NOT UNPACKED_MPQS)
   list(APPEND standalone_tests pcx_to_clx_test)
 endif()
+if(NOT NONET AND NOT DISABLE_TCP)
+  list(APPEND tests dvlnet_connection_test)
+endif()
 set(benchmarks
   clx_render_benchmark
   crawl_benchmark
