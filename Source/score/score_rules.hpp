@@ -32,9 +32,12 @@ constexpr size_t NumRanks = 3;
 constexpr uint8_t NoRow = 0xFF;
 constexpr uint8_t NoSlot = 0xFF;
 constexpr uint8_t NoFamily = 0xFF;
+constexpr uint8_t NoHeroClass = 0xFF;
 constexpr uint16_t NoUnique = 0xFFFF;
+constexpr uint16_t DiabloUnique = 0xFFFE;
 /** Rows are indexed by uint8_t; one is kept free for NoRow. */
 constexpr size_t MaxRows = 254;
+constexpr size_t MaxUniqueKills = 64;
 
 /** The game's point values: the host's [Scoring] ini section, read once when the game is created. A value of 0 switches that rule off. */
 struct ScoreValues {
@@ -74,6 +77,8 @@ struct ScoreRow {
 	std::string name;
 	/** The connected player slot, or NoSlot when the player has left. */
 	uint8_t slot = NoSlot;
+	/** HeroClass of the player (kept even after they leave), or NoHeroClass if unknown. */
+	uint8_t heroClass = NoHeroClass;
 	int32_t banked = 0;
 	uint32_t gold = 0;
 	uint16_t pvpKills = 0;
@@ -82,6 +87,8 @@ struct ScoreRow {
 	uint16_t identified = 0;
 	/** Kills per monster family, indexed by family. */
 	std::vector<uint16_t> family;
+	/** Unique monsters killed by this row (indices into UniqueMonstersData, or DiabloUnique for Diablo). */
+	std::vector<uint16_t> uniqueKills;
 };
 
 uint32_t AwardCount(const ScoreRow &row, Award award);
@@ -188,6 +195,8 @@ struct AwardMsg {
 	uint8_t flags = 0;
 	/** AddRow / Seat: the slot. */
 	uint8_t slot = NoSlot;
+	/** AddRow / Seat: the hero class, or NoHeroClass. */
+	uint8_t heroClass = NoHeroClass;
 	/** Kill: banked points to row. PlayerKill: banked points moved from row2 to row. */
 	int16_t banked = 0;
 	/** Kill: monster key. Gold: amount. Identified: seed. Final: EndReason. */

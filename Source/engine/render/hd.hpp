@@ -189,6 +189,7 @@
 
 #include "engine/clx_sprite.hpp"
 #include "engine/point.hpp"
+#include "engine/rectangle.hpp"
 #include "engine/surface.hpp"
 
 struct SDL_Surface;
@@ -642,6 +643,13 @@ public:
 	FoliageScope(const FoliageScope &) = delete;
 	FoliageScope &operator=(const FoliageScope &) = delete;
 };
+
+/**
+ * Draws an RGBA PNG from the active HD pack (loose file or .hdpk archive) into ``dest`` (in ``out``'s coordinates),
+ * compositing crisply at native HD resolution during Present(). Cached by ``packPath``; returns false if HD is off or
+ * the image is not found in the pack.
+ */
+bool DrawPackIcon(const Surface &out, std::string_view packPath, Rectangle dest);
 
 /**
  * Composes the HD frame from ``palSurface`` and draws it with ``renderer`` (when not null).

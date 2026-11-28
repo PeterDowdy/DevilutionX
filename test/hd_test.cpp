@@ -3920,5 +3920,68 @@ TEST(HdTest, AnArchiveIsReadFromManyThreadsAtOnce)
 	fs::remove_all(dir);
 }
 
+TEST(HdTest, DrawPackIconCompositesCrisplyAndFallsBackWhenMissing)
+{
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_pack_icon_test";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	std::array<SDL_Color, 256> colors = Palette();
+	colors[255] = { 255, 255, 255, 255 }; // full-bright palette entry so FadeLevel == 256 (un-faded)
+	{
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		// Write a 16x16 RGBA icon: left half opaque gold, right half transparent.
+		const fs::path iconPath = pack / "ui/score/award/gold.png";
+		fs::create_directories(iconPath.parent_path());
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 32, SDL_PIXELFORMAT_ARGB8888);
+		for (int y = 0; y < 16; ++y) {
+			for (int x = 0; x < 16; ++x) {
+				static_cast<uint32_t *>(s->pixels)[y * (s->pitch / 4) + x] = x < 8 ? 0xFFDC961EU : 0x00000000U;
+			}
+		}
+		IMG_SavePNG(s, iconPath.string().c_str());
+		SDL_FreeSurface(s);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 32, 16, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, BackgroundIndex);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	// Missing icon returns false cleanly.
+	EXPECT_FALSE(hd::DrawPackIcon(out, "ui/score/award/does-not-exist.png", { { 0, 0 }, { 8, 8 } }));
+	// Existing icon returns true and queues for Present().
+	EXPECT_TRUE(hd::DrawPackIcon(out, "ui/score/award/gold.png", { { 4, 2 }, { 8, 8 } }));
+	hd::Present(nullptr, pal);
+
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+	// At scale 2, dest (4, 2, 8, 8) maps to HD pixels [8..24) x [4..20).
+	// Left half [8..16) is opaque (220, 150, 30); right half [16..24) is transparent -> Background (100, 100, 100).
+	ExpectColor(At(frame, 10, 10), 220, 150, 30, "opaque half of pack icon");
+	ExpectColor(At(frame, 20, 10), Background.r, Background.g, Background.b, "transparent half of pack icon");
+	ExpectColor(At(frame, 2, 2), Background.r, Background.g, Background.b, "outside pack icon");
+	SDL_FreeSurface(frame);
+
+	// Next Present without DrawPackIcon does not redraw stale icon.
+	fs::remove_all(dump);
+	fs::create_directories(dump);
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame2 = LoadFrame(dump);
+	ASSERT_NE(frame2, nullptr);
+	ExpectColor(At(frame2, 10, 10), Background.r, Background.g, Background.b, "cleared after previous Present");
+	SDL_FreeSurface(frame2);
+
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
 } // namespace
 } // namespace devilution

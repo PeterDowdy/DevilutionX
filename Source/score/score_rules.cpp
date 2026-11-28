@@ -125,7 +125,7 @@ private:
 	size_t pos_ = 0;
 };
 
-constexpr uint8_t TableFormatVersion = 1;
+constexpr uint8_t TableFormatVersion = 2;
 constexpr size_t MaxNameLength = 32;
 
 bool ValidRow(const ScoreTable &table, uint8_t row)
@@ -398,6 +398,7 @@ bool ApplyAward(ScoreTable &table, const AwardMsg &award)
 		ScoreRow row;
 		row.name = award.name.substr(0, MaxNameLength);
 		row.slot = award.slot;
+		row.heroClass = award.heroClass;
 		row.family.assign(table.familyCount, 0);
 		table.rows.push_back(std::move(row));
 		return true;
@@ -410,6 +411,8 @@ bool ApplyAward(ScoreTable &table, const AwardMsg &award)
 				other.slot = NoSlot;
 		}
 		table.rows[award.row].slot = award.slot;
+		if (award.heroClass != NoHeroClass)
+			table.rows[award.row].heroClass = award.heroClass;
 		return true;
 	case AwardKind::Kill:
 		SortedInsert(table.doneMonsters, award.value, MaxDoneMonsters);
@@ -423,6 +426,13 @@ bool ApplyAward(ScoreTable &table, const AwardMsg &award)
 				SaturatingAdd(row.kills, 1);
 				if (award.family < row.family.size())
 					SaturatingAdd(row.family[award.family], 1);
+			}
+			if ((award.flags & ClaimDiablo) != 0) {
+				if (row.uniqueKills.size() < MaxUniqueKills)
+					row.uniqueKills.push_back(DiabloUnique);
+			} else if ((award.flags & ClaimUnique) != 0 && award.uniqueIdx != NoUnique) {
+				if (row.uniqueKills.size() < MaxUniqueKills)
+					row.uniqueKills.push_back(award.uniqueIdx);
 			}
 			row.banked += award.banked;
 		}
@@ -699,6 +709,7 @@ std::vector<uint8_t> SerializeTable(const ScoreTable &table)
 		for (size_t i = 0; i < len; i++)
 			w.u8(static_cast<uint8_t>(row.name[i]));
 		w.u8(row.slot);
+		w.u8(row.heroClass);
 		w.u32(static_cast<uint32_t>(row.banked));
 		w.u32(row.gold);
 		w.u16(row.pvpKills);
@@ -707,6 +718,10 @@ std::vector<uint8_t> SerializeTable(const ScoreTable &table)
 		w.u16(row.identified);
 		for (size_t f = 0; f < table.familyCount; f++)
 			w.u16(f < row.family.size() ? row.family[f] : 0);
+		const size_t ulen = std::min(row.uniqueKills.size(), MaxUniqueKills);
+		w.u8(static_cast<uint8_t>(ulen));
+		for (size_t u = 0; u < ulen; u++)
+			w.u16(row.uniqueKills[u]);
 	}
 	w.set(table.doneMonsters);
 	w.set(table.secondHand);
@@ -745,6 +760,7 @@ std::optional<ScoreTable> DeserializeTable(const uint8_t *data, size_t size)
 			return std::nullopt;
 		row.name.assign(reinterpret_cast<const char *>(name), len);
 		row.slot = r.u8();
+		row.heroClass = r.u8();
 		row.banked = static_cast<int32_t>(r.u32());
 		row.gold = r.u32();
 		row.pvpKills = r.u16();
@@ -754,6 +770,12 @@ std::optional<ScoreTable> DeserializeTable(const uint8_t *data, size_t size)
 		row.family.resize(table.familyCount);
 		for (uint16_t &count : row.family)
 			count = r.u16();
+		const uint8_t ulen = r.u8();
+		if (ulen > MaxUniqueKills)
+			return std::nullopt;
+		row.uniqueKills.resize(ulen);
+		for (uint16_t &u : row.uniqueKills)
+			u = r.u16();
 	}
 	if (!r.ok || (table.endRow != NoRow && table.endRow >= table.rows.size()))
 		return std::nullopt;

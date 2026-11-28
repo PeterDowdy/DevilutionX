@@ -474,5 +474,52 @@ TEST(ScoreRules, SerializeRoundTrip)
 	EXPECT_FALSE(DeserializeTable(bytes.data(), bytes.size() - 1).has_value());
 }
 
+TEST(ScoreRules, HeroClassAndUniqueKillsRoundTrip)
+{
+	ScoreTable table = MakeTable({}, Families);
+	AwardMsg add0;
+	add0.kind = AwardKind::AddRow;
+	add0.row = 0;
+	add0.slot = 0;
+	add0.heroClass = 0; // Warrior
+	add0.name = "Anna";
+	ASSERT_TRUE(ApplyAward(table, add0));
+
+	AwardMsg add1;
+	add1.kind = AwardKind::AddRow;
+	add1.row = 1;
+	add1.slot = 1;
+	add1.heroClass = 2; // Sorcerer
+	add1.name = "Bo";
+	ASSERT_TRUE(ApplyAward(table, add1));
+
+	Claim uniqueKill = KillClaim(0, 10, 1, ClaimCounted | ClaimUnique, 2);
+	uniqueKill.uniqueIdx = 7;
+	RunClaim(table, uniqueKill);
+
+	Claim secondUnique = KillClaim(0, 11, 2, ClaimCounted | ClaimUnique, 3);
+	secondUnique.uniqueIdx = 19;
+	RunClaim(table, secondUnique);
+
+	Claim diabloKill = KillClaim(1, 0, NoFamily, ClaimCounted | ClaimDiablo, 16);
+	RunClaim(table, diabloKill);
+
+	EXPECT_EQ(table.rows[0].heroClass, 0);
+	EXPECT_EQ(table.rows[1].heroClass, 2);
+	EXPECT_EQ(table.rows[0].uniqueKills, (std::vector<uint16_t> { 7, 19 }));
+	EXPECT_EQ(table.rows[1].uniqueKills, (std::vector<uint16_t> { DiabloUnique }));
+
+	// Player 0 leaves: heroClass and uniqueKills stay intact.
+	table.rows[0].slot = NoSlot;
+
+	const auto bytes = SerializeTable(table);
+	const auto back = DeserializeTable(bytes.data(), bytes.size());
+	ASSERT_TRUE(back.has_value());
+	EXPECT_EQ(back->rows[0].heroClass, 0);
+	EXPECT_EQ(back->rows[1].heroClass, 2);
+	EXPECT_EQ(back->rows[0].uniqueKills, (std::vector<uint16_t> { 7, 19 }));
+	EXPECT_EQ(back->rows[1].uniqueKills, (std::vector<uint16_t> { DiabloUnique }));
+}
+
 } // namespace
 } // namespace devilution::score

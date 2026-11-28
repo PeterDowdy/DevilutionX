@@ -342,6 +342,24 @@ struct Overlay {
 };
 std::vector<Overlay> Overlays;
 
+/** Cached RGBA PNG icons loaded on demand from the active HD pack (loose files or .hdpk archives). */
+struct PackIcon {
+	int w = 0;
+	int h = 0;
+	std::vector<uint32_t> px; ///< ARGB8888; empty when negatively cached (not found)
+};
+std::unordered_map<std::string, PackIcon> PackIcons;
+
+/** One UI icon queued via DrawPackIcon for compositing at native HD resolution in Compose(). */
+struct QueuedIcon {
+	const PackIcon *icon = nullptr;
+	int x = 0; ///< PalSurface coordinates
+	int y = 0;
+	int w = 0;
+	int h = 0;
+};
+std::vector<QueuedIcon> QueuedIcons;
+
 std::vector<uint32_t> Frame;
 SDL_Texture *FrameTexture = nullptr;
 int TextureW = 0;
@@ -976,6 +994,7 @@ bool EnsurePlane()
 		PlaneHeight = Target->h;
 		Plane.assign(static_cast<size_t>(PlanePitch) * PlaneHeight, PixelProvenance {});
 		Overlays.clear();
+		QueuedIcons.clear();
 		if (FreeSilhouette || !BehindProv.empty()) {
 			BehindProv.assign(Plane.size(), PixelProvenance {});
 			BehindIdx.assign(Plane.size(), 0);
@@ -2172,6 +2191,160 @@ void Collect()
 	}
 }
 
+/** Loads an RGBA PNG icon from the active HD pack (loose file or .hdpk archive) and caches it by packPath. */
+const PackIcon *LoadPackIcon(std::string_view packPath)
+{
+	std::string key(packPath);
+	const auto [it, inserted] = PackIcons.try_emplace(key);
+	PackIcon &icon = it->second;
+	if (!inserted)
+		return icon.w > 0 ? &icon : nullptr;
+
+	const std::string path = PathOf(key);
+	SDL_Surface *loaded = nullptr;
+	if (LooseAllowed(key) && FileExists(path)) {
+		loaded = LoadPng(path, nullptr);
+	} else {
+		const Archive *archive = nullptr;
+		Archive::Entry entry;
+		std::vector<uint8_t> bytes;
+		if (ArchiveEntry(key, archive, entry) && archive->Read(entry, bytes)) {
+			if (entry.codec == Archive::Img8) {
+				Img8Image pic;
+				if (ParseImg8(bytes, pic)) {
+					icon.w = static_cast<int>(pic.width);
+					icon.h = static_cast<int>(pic.height);
+					const size_t count = static_cast<size_t>(pic.width) * pic.height;
+					icon.px.resize(count);
+					for (size_t i = 0; i < count; ++i)
+						icon.px[i] = pic.Colour(pic.indices[i]);
+				}
+			} else {
+				loaded = LoadPng(path, &bytes);
+			}
+		}
+	}
+	if (loaded != nullptr) {
+		SDL_Surface *argb = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_ARGB8888, 0);
+		SDL_FreeSurface(loaded);
+		if (argb != nullptr) {
+			icon.w = argb->w;
+			icon.h = argb->h;
+			icon.px.resize(static_cast<size_t>(icon.w) * icon.h);
+			for (int y = 0; y < icon.h; ++y) {
+				const auto *src = reinterpret_cast<const uint32_t *>(static_cast<const uint8_t *>(argb->pixels) + static_cast<size_t>(y) * argb->pitch);
+				std::copy_n(src, icon.w, icon.px.data() + static_cast<size_t>(y) * icon.w);
+			}
+			SDL_FreeSurface(argb);
+		}
+	}
+	return icon.w > 0 && icon.h > 0 ? &icon : nullptr;
+}
+
+/**
+ * Composites queued UI pack icons (DrawPackIcon) onto the HD frame at native HD resolution.
+ * Uses premultiplied area averaging when downscaling and bilinear sampling when upscaling,
+ * respecting palette fade and screen scale.
+ */
+void ComposePackIcons(SDL_Surface *pal)
+{
+	const uint32_t fade = FadeLevel(pal->format->palette->colors);
+	if (fade == 0) return;
+	const int n = Scale;
+	const int outW = pal->w * n;
+	const int outH = pal->h * n;
+	for (const QueuedIcon &q : QueuedIcons) {
+		if (q.icon == nullptr || q.icon->w <= 0 || q.icon->h <= 0 || q.w <= 0 || q.h <= 0) continue;
+		const PackIcon &icon = *q.icon;
+		const int dstX0 = q.x * n;
+		const int dstY0 = q.y * n;
+		const int dstW = q.w * n;
+		const int dstH = q.h * n;
+		const int y0 = std::max(0, dstY0);
+		const int y1 = std::min(outH, dstY0 + dstH);
+		const int x0 = std::max(0, dstX0);
+		const int x1 = std::min(outW, dstX0 + dstW);
+		if (x0 >= x1 || y0 >= y1) continue;
+
+		const bool downscale = icon.w > dstW || icon.h > dstH;
+		for (int py = y0; py < y1; ++py) {
+			uint32_t *outRow = &Frame[static_cast<size_t>(py) * outW];
+			const int dy = py - dstY0;
+			const int sy0 = downscale ? (dy * icon.h) / dstH : 0;
+			const int sy1 = downscale ? std::max(sy0 + 1, ((dy + 1) * icon.h) / dstH) : 0;
+			const float fy = downscale ? 0.0f : std::clamp(((dy + 0.5f) * icon.h) / dstH - 0.5f, 0.0f, static_cast<float>(icon.h - 1));
+			const int iy0 = static_cast<int>(fy);
+			const int iy1 = std::min(icon.h - 1, iy0 + 1);
+			const float wy = fy - static_cast<float>(iy0);
+
+			for (int px = x0; px < x1; ++px) {
+				const int dx = px - dstX0;
+				uint32_t sr = 0, sg = 0, sb = 0, sa = 0;
+				if (downscale) {
+					const int sx0 = (dx * icon.w) / dstW;
+					const int sx1 = std::max(sx0 + 1, ((dx + 1) * icon.w) / dstW);
+					uint64_t sumA = 0, sumR = 0, sumG = 0, sumB = 0;
+					uint64_t count = 0;
+					for (int sy = sy0; sy < sy1; ++sy) {
+						const uint32_t *srcRow = &icon.px[static_cast<size_t>(sy) * icon.w];
+						for (int sx = sx0; sx < sx1; ++sx) {
+							const uint32_t p = srcRow[sx];
+							const uint32_t a = p >> 24;
+							sumA += a;
+							sumR += ((p >> 16) & 0xFFU) * a;
+							sumG += ((p >> 8) & 0xFFU) * a;
+							sumB += (p & 0xFFU) * a;
+							++count;
+						}
+					}
+					sa = static_cast<uint32_t>((sumA + count / 2) / count);
+					if (sa == 0) continue;
+					sr = static_cast<uint32_t>((sumR + sumA / 2) / sumA);
+					sg = static_cast<uint32_t>((sumG + sumA / 2) / sumA);
+					sb = static_cast<uint32_t>((sumB + sumA / 2) / sumA);
+				} else {
+					const float fx = std::clamp(((dx + 0.5f) * icon.w) / dstW - 0.5f, 0.0f, static_cast<float>(icon.w - 1));
+					const int ix0 = static_cast<int>(fx);
+					const int ix1 = std::min(icon.w - 1, ix0 + 1);
+					const float wx = fx - static_cast<float>(ix0);
+					const uint32_t p00 = icon.px[static_cast<size_t>(iy0) * icon.w + ix0];
+					const uint32_t p10 = icon.px[static_cast<size_t>(iy0) * icon.w + ix1];
+					const uint32_t p01 = icon.px[static_cast<size_t>(iy1) * icon.w + ix0];
+					const uint32_t p11 = icon.px[static_cast<size_t>(iy1) * icon.w + ix1];
+					const float w00 = (1.0f - wx) * (1.0f - wy);
+					const float w10 = wx * (1.0f - wy);
+					const float w01 = (1.0f - wx) * wy;
+					const float w11 = wx * wy;
+					const float a00 = (p00 >> 24) * w00;
+					const float a10 = (p10 >> 24) * w10;
+					const float a01 = (p01 >> 24) * w01;
+					const float a11 = (p11 >> 24) * w11;
+					const float sumA = a00 + a10 + a01 + a11;
+					sa = static_cast<uint32_t>(std::clamp(sumA + 0.5f, 0.0f, 255.0f));
+					if (sa == 0 || sumA <= 0.0f) continue;
+					const auto blendCh = [&](int shift) {
+						const float v = (((p00 >> shift) & 0xFFU) * a00 + ((p10 >> shift) & 0xFFU) * a10 + ((p01 >> shift) & 0xFFU) * a01 + ((p11 >> shift) & 0xFFU) * a11) / sumA;
+						return static_cast<uint32_t>(std::clamp(v + 0.5f, 0.0f, 255.0f));
+					};
+					sr = blendCh(16);
+					sg = blendCh(8);
+					sb = blendCh(0);
+				}
+
+				sr = (sr * fade) >> 8;
+				sg = (sg * fade) >> 8;
+				sb = (sb * fade) >> 8;
+				const uint32_t dst = outRow[px];
+				const uint32_t invA = 255U - sa;
+				const uint32_t r = (((dst >> 16) & 0xFFU) * invA + sr * sa + 127U) / 255U;
+				const uint32_t g = (((dst >> 8) & 0xFFU) * invA + sg * sa + 127U) / 255U;
+				const uint32_t b = ((dst & 0xFFU) * invA + sb * sa + 127U) / 255U;
+				outRow[px] = 0xFF000000U | (r << 16) | (g << 8) | b;
+			}
+		}
+	}
+}
+
 void Compose(SDL_Surface *pal)
 {
 	Frame.resize(static_cast<size_t>(pal->w) * Scale * pal->h * Scale);
@@ -2206,6 +2379,7 @@ void Compose(SDL_Surface *pal)
 	for (std::thread &w : workers)
 		w.join();
 	if (!Overlays.empty()) ComposeOverlays(pal);
+	if (!QueuedIcons.empty()) ComposePackIcons(pal);
 }
 
 void WriteDump(SDL_Surface *pal, const std::string &name)
@@ -2541,6 +2715,8 @@ void Init()
 	std::string pairs;
 	FreeSilhouette = false;
 	PixelShading = false;
+	PackIcons.clear();
+	QueuedIcons.clear();
 	MonsterLights.clear();
 	MinBright = 0;
 	TilePeriods.clear();
@@ -2956,6 +3132,7 @@ void SetHeroArt(HeroArt level)
 		entry.images.clear();
 	}
 	Overlays.clear();
+	QueuedIcons.clear();
 	DrawOutlines.clear();
 	DrawLights.clear();
 	std::fill(Plane.begin(), Plane.end(), PixelProvenance {});
@@ -3112,6 +3289,7 @@ void MarkBlend(const uint8_t *dst, const uint8_t *lit, unsigned n)
 void NewScene()
 {
 	Overlays.clear();
+	QueuedIcons.clear();
 }
 
 void ForgetView(const Surface &out)
@@ -3631,9 +3809,25 @@ void RequestDump(std::string_view name)
 	if (Active && !DumpDir.empty()) RequestedDump = name;
 }
 
+bool DrawPackIcon(const Surface &out, std::string_view packPath, Rectangle dest)
+{
+	if (!ShowHd() || out.surface != Target || dest.size.width <= 0 || dest.size.height <= 0 || packPath.empty())
+		return false;
+	const PackIcon *icon = LoadPackIcon(packPath);
+	if (icon == nullptr)
+		return false;
+	const int x = out.region.x + dest.position.x;
+	const int y = out.region.y + dest.position.y;
+	QueuedIcons.push_back({ icon, x, y, dest.size.width, dest.size.height });
+	return true;
+}
+
 bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 {
-	if (!Active || palSurface == nullptr || palSurface->format->palette == nullptr) return false;
+	if (!Active || palSurface == nullptr || palSurface->format->palette == nullptr) {
+		QueuedIcons.clear();
+		return false;
+	}
 	Target = palSurface;
 	Collect();
 	if (!ShowHd()) {
@@ -3641,12 +3835,14 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 			Compose(palSurface);
 			Dump(palSurface, dumpStep);
 		}
+		QueuedIcons.clear();
 		++PresentCount;
 		++UseClock;
 		return false;
 	}
 	const auto composeStart = std::chrono::steady_clock::now();
 	Compose(palSurface);
+	QueuedIcons.clear();
 	ComposeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart).count();
 	Dump(palSurface, dumpStep);
 	++PresentCount;
@@ -3770,6 +3966,7 @@ FloorOnlyScope::FloorOnlyScope(const Surface &out, Point /*bottomLeft*/, const u
 }
 FloorOnlyScope::~FloorOnlyScope() = default;
 bool InFloorDiamond(int /*x*/, int /*k*/) { return false; }
+bool DrawPackIcon(const Surface & /*out*/, std::string_view /*packPath*/, Rectangle /*dest*/) { return false; }
 bool Present(SDL_Renderer * /*renderer*/, SDL_Surface * /*palSurface*/, int /*dumpStep*/) { return false; }
 
 } // namespace devilution::hd

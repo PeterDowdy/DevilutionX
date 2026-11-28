@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstring>
 #include <optional>
 #include <string>
@@ -87,6 +88,7 @@ struct TCmdScoreAward {
 	uint8_t family;
 	uint8_t flags;
 	uint8_t slot;
+	uint8_t heroClass;
 	int16_t banked;
 	uint32_t value;
 	uint16_t uniqueIdx;
@@ -315,6 +317,7 @@ void SendAward(const AwardMsg &award)
 	message.family = award.family;
 	message.flags = award.flags;
 	message.slot = award.slot;
+	message.heroClass = award.heroClass;
 	message.banked = static_cast<int16_t>(Swap16LE(static_cast<uint16_t>(award.banked)));
 	message.value = Swap32LE(award.value);
 	message.uniqueIdx = Swap16LE(award.uniqueIdx);
@@ -469,10 +472,14 @@ void KeeperSeat(const Player &player)
 	const uint8_t slot = player.getId();
 	const std::string_view name = player._pName;
 	const uint8_t seated = score::RowForSlot(State.table, slot);
-	if (seated != NoRow && State.table.rows[seated].name == name)
+	if (seated != NoRow && State.table.rows[seated].name == name) {
+		if (State.table.rows[seated].heroClass == score::NoHeroClass)
+			State.table.rows[seated].heroClass = static_cast<uint8_t>(player._pClass);
 		return;
+	}
 	AwardMsg award;
 	award.slot = slot;
+	award.heroClass = static_cast<uint8_t>(player._pClass);
 	const uint8_t free = score::FreeRowForName(State.table, name);
 	if (free != NoRow) {
 		award.kind = AwardKind::Seat;
@@ -549,6 +556,7 @@ void ScoreOnGameStart(bool isCreator)
 	self.kind = AwardKind::AddRow;
 	self.row = 0;
 	self.slot = MyPlayerId;
+	self.heroClass = static_cast<uint8_t>(MyPlayer->_pClass);
 	self.name = MyPlayer->_pName;
 	ApplyLocal(self);
 	State.wasKeeper = true;
@@ -810,6 +818,7 @@ size_t ScoreOnAwardCmd(uint8_t pnum, const TCmd *cmd, size_t maxCmdSize, bool ap
 	award.family = message.family;
 	award.flags = message.flags;
 	award.slot = message.slot;
+	award.heroClass = message.heroClass;
 	award.banked = static_cast<int16_t>(Swap16LE(static_cast<uint16_t>(message.banked)));
 	award.value = Swap32LE(message.value);
 	award.uniqueIdx = Swap16LE(message.uniqueIdx);
@@ -904,6 +913,34 @@ std::string_view ScoreFamilyName(uint8_t family)
 	if (family >= Families.size())
 		return "?";
 	return _(Families[family].name);
+}
+
+std::string_view ScoreFamilyFolder(uint8_t family)
+{
+	if (family >= Families.size())
+		return {};
+	return Families[family].folder;
+}
+
+std::string ScoreUniqueSlug(uint16_t uniqueIdx)
+{
+	if (uniqueIdx == score::DiabloUnique)
+		return "diablo";
+	if (uniqueIdx >= UniqueMonstersData.size())
+		return {};
+	std::string out;
+	bool gap = false;
+	for (const char c : std::string_view(UniqueMonstersData[uniqueIdx].mName)) {
+		if (std::isalnum(static_cast<unsigned char>(c)) == 0) {
+			gap = !out.empty();
+			continue;
+		}
+		if (gap)
+			out += '-';
+		gap = false;
+		out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+	return out;
 }
 
 std::vector<std::string> ScoreHelpLines()

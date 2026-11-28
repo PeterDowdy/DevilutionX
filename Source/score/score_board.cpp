@@ -25,6 +25,7 @@
 #include "DiabloUI/ui_flags.hpp"
 #include "control/control.hpp"
 #include "engine/palette.h"
+#include "engine/render/hd.hpp"
 #include "engine/render/primitive_render.hpp"
 #include "engine/render/text_render.hpp"
 #include "help.h"
@@ -33,6 +34,7 @@
 #include "score/score.h"
 #include "score/score_internal.hpp"
 #include "score/score_rules.hpp"
+#include "tables/playerdat.hpp"
 #include "utils/format.hpp"
 #include "utils/language.h"
 #include "utils/str_cat.hpp"
@@ -54,15 +56,32 @@ using score::ScoreTable;
 constexpr int Margin = 16;
 constexpr int MaxBoardWidth = 1200;
 constexpr int Padding = 16;
-constexpr int LabelWidth = 240;
-constexpr int MaxColumnWidth = 190;
+constexpr int LabelWidth = 260;
+constexpr int MaxColumnWidth = 200;
+constexpr int PlayerIconSize = 28;
+constexpr int BankedPlayerIconSize = 24;
+constexpr int FamilyIconSize = 24;
+constexpr int AwardIconSize = 22;
+constexpr int UniqueBadgeSize = 24;
+constexpr int IconGap = 6;
+constexpr int BadgeGap = 4;
 constexpr uint32_t RevealStepMs = 2000;
 constexpr uint8_t BorderColor = PAL8_YELLOW + 2;
 constexpr uint8_t RuleColor = PAL8_YELLOW + 4;
 
+constexpr std::string_view PlaceIconPath = "ui/score/award/place.png";
+constexpr std::string_view BankedIconPath = "ui/score/award/banked.png";
+constexpr std::string_view FamiliesIconPath = "ui/score/award/families.png";
+constexpr std::string_view AwardsIconPath = "ui/score/award/awards.png";
+constexpr std::string_view TotalIconPath = "ui/score/award/total.png";
+
 struct Cell {
 	std::string text;
 	UiFlags color = UiFlags::ColorWhite;
+	std::string icon;
+	int iconSize = 0;
+	std::vector<std::string> badges;
+	int badgeSize = 0;
 };
 
 /**
@@ -75,6 +94,10 @@ struct BoardLine {
 	UiFlags color = UiFlags::ColorWhite;
 	std::vector<Cell> cells;
 	bool heading = false;
+	std::string icon;
+	int iconSize = 0;
+	std::vector<std::string> badges;
+	int badgeSize = 0;
 };
 
 enum class FinalPage : uint8_t {
@@ -117,6 +140,89 @@ std::string_view AwardName(Award award)
 		return _("Monster kills");
 	}
 	return {};
+}
+
+std::string_view AwardIconPath(Award award)
+{
+	switch (award) {
+	case Award::Identified:
+		return "ui/score/award/identified.png";
+	case Award::Potions:
+		return "ui/score/award/potions.png";
+	case Award::Gold:
+		return "ui/score/award/gold.png";
+	case Award::PvpKills:
+		return "ui/score/award/pvp.png";
+	case Award::Kills:
+		return "ui/score/award/kills.png";
+	}
+	return {};
+}
+
+std::string_view PlayerIconPath(uint8_t heroClass)
+{
+	switch (static_cast<HeroClass>(heroClass)) {
+	case HeroClass::Warrior:
+		return "ui/score/player/warrior.png";
+	case HeroClass::Rogue:
+		return "ui/score/player/rogue.png";
+	case HeroClass::Sorcerer:
+		return "ui/score/player/sorcerer.png";
+	case HeroClass::Monk:
+		return "ui/score/player/monk.png";
+	case HeroClass::Bard:
+		return "ui/score/player/bard.png";
+	case HeroClass::Barbarian:
+		return "ui/score/player/barbarian.png";
+	default:
+		return {};
+	}
+}
+
+std::string FamilyIconPath(uint8_t family)
+{
+	const std::string_view folder = ScoreFamilyFolder(family);
+	if (folder.empty())
+		return {};
+	return StrCat("ui/score/family/", folder, ".png");
+}
+
+std::vector<std::string> UniqueBadgePaths(const score::ScoreRow &row)
+{
+	std::vector<std::string> badges;
+	badges.reserve(row.uniqueKills.size());
+	for (const uint16_t uniqueIdx : row.uniqueKills) {
+		const std::string slug = ScoreUniqueSlug(uniqueIdx);
+		if (!slug.empty())
+			badges.push_back(StrCat("ui/score/unique/", slug, ".png"));
+	}
+	return badges;
+}
+
+bool AnyUniqueKills(const ScoreTable &table, const std::vector<uint8_t> &order)
+{
+	for (const uint8_t row : order) {
+		if (row < table.rows.size() && !table.rows[row].uniqueKills.empty())
+			return true;
+	}
+	return false;
+}
+
+BoardLine UniquesSlainRow(const ScoreTable &table, const std::vector<uint8_t> &order)
+{
+	BoardLine line { std::string(_("Uniques slain")), "", UiFlags::ColorWhite };
+	for (const uint8_t row : order) {
+		Cell cell;
+		if (row < table.rows.size())
+			cell.badges = UniqueBadgePaths(table.rows[row]);
+		if (cell.badges.empty()) {
+			cell.text = "-";
+		} else {
+			cell.badgeSize = UniqueBadgeSize;
+		}
+		line.cells.push_back(std::move(cell));
+	}
+	return line;
 }
 
 std::string Ordinal(size_t place)
@@ -162,8 +268,17 @@ std::string JoinRows(const ScoreTable &table, const std::vector<uint8_t> &rows, 
 BoardLine NamesRow(const ScoreTable &table, const std::vector<uint8_t> &order)
 {
 	BoardLine line;
-	for (const uint8_t row : order)
-		line.cells.push_back({ RowLabel(table, row), UiFlags::ColorWhitegold });
+	for (const uint8_t row : order) {
+		Cell cell { RowLabel(table, row), UiFlags::ColorWhitegold };
+		if (row < table.rows.size()) {
+			const std::string_view icon = PlayerIconPath(table.rows[row].heroClass);
+			if (!icon.empty()) {
+				cell.icon = std::string(icon);
+				cell.iconSize = PlayerIconSize;
+			}
+		}
+		line.cells.push_back(std::move(cell));
+	}
 	return line;
 }
 
@@ -178,19 +293,22 @@ std::vector<BoardLine> LiveLines(const ScoreTable &table)
 
 	std::vector<BoardLine> lines;
 	lines.push_back(NamesRow(table, order));
-	BoardLine place { std::string(_("Place")), "", UiFlags::ColorWhite };
-	BoardLine banked { std::string(_("Banked points")), "", UiFlags::ColorWhite };
+	BoardLine place { std::string(_("Place")), "", UiFlags::ColorWhite, {}, false, std::string(PlaceIconPath), AwardIconSize };
+	BoardLine banked { std::string(_("Banked points")), "", UiFlags::ColorWhite, {}, false, std::string(BankedIconPath), AwardIconSize };
 	for (const score::LiveRow &row : live) {
 		place.cells.push_back({ Ordinal(row.overallPlace), row.overallPlace == 0 ? UiFlags::ColorGold : UiFlags::ColorWhite });
 		banked.cells.push_back({ StrCat(row.banked) });
 	}
 	lines.push_back(std::move(place));
 	lines.push_back(std::move(banked));
+	if (AnyUniqueKills(table, order))
+		lines.push_back(UniquesSlainRow(table, order));
 	lines.push_back({});
 
-	lines.push_back({ "", std::string(_("Awards (places only)")), UiFlags::ColorBlue, {}, true });
+	lines.push_back({ "", std::string(_("Awards (places only)")), UiFlags::ColorBlue, {}, true, std::string(AwardsIconPath), AwardIconSize });
 	for (size_t a = 0; a < score::NumAwards; a++) {
-		BoardLine line { std::string(AwardName(static_cast<Award>(a))), "", UiFlags::ColorWhite };
+		const auto award = static_cast<Award>(a);
+		BoardLine line { std::string(AwardName(award)), "", UiFlags::ColorWhite, {}, false, std::string(AwardIconPath(award)), AwardIconSize };
 		for (const score::LiveRow &row : live) {
 			const score::LivePlace &p = row.awards[a];
 			if (!p.placed())
@@ -204,12 +322,12 @@ std::vector<BoardLine> LiveLines(const ScoreTable &table)
 	}
 	lines.push_back({});
 
-	lines.push_back({ "", std::string(_("Most kills in a monster family")), UiFlags::ColorBlue, {}, true });
+	lines.push_back({ "", std::string(_("Most kills in a monster family")), UiFlags::ColorBlue, {}, true, std::string(FamiliesIconPath), AwardIconSize });
 	const std::vector<score::LiveFamily> families = score::LiveFamilies(table, ScoreFamilyOrder());
 	if (families.empty())
 		lines.push_back({ "", std::string(_("No family has been hunted yet.")) });
 	for (const score::LiveFamily &family : families) {
-		BoardLine line { std::string(ScoreFamilyName(family.family)), "", UiFlags::ColorWhite };
+		BoardLine line { std::string(ScoreFamilyName(family.family)), "", UiFlags::ColorWhite, {}, false, FamilyIconPath(family.family), FamilyIconSize };
 		line.cells.assign(order.size(), Cell {});
 		for (const uint8_t row : family.rows) {
 			const size_t c = column(row);
@@ -233,13 +351,23 @@ std::string EndReasonText(const ScoreTable &table)
 void AppendBanked(std::vector<BoardLine> &lines, const ScoreTable &table)
 {
 	lines.push_back({ "", EndReasonText(table), UiFlags::ColorWhitegold });
-	lines.push_back({ "", std::string(_("Banked points (uniques, Diablo, player kills):")), UiFlags::ColorBlue, {}, true });
+	lines.push_back({ "", std::string(_("Banked points (uniques, Diablo, player kills):")), UiFlags::ColorBlue, {}, true, std::string(BankedIconPath), AwardIconSize });
 	std::vector<uint8_t> order(table.rows.size());
 	for (size_t i = 0; i < order.size(); i++)
 		order[i] = static_cast<uint8_t>(i);
 	std::stable_sort(order.begin(), order.end(), [&](uint8_t a, uint8_t b) { return table.rows[a].banked > table.rows[b].banked; });
-	for (const uint8_t row : order)
-		lines.push_back({ RowLabel(table, row), StrCat(table.rows[row].banked) });
+	for (const uint8_t row : order) {
+		BoardLine line { RowLabel(table, row), StrCat(table.rows[row].banked) };
+		const std::string_view icon = PlayerIconPath(table.rows[row].heroClass);
+		if (!icon.empty()) {
+			line.icon = std::string(icon);
+			line.iconSize = BankedPlayerIconSize;
+		}
+		line.badges = UniqueBadgePaths(table.rows[row]);
+		if (!line.badges.empty())
+			line.badgeSize = UniqueBadgeSize;
+		lines.push_back(std::move(line));
+	}
 }
 
 void AppendFamilies(std::vector<BoardLine> &lines, const ScoreTable &table, size_t first, size_t count)
@@ -250,13 +378,13 @@ void AppendFamilies(std::vector<BoardLine> &lines, const ScoreTable &table, size
 		std::string text = lead.tied()
 		    ? FormatRuntime(ngettext("tied at {:d} kill, no point", "tied at {:d} kills, no point", lead.count), lead.count)
 		    : FormatRuntime(ngettext("{:s}, {:d} kill, +{:d}", "{:s}, {:d} kills, +{:d}", lead.count), RowLabel(table, lead.row), lead.count, lead.points);
-		lines.push_back({ std::string(ScoreFamilyName(lead.family)), std::move(text) });
+		lines.push_back({ std::string(ScoreFamilyName(lead.family)), std::move(text), UiFlags::ColorWhite, {}, false, FamilyIconPath(lead.family), FamilyIconSize });
 	}
 }
 
 void AppendAward(std::vector<BoardLine> &lines, const ScoreTable &table, Award award)
 {
-	lines.push_back({ "", std::string(AwardName(award)), UiFlags::ColorBlue, {}, true });
+	lines.push_back({ "", std::string(AwardName(award)), UiFlags::ColorBlue, {}, true, std::string(AwardIconPath(award)), AwardIconSize });
 	const std::vector<score::RankEntry> ranks = score::RankAward(table, award);
 	if (ranks.empty())
 		lines.push_back({ "", std::string(_("Nobody")) });
@@ -284,11 +412,11 @@ void AppendFinalTable(std::vector<BoardLine> &lines, const ScoreTable &table)
 		lines.push_back({ "", FormatRuntime(_("Tied for first: {:s}"), JoinRows(table, winners, ", ")), UiFlags::ColorWhitegold });
 	lines.push_back({});
 	lines.push_back(NamesRow(table, order));
-	BoardLine place { std::string(_("Place")) };
-	BoardLine banked { std::string(_("Banked points")) };
-	BoardLine families { std::string(_("Family leads")) };
-	BoardLine awards { std::string(_("Awards")) };
-	BoardLine total { std::string(_("Total")) };
+	BoardLine place { std::string(_("Place")), "", UiFlags::ColorWhite, {}, false, std::string(PlaceIconPath), AwardIconSize };
+	BoardLine banked { std::string(_("Banked points")), "", UiFlags::ColorWhite, {}, false, std::string(BankedIconPath), AwardIconSize };
+	BoardLine families { std::string(_("Family leads")), "", UiFlags::ColorWhite, {}, false, std::string(FamiliesIconPath), AwardIconSize };
+	BoardLine awards { std::string(_("Awards")), "", UiFlags::ColorWhite, {}, false, std::string(AwardsIconPath), AwardIconSize };
+	BoardLine total { std::string(_("Total")), "", UiFlags::ColorWhite, {}, false, std::string(TotalIconPath), AwardIconSize };
 	for (const uint8_t row : order) {
 		const score::RowTotal &t = totals[row];
 		place.cells.push_back({ Ordinal(t.place), t.place == 0 ? UiFlags::ColorGold : UiFlags::ColorWhite });
@@ -299,6 +427,8 @@ void AppendFinalTable(std::vector<BoardLine> &lines, const ScoreTable &table)
 	}
 	lines.push_back(std::move(place));
 	lines.push_back(std::move(banked));
+	if (AnyUniqueKills(table, order))
+		lines.push_back(UniquesSlainRow(table, order));
 	lines.push_back(std::move(families));
 	lines.push_back(std::move(awards));
 	lines.push_back(std::move(total));
@@ -313,7 +443,7 @@ void AppendFamilyCounts(std::vector<BoardLine> &lines, const ScoreTable &table)
 	if (leads.empty())
 		lines.push_back({ "", std::string(_("No family was hunted.")) });
 	for (const score::FamilyLead &lead : leads) {
-		BoardLine line { std::string(ScoreFamilyName(lead.family)) };
+		BoardLine line { std::string(ScoreFamilyName(lead.family)), "", UiFlags::ColorWhite, {}, false, FamilyIconPath(lead.family), FamilyIconSize };
 		for (const uint8_t row : order) {
 			const uint16_t count = lead.family < table.rows[row].family.size() ? table.rows[row].family[lead.family] : 0;
 			if (!lead.tied() && lead.row == row)
@@ -333,7 +463,7 @@ void AppendAwardCounts(std::vector<BoardLine> &lines, const ScoreTable &table)
 	for (size_t a = 0; a < score::NumAwards; a++) {
 		const auto award = static_cast<Award>(a);
 		const std::vector<score::RankEntry> ranks = score::RankAward(table, award);
-		BoardLine line { std::string(AwardName(award)) };
+		BoardLine line { std::string(AwardName(award)), "", UiFlags::ColorWhite, {}, false, std::string(AwardIconPath(award)), AwardIconSize };
 		for (const uint8_t row : order) {
 			int points = 0;
 			for (const score::RankEntry &entry : ranks) {
@@ -358,7 +488,7 @@ std::vector<BoardLine> RevealLines(const ScoreTable &table, const RevealStep &st
 		AppendBanked(lines, table);
 		break;
 	case RevealStepKind::Families:
-		lines.push_back({ "", std::string(_("Most kills in a monster family:")), UiFlags::ColorBlue, {}, true });
+		lines.push_back({ "", std::string(_("Most kills in a monster family:")), UiFlags::ColorBlue, {}, true, std::string(FamiliesIconPath), AwardIconSize });
 		AppendFamilies(lines, table, step.first, step.count);
 		break;
 	case RevealStepKind::Award:
@@ -427,33 +557,127 @@ void DrawBox(const Surface &out, const Rectangle &box)
 	UnsafeDrawBorder2px(out, box, BorderColor);
 }
 
+int RowHeight(const BoardLine &line)
+{
+	const int base = LineHeight();
+	if (!hd::Enabled())
+		return base;
+	int maxIcon = !line.icon.empty() ? line.iconSize : 0;
+	if (!line.badges.empty())
+		maxIcon = std::max(maxIcon, line.badgeSize);
+	for (const Cell &cell : line.cells) {
+		if (!cell.icon.empty())
+			maxIcon = std::max(maxIcon, cell.iconSize);
+		if (!cell.badges.empty())
+			maxIcon = std::max(maxIcon, cell.badgeSize);
+	}
+	return maxIcon > 0 ? std::max(base, maxIcon + 4) : base;
+}
+
+void DrawBadgeStrip(const Surface &out, const std::vector<std::string> &badges, int badgeSize, int x, int rowY, int rowH, int maxWidth)
+{
+	if (badges.empty() || badgeSize <= 0 || maxWidth < badgeSize)
+		return;
+	const int lineHeight = LineHeight();
+	const int badgeY = rowY + (rowH - badgeSize) / 2;
+	const int textY = rowY + (rowH - lineHeight) / 2;
+	int curX = x;
+	size_t drawn = 0;
+	size_t attempted = 0;
+	for (size_t i = 0; i < badges.size(); i++) {
+		const bool hasMore = i + 1 < badges.size();
+		const int reserve = hasMore ? 28 : 0;
+		if (curX + badgeSize + reserve > x + maxWidth && drawn > 0) {
+			const size_t remaining = badges.size() - i;
+			DrawString(out, StrCat("+", remaining), { { curX + 2, textY }, { x + maxWidth - curX, lineHeight } }, { .flags = UiFlags::ColorGold });
+			return;
+		}
+		attempted++;
+		if (hd::DrawPackIcon(out, badges[i], { { curX, badgeY }, { badgeSize, badgeSize } })) {
+			curX += badgeSize + BadgeGap;
+			drawn++;
+		}
+	}
+	if (drawn == 0 && attempted > 0)
+		DrawString(out, StrCat(badges.size()), { { x, textY }, { maxWidth, lineHeight } }, { .flags = UiFlags::ColorGold });
+}
+
 void DrawLines(const Surface &out, const std::vector<BoardLine> &lines, Rectangle area)
 {
 	const int lineHeight = LineHeight();
-	const int visible = std::max(1, area.size.height / lineHeight);
-	const size_t maxSkip = lines.size() > static_cast<size_t>(visible) ? lines.size() - visible : 0;
+	int totalHeight = 0;
+	for (const BoardLine &line : lines)
+		totalHeight += RowHeight(line);
+	size_t maxSkip = 0;
+	if (totalHeight > area.size.height) {
+		int tail = 0;
+		maxSkip = lines.size();
+		while (maxSkip > 0 && tail + RowHeight(lines[maxSkip - 1]) <= area.size.height) {
+			maxSkip--;
+			tail += RowHeight(lines[maxSkip]);
+		}
+		if (maxSkip >= lines.size() && !lines.empty())
+			maxSkip = lines.size() - 1;
+	}
 	SkipLines = std::min(SkipLines, maxSkip);
-	for (int i = 0; i < visible; i++) {
-		const size_t index = i + SkipLines;
-		if (index >= lines.size())
-			break;
+
+	int y = area.position.y;
+	const int x = area.position.x;
+	for (size_t index = SkipLines; index < lines.size(); index++) {
 		const BoardLine &line = lines[index];
-		const int y = area.position.y + (i * lineHeight);
-		const int x = area.position.x;
+		const int rowH = RowHeight(line);
+		if (y + rowH > area.position.y + area.size.height && index > SkipLines)
+			break;
+		const int textY = y + (rowH - lineHeight) / 2;
+
+		int labelX = x;
+		int labelW = LabelWidth;
+		if (!line.icon.empty() && line.iconSize > 0) {
+			const int iconY = y + (rowH - line.iconSize) / 2;
+			if (hd::DrawPackIcon(out, line.icon, { { x, iconY }, { line.iconSize, line.iconSize } })) {
+				labelX += line.iconSize + IconGap;
+				labelW = std::max(0, labelW - line.iconSize - IconGap);
+			}
+		}
+
 		if (!line.cells.empty()) {
 			if (!line.label.empty())
-				DrawString(out, line.label, { { x, y }, { LabelWidth, lineHeight } }, { .flags = UiFlags::ColorWhitegold });
+				DrawString(out, line.label, { { labelX, textY }, { labelW, lineHeight } }, { .flags = UiFlags::ColorWhitegold });
 			const int columns = static_cast<int>(line.cells.size());
 			const int columnWidth = std::min(MaxColumnWidth, (area.size.width - LabelWidth) / std::max(columns, 1));
 			for (int c = 0; c < columns; c++) {
-				DrawString(out, line.cells[c].text, { { x + LabelWidth + (c * columnWidth), y }, { columnWidth - 8, lineHeight } }, { .flags = line.cells[c].color });
+				const Cell &cell = line.cells[c];
+				int cellX = x + LabelWidth + (c * columnWidth);
+				int cellW = columnWidth - 8;
+				if (!cell.badges.empty() && cell.badgeSize > 0) {
+					DrawBadgeStrip(out, cell.badges, cell.badgeSize, cellX, y, rowH, cellW);
+					continue;
+				}
+				if (!cell.icon.empty() && cell.iconSize > 0) {
+					const int iconY = y + (rowH - cell.iconSize) / 2;
+					if (hd::DrawPackIcon(out, cell.icon, { { cellX, iconY }, { cell.iconSize, cell.iconSize } })) {
+						cellX += cell.iconSize + IconGap;
+						cellW = std::max(0, cellW - cell.iconSize - IconGap);
+					}
+				}
+				DrawString(out, cell.text, { { cellX, textY }, { cellW, lineHeight } }, { .flags = cell.color });
 			}
 		} else if (line.label.empty()) {
-			DrawString(out, line.text, { { x, y }, { area.size.width, lineHeight } }, { .flags = line.color });
+			const int textW = std::max(0, area.size.width - (labelX - x));
+			DrawString(out, line.text, { { labelX, textY }, { textW, lineHeight } }, { .flags = line.color });
 		} else {
-			DrawString(out, line.label, { { x, y }, { LabelWidth, lineHeight } }, { .flags = UiFlags::ColorWhitegold });
-			DrawString(out, line.text, { { x + LabelWidth, y }, { area.size.width - LabelWidth, lineHeight } }, { .flags = line.color });
+			DrawString(out, line.label, { { labelX, textY }, { labelW, lineHeight } }, { .flags = UiFlags::ColorWhitegold });
+			const int textStart = x + LabelWidth;
+			const int textAvail = area.size.width - LabelWidth;
+			if (!line.badges.empty() && line.badgeSize > 0) {
+				constexpr int BankedScoreWidth = 48;
+				DrawString(out, line.text, { { textStart, textY }, { BankedScoreWidth, lineHeight } }, { .flags = line.color });
+				DrawBadgeStrip(out, line.badges, line.badgeSize, textStart + BankedScoreWidth + IconGap, y, rowH, std::max(0, textAvail - BankedScoreWidth - IconGap));
+			} else {
+				DrawString(out, line.text, { { textStart, textY }, { textAvail, lineHeight } }, { .flags = line.color });
+			}
 		}
+		y += rowH;
 	}
 }
 
