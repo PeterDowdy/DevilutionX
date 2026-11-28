@@ -230,6 +230,12 @@ thread_local HeroHeld *HeldHero = nullptr;
 thread_local const void *HeldWho = nullptr;
 std::atomic<HeroArt> HeroArtLevel { HeroArt::UniqueWeaponsAndShields }; ///< SetHeroArt; changed under ImagesMutex
 
+/** Whether HD art is currently shown (pack loaded and Graphics option is not "Original"). */
+bool ShowHd()
+{
+	return Active && HeroArtLevel.load(std::memory_order_relaxed) != HeroArt::Original;
+}
+
 /** Whether ``file`` is a frame of a hero render folder ("held/...", "pairs/..."). */
 bool HeroArtFile(const std::string &file)
 {
@@ -2713,11 +2719,15 @@ void SetHeroArt(HeroArt level)
 	++HeldGeneration;
 	if (level != HeroArt::Original) return;
 	for (auto &[key, entry] : Sprites) {
-		if (entry.stem.compare(0, 14, "sprite/plrgfx/") != 0) continue;
 		for (const uint32_t id : entry.images)
 			LetGo(id);
 		entry.images.clear();
 	}
+	Overlays.clear();
+	DrawOutlines.clear();
+	DrawLights.clear();
+	std::fill(Plane.begin(), Plane.end(), PixelProvenance {});
+	std::fill(BehindProv.begin(), BehindProv.end(), PixelProvenance {});
 }
 
 HeroArt GetHeroArt()
@@ -2891,12 +2901,10 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 {
 	uint32_t image = 0;
 	const SpriteEntry *drawn = nullptr;
-	if (Active) {
+	if (ShowHd()) {
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		const auto found = Sprites.find(clx.pixelData());
-		// (heroes at the hero art level Original: the 1997 sprite, as for a sprite without art)
-		if (found != Sprites.end() && found->second.check == Checksum(clx)
-		    && (HeroArtLevel.load(std::memory_order_relaxed) != HeroArt::Original || found->second.stem.compare(0, 14, "sprite/plrgfx/") != 0)) {
+		if (found != Sprites.end() && found->second.check == Checksum(clx)) {
 			SpriteEntry &entry = found->second;
 			drawn = &entry;
 			// The most specific art the pack has: a hero's pair's or held item's (see HeldItem), a unique item's own, a dropped item
@@ -3007,14 +3015,13 @@ SpriteScope::~SpriteScope()
 
 OutlineScope::OutlineScope(const Surface &out, ClxSprite clx, bool enabled, uint8_t color, bool skipShadow, const uint8_t *drawTrn)
 {
-	if (!enabled || !Active || !FreeSilhouette || out.surface != Target || !EnsurePlane() || BehindProv.size() != Plane.size())
+	if (!enabled || !ShowHd() || !FreeSilhouette || out.surface != Target || !EnsurePlane() || BehindProv.size() != Plane.size())
 		return;
 	bool hasArt = false;
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		const auto found = Sprites.find(clx.pixelData());
-		if (found != Sprites.end() && found->second.check == Checksum(clx)
-		    && (HeroArtLevel.load(std::memory_order_relaxed) != HeroArt::Original || found->second.stem.compare(0, 14, "sprite/plrgfx/") != 0)) {
+		if (found != Sprites.end() && found->second.check == Checksum(clx)) {
 			const SpriteEntry &entry = found->second;
 			if (HeldNow != nullptr && entry.stem.compare(0, 14, "sprite/plrgfx/") == 0) {
 				const std::string path = entry.stem.substr(7) + entry.frame;
@@ -3091,7 +3098,7 @@ std::string TileVariantFile(std::string_view tileset, uint16_t pillar, Point til
 PillarScope::PillarScope(const Surface &out, Point bottomLeft, uint16_t pillar, int rows, Point tile)
 {
 	uint32_t image = 0;
-	if (Active && !Tileset.empty()) {
+	if (ShowHd() && !Tileset.empty()) {
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		if (!TilePeriods.empty() || !TileHashes.empty()) { // art for this position first, when the pack has some for the tileset
 			const auto period = TilePeriods.find(Tileset);
@@ -3145,7 +3152,7 @@ Displacement SquareUnder(int x, int y, int rows)
 
 bool HasProps()
 {
-	return PropsNow;
+	return ShowHd() && PropsNow;
 }
 
 bool PropFloorOnly(uint16_t pillar)
@@ -3397,6 +3404,15 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 	if (!Active || palSurface == nullptr || palSurface->format->palette == nullptr) return false;
 	Target = palSurface;
 	Collect();
+	if (!ShowHd()) {
+		if (renderer == nullptr && !DumpDir.empty()) {
+			Compose(palSurface);
+			Dump(palSurface, dumpStep);
+		}
+		++PresentCount;
+		++UseClock;
+		return false;
+	}
 	const auto composeStart = std::chrono::steady_clock::now();
 	Compose(palSurface);
 	ComposeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart).count();

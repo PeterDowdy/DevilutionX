@@ -2153,7 +2153,7 @@ TEST(HdTest, EachHeroArtLevelDrawsItsArtAndFallsBackOnTheOnesBelow)
 	const std::vector<uint32_t> original = frame(hd::HeroArt::Original, "original");
 	for (int hero : { 0, 1, 2, 3, 4, 5, 6, 7, 9 })
 		expect(original, hero, 200, 50, 50, "original: the 1997 sprite (" + std::to_string(hero) + ")");
-	expect(original, 8, 90, 90, 90, "original: a monster keeps its art");
+	expect(original, 8, 200, 50, 50, "original: monsters draw as 1997 original too");
 
 	EXPECT_TRUE(frame(hd::HeroArt::UniqueWeaponsAndShields, "shields-again") == shields);
 	SDL_FreeSurface(pal);
@@ -3324,6 +3324,93 @@ TEST(HdTest, SwappedMonsterOutlineTracesSwappedModelNotBaseSprite)
 
 	SDL_FreeSurface(frame);
 	hd::ForgetSprites(data.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, OriginalModeDisablesAllHdArtAndTogglesBackCleanly)
+{
+	// Selecting "Original" in Graphics menu must disable ALL HD sprites, fonts, tiles, props, and HD-alpha outlines
+	// without leaking provenance, and toggling back to HD immediately restores them.
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_original_toggle";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	std::array<SDL_Color, 256> colors = Palette();
+	colors[1] = { 60, 60, 60, 255 };   // background
+	colors[40] = { 255, 220, 60, 255 }; // gold outline
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\nsilhouette free\n";
+		WriteArt(pack, "sprite/monsters/origtoggle/0.0.png", { 30, 200, 30, 255 }, index);
+		WriteArt(pack, "sprite/fonts/origtoggle/0.0.png", { 30, 30, 220, 255 }, index);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 24, 16, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	std::vector<uint8_t> monData = Sprite();
+	std::vector<uint8_t> fntData = Sprite();
+	const ClxSpriteList mon(monData.data());
+	const ClxSpriteList fnt(fntData.data());
+	hd::RegisterSpriteList("monsters\\origtoggle.cl2", 0, mon);
+	hd::RegisterSpriteList("fonts\\origtoggle.clx", 0, fnt);
+
+	auto drawAndCapture = [&]() -> SDL_Surface * {
+		SDL_FillRect(pal, nullptr, 1);
+		{
+			const hd::OutlineScope ol(out, mon[0], true, 40, true);
+			ClxDraw(out, { 4, 9 }, mon[0]);
+		}
+		ClxDraw(out, { 14, 9 }, fnt[0]);
+		hd::Present(nullptr, pal);
+		return LoadFrame(dump);
+	};
+
+	// 1. HD mode: monster is green HD art with gold HD-alpha outline, font is blue HD art
+	hd::SetHeroArt(hd::HeroArt::UniqueWeaponsAndShields);
+	SDL_Surface *hdFrame1 = drawAndCapture();
+	ASSERT_NE(hdFrame1, nullptr);
+	ExpectColor(At(hdFrame1, 2 * 5, 2 * 7), 30, 200, 30, "HD mode: monster HD art");
+	ExpectColor(At(hdFrame1, 2 * 15, 2 * 7), 30, 30, 220, "HD mode: font HD art");
+	ExpectColor(At(hdFrame1, 2 * 4 - 1, 2 * 7), 255, 220, 60, "HD mode: HD-alpha outline");
+	SDL_FreeSurface(hdFrame1);
+
+	// 2. Original mode: both monster and font draw as pure 1997 Own (200, 50, 50), no HD outline
+	hd::SetHeroArt(hd::HeroArt::Original);
+	{
+		const hd::OutlineScope ol(out, mon[0], true, 40, true);
+		EXPECT_FALSE(ol.active()) << "Original mode must disable HD-alpha outlines";
+	}
+	SDL_Surface *origFrame = drawAndCapture();
+	ASSERT_NE(origFrame, nullptr);
+	ExpectColor(At(origFrame, 2 * 5, 2 * 7), 200, 50, 50, "Original mode: monster draws 1997 Own");
+	ExpectColor(At(origFrame, 2 * 15, 2 * 7), 200, 50, 50, "Original mode: font draws 1997 Own");
+	ExpectColor(At(origFrame, 2 * 4 - 1, 2 * 7), 60, 60, 60, "Original mode: no HD-alpha outline leaked");
+	SDL_FreeSurface(origFrame);
+
+	// 3. Toggle back to HD: immediately restores HD art and HD-alpha outlines
+	hd::SetHeroArt(hd::HeroArt::UniqueWeaponsAndShields);
+	SDL_Surface *hdFrame2 = drawAndCapture();
+	ASSERT_NE(hdFrame2, nullptr);
+	ExpectColor(At(hdFrame2, 2 * 5, 2 * 7), 30, 200, 30, "Restored HD mode: monster HD art");
+	ExpectColor(At(hdFrame2, 2 * 15, 2 * 7), 30, 30, 220, "Restored HD mode: font HD art");
+	ExpectColor(At(hdFrame2, 2 * 4 - 1, 2 * 7), 255, 220, 60, "Restored HD mode: HD-alpha outline");
+	SDL_FreeSurface(hdFrame2);
+
+	hd::ForgetSprites(monData.data());
+	hd::ForgetSprites(fntData.data());
 	SDL_FreeSurface(pal);
 	fs::remove_all(pack);
 }
