@@ -206,6 +206,7 @@ struct PixelProvenance {
 	                   ///< 3 by light level (pillars)
 	uint8_t light : 4; ///< the light level the game lit the pixel with (0 full light .. 15 dark), where the draw knows it (pillars)
 	uint8_t blend : 1; ///< drawn half over what was behind it (see "See-through" at the top of this file; MarkBlend)
+	uint8_t outline : 1; ///< drawn with an HD-alpha outline around the art (text outlines; OutlineScope)
 	uint32_t serial;   ///< which draw wrote the pixel
 };
 
@@ -231,6 +232,8 @@ extern thread_local uint8_t TrackUnder;
 extern thread_local uint8_t TrackShade;
 /** Set while a tracked draw into the PalSurface itself runs (not an off-screen buffer): its blended pixels keep what was behind them. */
 extern thread_local bool TrackBlend;
+/** Set while an outlined font glyph draws with HD art (OutlineScope): its outline is generated from the HD glyph's alpha channel. */
+extern thread_local uint8_t TrackOutline;
 /** PixelProvenance::shade of a draw graded by light level: it alone needs each pixel's light level (MarkLights, LightLevelOf). */
 constexpr uint8_t ShadeByLevel = 3;
 
@@ -244,7 +247,7 @@ inline void Mark(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t lig
 			const_cast<uint8_t *>(dst)[i] = p[i].written; // foliage goes under a free sprite's extension
 			continue;
 		}
-		p[i] = { TrackImage, TrackLeft, TrackTop, src[i], dst[i], TrackFree, TrackUnder, TrackShade, light, 0, TrackSerial };
+		p[i] = { TrackImage, TrackLeft, TrackTop, src[i], dst[i], TrackFree, TrackUnder, TrackShade, light, 0, TrackOutline, TrackSerial };
 	}
 }
 
@@ -258,7 +261,7 @@ inline void MarkLights(const uint8_t *dst, const uint8_t *src, unsigned n, const
 			const_cast<uint8_t *>(dst)[i] = p[i].written;
 			continue;
 		}
-		p[i] = { TrackImage, TrackLeft, TrackTop, src[i], dst[i], TrackFree, TrackUnder, TrackShade, static_cast<uint8_t>(lights[i] & 15), 0, TrackSerial };
+		p[i] = { TrackImage, TrackLeft, TrackTop, src[i], dst[i], TrackFree, TrackUnder, TrackShade, static_cast<uint8_t>(lights[i] & 15), 0, TrackOutline, TrackSerial };
 	}
 }
 
@@ -275,7 +278,7 @@ inline void MarkFill(const uint8_t *dst, uint8_t color, unsigned n)
 			const_cast<uint8_t *>(dst)[i] = p[i].written; // foliage goes under a free sprite's extension
 			continue;
 		}
-		p[i] = { TrackImage, TrackLeft, TrackTop, color, dst[i], TrackFree, TrackUnder, TrackShade, 0, 0, TrackSerial };
+		p[i] = { TrackImage, TrackLeft, TrackTop, color, dst[i], TrackFree, TrackUnder, TrackShade, 0, 0, TrackOutline, TrackSerial };
 	}
 }
 
@@ -504,6 +507,25 @@ public:
 	const uint8_t *trn = nullptr;
 	/** For art of the draw's own swap: record the pixels' indices through ``drawTrn``, which the art already shows. */
 	const uint8_t *marks = nullptr;
+};
+
+/**
+ * While it lives, a font glyph drawn into ``out`` with ``enabled`` true gets its black outline from the HD glyph's alpha channel
+ * instead of the 1x ClxDrawOutline ring (when the glyph has HD art on the tracked surface with free silhouettes).
+ */
+class OutlineScope {
+public:
+	OutlineScope(const Surface &out, ClxSprite clx, bool enabled);
+	~OutlineScope();
+
+	[[nodiscard]] bool active() const { return active_; }
+
+	OutlineScope(const OutlineScope &) = delete;
+	OutlineScope &operator=(const OutlineScope &) = delete;
+
+private:
+	bool active_ = false;
+	uint8_t prev_ = 0;
 };
 
 /**

@@ -2947,5 +2947,142 @@ TEST(HdTest, AFloorOnlyPillarDrawsTheRestOfItsDiamondFromItsArt)
 	fs::remove_all(pack);
 }
 
+TEST(HdTest, FontGlyphsAreGradedPerDrawThroughTextTrns)
+{
+	// A font glyph ("sprite/fonts/...") drawn through a text-colour TRN is graded once per draw (ShadeDraw), not pixel by pixel.
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_font_grade";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	std::array<SDL_Color, 256> colors = Palette();
+	// Greyscale ramp at 192..207, and a gold target ramp at 160..175
+	for (int i = 0; i < 16; ++i) {
+		const uint8_t v = static_cast<uint8_t>(240 - i * 14);
+		colors[192 + i] = { v, v, v, 255 };
+		colors[160 + i] = { v, static_cast<uint8_t>(v * 3 / 4), static_cast<uint8_t>(v / 4), 255 };
+	}
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/town.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\nsilhouette free\n";
+		fs::create_directories(pack / "sprite/fonts/12-00");
+		// 8x8 HD glyph: uniform mid-ramp grey (200, 200, 200)
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_FillRect(s, nullptr, SDL_MapRGBA(s->format, 200, 200, 200, 255));
+		IMG_SavePNG(s, (pack / "sprite/fonts/12-00/0.0.png").string().c_str());
+		SDL_FreeSurface(s);
+		index << "image sprite/fonts/12-00/0.0.png palettes/town.pal\n";
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	// 4x4 sprite with left half = 192 (bright), right half = 200 (darker)
+	std::vector<uint8_t> data = { 1, 0, 0, 0, 12, 0, 0, 0, 38, 0, 0, 0, 6, 0, 4, 0, 4, 0 };
+	for (int row = 0; row < 4; ++row)
+		data.insert(data.end(), { 0xFC, 192, 192, 200, 200 });
+	const ClxSpriteList list(data.data());
+	hd::RegisterSpriteList("fonts\\12-00.clx", 0, list);
+
+	std::array<uint8_t, 256> goldTrn;
+	for (int i = 0; i < 256; ++i)
+		goldTrn[i] = static_cast<uint8_t>(i);
+	for (int i = 0; i < 16; ++i)
+		goldTrn[192 + i] = static_cast<uint8_t>(160 + i);
+
+	ClxDrawTRN(out, { 4, 7 }, list[0], goldTrn.data());
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+	// Both left and right halves of the uniform HD glyph must receive the SAME gold grade (per-draw, not per-pixel!)
+	const SDL_Color leftPx = At(frame, 2 * 4 + 1, 2 * 4 + 1);
+	const SDL_Color rightPx = At(frame, 2 * 7 + 1, 2 * 4 + 1);
+	EXPECT_EQ(leftPx.r, rightPx.r);
+	EXPECT_EQ(leftPx.g, rightPx.g);
+	EXPECT_EQ(leftPx.b, rightPx.b);
+	EXPECT_GT(leftPx.r, leftPx.g);
+	EXPECT_GT(leftPx.g, leftPx.b);
+	SDL_FreeSurface(frame);
+	hd::ForgetSprites(data.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, OutlinedFontGlyphDrawsSmoothOutlineFromHdAlpha)
+{
+	// Outlined font glyphs generate their black outline from the HD glyph's alpha channel, extending up to 1 original pixel around it.
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_font_outline";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	std::array<SDL_Color, 256> colors = Palette();
+	colors[1] = { 120, 120, 120, 255 }; // mid-grey background
+	colors[192] = { 240, 240, 240, 255 };
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/town.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\nsilhouette free\n";
+		fs::create_directories(pack / "sprite/fonts/24-00");
+		// 8x8 HD glyph (scale 2 over 4x4): solid white 8x8 so outline extends 1 original px (2 HD px) outside on all sides
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_FillRect(s, nullptr, SDL_MapRGBA(s->format, 240, 240, 240, 255));
+		IMG_SavePNG(s, (pack / "sprite/fonts/24-00/0.0.png").string().c_str());
+		SDL_FreeSurface(s);
+		index << "image sprite/fonts/24-00/0.0.png palettes/town.pal\n";
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 1); // grey background
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	std::vector<uint8_t> data = { 1, 0, 0, 0, 12, 0, 0, 0, 38, 0, 0, 0, 6, 0, 4, 0, 4, 0 };
+	for (int row = 0; row < 4; ++row)
+		data.insert(data.end(), { 0xFC, 192, 192, 192, 192 });
+	const ClxSpriteList list(data.data());
+	hd::RegisterSpriteList("fonts\\24-00.clx", 0, list);
+
+	{
+		const hd::OutlineScope hdOutline(out, list[0], true);
+		EXPECT_TRUE(hdOutline.active());
+		ClxDraw(out, { 6, 9 }, list[0]); // top-left at (6, 6), covers [6..9] x [6..9]
+	}
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+	// Inside glyph (6..9, 6..9) -> HD [12..19, 12..19]: white
+	ExpectColor(At(frame, 14, 14), 240, 240, 240, "inside glyph");
+	// 1 HD px left of glyph edge (x = 11, y = 14): black outline from HD alpha
+	ExpectColor(At(frame, 11, 14), 0, 0, 0, "HD-alpha outline just left of glyph");
+	// 1 HD px right of glyph edge (x = 20, y = 14): black outline from HD alpha
+	ExpectColor(At(frame, 20, 14), 0, 0, 0, "HD-alpha outline just right of glyph");
+	// Farther outside (x = 8, y = 14): untouched grey background
+	ExpectColor(At(frame, 8, 14), 120, 120, 120, "background outside outline");
+	SDL_FreeSurface(frame);
+	hd::ForgetSprites(data.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
 } // namespace
 } // namespace devilution

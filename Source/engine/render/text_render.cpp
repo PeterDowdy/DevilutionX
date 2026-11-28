@@ -25,6 +25,7 @@
 #include "engine/point.hpp"
 #include "engine/rectangle.hpp"
 #include "engine/render/clx_render.hpp"
+#include "engine/render/hd.hpp"
 #include "engine/render/primitive_render.hpp"
 #include "engine/surface.hpp"
 #include "engine/ticks.hpp"
@@ -208,11 +209,17 @@ FontStack LoadFont(GameFontTables size, text_color color, uint16_t row)
 	    || (lang == "tr" && row == 0)) {
 		GetFontPath(languageCode, size, row, ".clx", &path[0]);
 		font.overrideFont = LoadOptionalClx(path);
+		if (font.overrideFont) {
+			hd::RegisterSpriteList(path, 0, ClxSpriteList { *font.overrideFont });
+		}
 	}
 
 	// Load the base glyphs:
 	GetFontPath(size, row, ".clx", &path[0]);
 	font.baseFont = LoadOptionalClx(path);
+	if (font.baseFont) {
+		hd::RegisterSpriteList(path, 0, ClxSpriteList { *font.baseFont });
+	}
 
 #ifndef UNPACKED_MPQS
 	if (!font.baseFont.has_value()) {
@@ -268,7 +275,8 @@ private:
 
 void DrawFont(const Surface &out, Point position, ClxSprite glyph, text_color color, bool outline)
 {
-	if (outline) {
+	const hd::OutlineScope hdOutline(out, glyph, outline);
+	if (outline && !hdOutline.active()) {
 		ClxDrawOutlineSkipColorZero(out, 0, { position.x, position.y + glyph.height() - 1 }, glyph);
 	}
 	if (ColorTranslationsData[color]) {

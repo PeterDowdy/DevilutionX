@@ -43,6 +43,7 @@ thread_local uint32_t TrackSerial = 0;
 thread_local uint8_t TrackUnder = 0;
 thread_local uint8_t TrackShade = 0;
 thread_local bool TrackBlend = false;
+thread_local uint8_t TrackOutline = 0;
 
 namespace {
 
@@ -66,7 +67,10 @@ struct HdImage {
 	bool world = false;   ///< art of the game world (monsters, heroes, towners, items, objects, missiles, levels), not of the panels and menus
 	bool figure = false;  ///< a monster's, hero's or towner's art (OverEarlierFigure)
 	bool monster = false; ///< a monster's art (MinBright)
+	bool font = false;    ///< a font glyph's art ("sprite/fonts/"): graded per draw even through a text-colour TRN
 	std::vector<uint8_t> reach; ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
+	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
+	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: outlineAlpha is non-zero in its block
 	std::vector<uint8_t> propSource; ///< a prop's: per original pixel, the reference palette's colour nearest its art there, 0 where it has none (PropSource)
 	uint32_t fx = 0;            ///< a sprite frame's effect layer ("fx/..."), an image of its own; looked up when the frame is first drawn into the game view
 	bool fxLooked = false;
@@ -542,6 +546,8 @@ bool LoadImage(const std::string &file, const std::string &palette, HdImage &img
 		img.hasRef = static_cast<bool>(pal.read(reinterpret_cast<char *>(img.ref.data()), img.ref.size()));
 	}
 	img.reach.clear();
+	img.outlineAlpha.clear();
+	img.outlineReach.clear();
 	img.propSource.clear();
 	img.bytes = 0;
 	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t));
@@ -560,6 +566,8 @@ void Unload(HdImage &img)
 	std::vector<uint8_t>().swap(img.idx);
 	std::vector<uint32_t>().swap(img.colours);
 	std::vector<uint8_t>().swap(img.reach);
+	std::vector<uint8_t>().swap(img.outlineAlpha);
+	std::vector<uint8_t>().swap(img.outlineReach);
 	std::vector<uint8_t>().swap(img.propSource);
 	img.resident = false;
 	++UnloadCount;
@@ -647,6 +655,7 @@ uint32_t ImageId(const std::string &file, int loW, int loH)
 			for (const char *figure : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/" })
 				img.figure = img.figure || held || file.rfind(figure, 0) == 0;
 			img.monster = file.rfind("sprite/monsters/", 0) == 0;
+			img.font = file.rfind("sprite/fonts/", 0) == 0;
 			if (file.compare(0, 7, "sprite/") == 0 || held) ReadBox(file, img);
 			img.lastUse = UseClock.load(std::memory_order_relaxed);
 			if (held) {
@@ -909,10 +918,11 @@ void Begin(const Surface &out, uint32_t image, int left, int top, bool free = fa
 	TrackBlend = true;
 	if (!free || !FreeSilhouette || image == 0 || Images[image].w == 0 || BehindProv.size() != Plane.size()) return;
 	const HdImage &img = Images[image];
-	const int x0 = std::max({ left, out.region.x, 0 });
-	const int y0 = std::max({ top, out.region.y, 0 });
-	const int x1 = std::min({ left + img.loW, out.region.x + out.region.w, Target->w });
-	const int y1 = std::min({ top + img.loH, out.region.y + out.region.h, Target->h });
+	const int pad = TrackOutline != 0 ? 1 : 0;
+	const int x0 = std::max({ left - pad, out.region.x, 0 });
+	const int y0 = std::max({ top - pad, out.region.y, 0 });
+	const int x1 = std::min({ left + img.loW + pad, out.region.x + out.region.w, Target->w });
+	const int y1 = std::min({ top + img.loH + pad, out.region.y + out.region.h, Target->h });
 	if (x0 >= x1 || y0 >= y1) return;
 	Free = { true, image, left, top, x0, y0, x1, y1 };
 	Free.serial = TrackSerial;
@@ -947,6 +957,61 @@ void ComputeReach(HdImage &img)
 		}
 	}
 	AddBytes(img, img.reach.size());
+}
+
+/**
+ * Dilates the HD glyph's alpha channel into a smooth anti-aliased outline mask padded by Scale HD pixels (1 original pixel)
+ * on each side, plus per-original-pixel reach over [-1, loW] x [-1, loH].
+ */
+void ComputeOutline(HdImage &img)
+{
+	const int n = Scale;
+	const int ow = img.w + 2 * n;
+	const int oh = img.h + 2 * n;
+	img.outlineAlpha.assign(static_cast<size_t>(ow) * oh, 0);
+	const float radius = std::max(1.0F, static_cast<float>(n) - 0.5F);
+	struct Tap {
+		int dx, dy;
+		uint32_t weight; // 0..256
+	};
+	std::vector<Tap> kernel;
+	for (int dy = -n; dy <= n; ++dy) {
+		for (int dx = -n; dx <= n; ++dx) {
+			const float d = std::sqrt(static_cast<float>(dx * dx + dy * dy));
+			const float w = std::clamp(radius + 0.5F - d, 0.0F, 1.0F);
+			if (w > 0.0F) kernel.push_back({ dx, dy, static_cast<uint32_t>(w * 256.0F + 0.5F) });
+		}
+	}
+	for (int sy = 0; sy < img.h; ++sy) {
+		for (int sx = 0; sx < img.w; ++sx) {
+			const uint32_t a = Pixel(img, static_cast<size_t>(sy) * img.w + sx) >> 24;
+			if (a == 0) continue;
+			const int cy = sy + n;
+			const int cx = sx + n;
+			for (const Tap &t : kernel) {
+				const uint8_t v = static_cast<uint8_t>((a * t.weight + 128U) >> 8);
+				uint8_t &dst = img.outlineAlpha[static_cast<size_t>(cy + t.dy) * ow + (cx + t.dx)];
+				if (v > dst) dst = v;
+			}
+		}
+	}
+	const int rw = img.loW + 2;
+	const int rh = img.loH + 2;
+	img.outlineReach.assign(static_cast<size_t>(rw) * rh, 0);
+	for (int ly = -1; ly <= img.loH; ++ly) {
+		for (int lx = -1; lx <= img.loW; ++lx) {
+			uint8_t best = 0;
+			for (int j = 0; j < n; ++j) {
+				const int ov = ly < 0 ? j : ly >= img.loH ? img.h + n + j : n + std::min(img.h - 1, (ly * n + j) * img.h / (img.loH * n));
+				for (int i = 0; i < n; ++i) {
+					const int ou = lx < 0 ? i : lx >= img.loW ? img.w + n + i : n + std::min(img.w - 1, (lx * n + i) * img.w / (img.loW * n));
+					best = std::max(best, img.outlineAlpha[static_cast<size_t>(ov) * ow + ou]);
+				}
+			}
+			img.outlineReach[static_cast<size_t>(ly + 1) * rw + (lx + 1)] = best >= 8 ? 1 : 0;
+		}
+	}
+	AddBytes(img, img.outlineAlpha.size() + img.outlineReach.size());
 }
 
 /**
@@ -1008,14 +1073,17 @@ void ExtendWholeArt(const HdImage &img)
 			const size_t at = static_cast<size_t>(Free.y0 + y) * PlanePitch + Free.x0 + x;
 			const int d = donor[static_cast<size_t>(y) * w + x];
 			if (d < 0 || Plane[at].serial == TrackSerial) continue;
-			if (img.reach[static_cast<size_t>(Free.y0 + y - Free.top) * img.loW + (Free.x0 + x - Free.left)] == 0) continue;
+			const bool reached = TrackOutline != 0
+			    ? img.outlineReach[static_cast<size_t>(Free.y0 + y - (Free.top - 1)) * (img.loW + 2) + (Free.x0 + x - (Free.left - 1))] != 0
+			    : img.reach[static_cast<size_t>(Free.y0 + y - Free.top) * img.loW + (Free.x0 + x - Free.left)] != 0;
+			if (!reached) continue;
 			extend.push_back({ at, Plane[static_cast<size_t>(Free.y0 + d / w) * PlanePitch + Free.x0 + d % w] });
 		}
 	}
 	auto *pixels = static_cast<uint8_t *>(Target->pixels);
 	for (const Extension &e : extend) {
 		pixels[e.at] = e.donor.written;
-		Plane[e.at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), e.donor.source, e.donor.written, 2, 0, TrackShade, e.donor.light, 0, TrackSerial };
+		Plane[e.at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), e.donor.source, e.donor.written, 2, 0, TrackShade, e.donor.light, 0, TrackOutline, TrackSerial };
 	}
 }
 
@@ -1040,6 +1108,7 @@ void ExtendFootprint()
 {
 	HdImage &img = Images[Free.image];
 	if (img.reach.empty()) ComputeReach(img);
+	if (TrackOutline != 0 && img.outlineAlpha.empty()) ComputeOutline(img);
 	if (Free.whole) {
 		ExtendWholeArt(img);
 		return;
@@ -1056,7 +1125,10 @@ void ExtendFootprint()
 		for (int x = Free.x0; x < Free.x1; ++x) {
 			const size_t at = static_cast<size_t>(y) * PlanePitch + x;
 			if (Plane[at].serial == TrackSerial) continue; // the sprite drew it
-			if (img.reach[static_cast<size_t>(y - Free.top) * img.loW + (x - Free.left)] == 0) continue;
+			const bool reached = TrackOutline != 0
+			    ? img.outlineReach[static_cast<size_t>(y - (Free.top - 1)) * (img.loW + 2) + (x - (Free.left - 1))] != 0
+			    : img.reach[static_cast<size_t>(y - Free.top) * img.loW + (x - Free.left)] != 0;
+			if (!reached) continue;
 			const PixelProvenance *best = nullptr;
 			int bestScore = 1000;
 			const int limit = OverEarlierFigure(at) ? FigureRadius : Radius;
@@ -1088,7 +1160,7 @@ void ExtendFootprint()
 		donors.push_back(*e.donor);
 	for (size_t i = 0; i < extend.size(); ++i) {
 		pixels[extend[i].at] = donors[i].written;
-		Plane[extend[i].at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), donors[i].source, donors[i].written, 2, 0, TrackShade, donors[i].light, 0, TrackSerial };
+		Plane[extend[i].at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), donors[i].source, donors[i].written, 2, 0, TrackShade, donors[i].light, 0, TrackOutline, TrackSerial };
 	}
 }
 
@@ -1578,28 +1650,41 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	const int n = Scale;
 	const int sx = x - p.left;
 	const int sy = y - p.top;
-	if (sx < 0 || sy < 0 || sx >= img.loW || sy >= img.loH) return false;
+	const bool outlined = p.outline != 0 && !img.outlineAlpha.empty();
+	const int pad = outlined ? 1 : 0;
+	if (sx < -pad || sy < -pad || sx >= img.loW + pad || sy >= img.loH + pad) return false;
+	const bool inArt = sx >= 0 && sy >= 0 && sx < img.loW && sy < img.loH;
 	int us[8];
-	for (int i = 0; i < n; ++i)
-		us[i] = std::min(img.w - 1, (sx * n + i) * img.w / (img.loW * n));
+	if (inArt) {
+		for (int i = 0; i < n; ++i)
+			us[i] = std::min(img.w - 1, (sx * n + i) * img.w / (img.loW * n));
+	}
 	const bool indexed = !img.idx.empty();
 	const uint32_t *colours = img.colours.data();
+	const int ow = img.w + 2 * n;
 	for (int j = 0; j < n; ++j) {
-		const int v = std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n));
+		const int v = inArt ? std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n)) : 0;
 		const size_t rowAt = static_cast<size_t>(v) * img.w;
-		const uint32_t *row = indexed ? nullptr : &img.px[rowAt];
-		const uint8_t *indices = indexed ? &img.idx[rowAt] : nullptr;
+		const uint32_t *row = inArt && !indexed ? &img.px[rowAt] : nullptr;
+		const uint8_t *indices = inArt && indexed ? &img.idx[rowAt] : nullptr;
+		const int ov = outlined ? (sy < 0 ? j : sy >= img.loH ? img.h + n + j : n + v) : 0;
+		const uint8_t *outRow = outlined ? &img.outlineAlpha[static_cast<size_t>(ov) * ow] : nullptr;
 		uint32_t *out = dst + static_cast<size_t>(j) * outW;
 		for (int i = 0; i < n; ++i) {
-			const uint32_t s = indexed ? colours[indices[us[i]]] : row[us[i]];
-			const uint32_t a = s >> 24;
-			uint32_t r = (s >> 16) & 0xFF, g = (s >> 8) & 0xFF, b = s & 0xFF;
-			if (grade != nullptr) {
-				const uint32_t artR = r, artG = g, artB = b;
-				r = grade->r.apply(r);
-				g = grade->g.apply(g);
-				b = grade->b.apply(b);
-				if (floorFactor > 0) ApplyFloor(floorFactor, artR, artG, artB, r, g, b);
+			uint32_t a = 0, r = 0, g = 0, b = 0;
+			if (inArt) {
+				const uint32_t s = indexed ? colours[indices[us[i]]] : row[us[i]];
+				a = s >> 24;
+				r = (s >> 16) & 0xFF;
+				g = (s >> 8) & 0xFF;
+				b = s & 0xFF;
+				if (grade != nullptr) {
+					const uint32_t artR = r, artG = g, artB = b;
+					r = grade->r.apply(r);
+					g = grade->g.apply(g);
+					b = grade->b.apply(b);
+					if (floorFactor > 0) ApplyFloor(floorFactor, artR, artG, artB, r, g, b);
+				}
 			}
 			if (a < 255) {
 				uint32_t br = c.r, bg = c.g, bb = c.b;
@@ -1609,9 +1694,18 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 					bg = (u >> 8) & 0xFF;
 					bb = u & 0xFF;
 				}
-				r = (r * a + br * (255 - a)) / 255;
-				g = (g * a + bg * (255 - a)) / 255;
-				b = (b * a + bb * (255 - a)) / 255;
+				if (outlined) {
+					const int ou = sx < 0 ? i : sx >= img.loW ? img.w + n + i : n + us[i];
+					const uint32_t outA = outRow[ou];
+					const uint32_t bgW = ((255 - a) * (255 - outA) + 127) / 255;
+					r = (r * a + br * bgW + 127) / 255;
+					g = (g * a + bg * bgW + 127) / 255;
+					b = (b * a + bb * bgW + 127) / 255;
+				} else {
+					r = (r * a + br * (255 - a)) / 255;
+					g = (g * a + bg * (255 - a)) / 255;
+					b = (b * a + bb * (255 - a)) / 255;
+				}
 			}
 			out[i] = 0xFF000000U | (r << 16) | (g << 8) | b;
 		}
@@ -2282,6 +2376,7 @@ void RegisterSpriteList(std::string_view path, uint16_t group, ClxSpriteList lis
 	const std::lock_guard<std::mutex> lock(ImagesMutex);
 	for (uint32_t f = 0; f < list.numSprites(); ++f) {
 		const ClxSprite sprite = list[f];
+		if (sprite.width() == 0 || sprite.height() == 0) continue;
 		const auto found = Sprites.find(sprite.pixelData());
 		if (found != Sprites.end()) { // a buffer reused at the same address (one freed without telling, as before ClxFreeHook)
 			LetGoOf(found->second);
@@ -2797,9 +2892,10 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		const bool lightTable = drawTrn != nullptr && drawTrn >= LightTablesBegin && drawTrn < LightTablesEnd;
 		const bool recoloured = original != nullptr || (marks == nullptr && drawTrn != nullptr && !lightTable);
 		// Recoloured art of the panels and menus (the spell icons through their TRN) is the original upscaled, pixel for pixel: the plain
-		// per-pixel grade is exact for it, and costs less than a local one
+		// per-pixel grade is exact for it, and costs less than a local one. Font glyphs ("sprite/fonts/") are ramp-locked and graded per draw.
+		const bool font = image != 0 && Images[image].font;
 		const bool world = image != 0 && Images[image].world;
-		TrackShade = recoloured && !world ? ShadePixel : local || recoloured ? ShadeLocal : ShadeDraw;
+		TrackShade = font ? ShadeDraw : recoloured && !world ? ShadePixel : local || recoloured ? ShadeLocal : ShadeDraw;
 	}
 	if (image == 0 || out.surface != Target || TrackPlane != Plane.data() || TrackImage != image) return; // not tracked in the game's own surface
 	if (MinBright > 0 && Images[image].monster) {
@@ -2823,6 +2919,28 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 SpriteScope::~SpriteScope()
 {
 	End();
+}
+
+OutlineScope::OutlineScope(const Surface &out, ClxSprite clx, bool enabled)
+{
+	if (!enabled || !Active || !FreeSilhouette || out.surface != Target || !EnsurePlane() || BehindProv.size() != Plane.size())
+		return;
+	bool hasArt = false;
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		const auto found = Sprites.find(clx.pixelData());
+		if (found != Sprites.end() && found->second.check == Checksum(clx))
+			hasArt = Manifest.count(found->second.Key({})) != 0;
+	}
+	if (!hasArt) return;
+	active_ = true;
+	prev_ = TrackOutline;
+	TrackOutline = 1;
+}
+
+OutlineScope::~OutlineScope()
+{
+	if (active_) TrackOutline = prev_;
 }
 
 namespace {
@@ -3055,7 +3173,7 @@ void DrawProp(const Surface &out, const Prop &prop, Point pillarTopLeft, const u
 				BehindIdx[at] = index;
 				// free == 2: foliage drawn later goes under it, and it stays out of its light level's grade (which it takes)
 				Plane[at] = { image, static_cast<int16_t>(left), static_cast<int16_t>(top), source, written, 2, 0, shade,
-					static_cast<uint8_t>(std::min(level, 15)), static_cast<uint8_t>(blend != nullptr ? 1 : 0), serial };
+					static_cast<uint8_t>(std::min(level, 15)), static_cast<uint8_t>(blend != nullptr ? 1 : 0), 0, serial };
 				if (blend != nullptr) BlendLit[at] = lit;
 			}
 			pixels[at] = written;
@@ -3133,7 +3251,7 @@ FloorOnlyScope::~FloorOnlyScope()
 			const uint8_t source = art->propSource[static_cast<size_t>(sy) * art->loW + sx];
 			if (source == 0) continue;
 			pixels[at] = tbl_[source];
-			Plane[at] = { image_, left_, top_, source, tbl_[source], 0, 0, shade, light, 0, serial_ };
+			Plane[at] = { image_, left_, top_, source, tbl_[source], 0, 0, shade, light, 0, 0, serial_ };
 		}
 	}
 	for (int j = 0; j < 32; ++j) {
