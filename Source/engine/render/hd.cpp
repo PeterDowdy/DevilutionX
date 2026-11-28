@@ -1193,6 +1193,44 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 	const int ow = img.w + 2 * n;
 	const int oh = img.h + 2 * n;
 	img.outlineAlpha.assign(static_cast<size_t>(ow) * oh, 0);
+	// Flood-fill the exterior background from the n-pixel border ring so that enclosed dark/pure-black
+	// interior areas (e.g. dark armor crevices) are treated as part of the sprite body and never receive
+	// an internal outline, while exterior-connected ground shadows are still excluded when skipShadow is true.
+	std::vector<uint8_t> exterior(static_cast<size_t>(ow) * oh, 0);
+	std::vector<int> bfs;
+	bfs.reserve(static_cast<size_t>(ow + oh) * 4);
+	auto isPassable = [&](int ox, int oy) -> bool {
+		const int sx = ox - n;
+		const int sy = oy - n;
+		if (sx < 0 || sy < 0 || sx >= img.w || sy >= img.h) return true;
+		const uint32_t px = Pixel(img, static_cast<size_t>(sy) * img.w + sx);
+		const uint32_t a = px >> 24;
+		return a == 0 || (skipShadow && (px & 0x00FFFFFFU) == 0);
+	};
+	auto pushExt = [&](int ox, int oy) {
+		const size_t idx = static_cast<size_t>(oy) * ow + ox;
+		if (exterior[idx] != 0) return;
+		if (!isPassable(ox, oy)) return;
+		exterior[idx] = 1;
+		bfs.push_back(static_cast<int>(idx));
+	};
+	for (int ox = 0; ox < ow; ++ox) {
+		pushExt(ox, 0);
+		pushExt(ox, oh - 1);
+	}
+	for (int oy = 1; oy < oh - 1; ++oy) {
+		pushExt(0, oy);
+		pushExt(ow - 1, oy);
+	}
+	for (size_t head = 0; head < bfs.size(); ++head) {
+		const int cur = bfs[head];
+		const int ox = cur % ow;
+		const int oy = cur / ow;
+		if (ox > 0) pushExt(ox - 1, oy);
+		if (ox + 1 < ow) pushExt(ox + 1, oy);
+		if (oy > 0) pushExt(ox, oy - 1);
+		if (oy + 1 < oh) pushExt(ox, oy + 1);
+	}
 	const float radius = std::max(1.0F, static_cast<float>(n) - 0.5F);
 	struct Tap {
 		int dx, dy;
@@ -1208,16 +1246,27 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 	}
 	for (int sy = 0; sy < img.h; ++sy) {
 		for (int sx = 0; sx < img.w; ++sx) {
-			const uint32_t px = Pixel(img, static_cast<size_t>(sy) * img.w + sx);
-			const uint32_t a = px >> 24;
-			if (a == 0 || (skipShadow && (px & 0x00FFFFFFU) == 0)) continue;
 			const int cy = sy + n;
 			const int cx = sx + n;
+			if (exterior[static_cast<size_t>(cy) * ow + cx] != 0) continue;
+			const uint32_t px = Pixel(img, static_cast<size_t>(sy) * img.w + sx);
+			const uint32_t a = px >> 24;
+			// Enclosed interior pixels (including pure-black dark armor crevices) are solid body for outline dilation.
+			const uint32_t solidA = a > 0 ? a : 255U;
 			for (const Tap &t : kernel) {
-				const uint8_t v = static_cast<uint8_t>((a * t.weight + 128U) >> 8);
+				const uint8_t v = static_cast<uint8_t>((solidA * t.weight + 128U) >> 8);
 				uint8_t &dst = img.outlineAlpha[static_cast<size_t>(cy + t.dy) * ow + (cx + t.dx)];
 				if (v > dst) dst = v;
 			}
+		}
+	}
+	// Ensure no outline halo is ever drawn inside opaque interior body pixels (including enclosed dark crevices).
+	for (int sy = 0; sy < img.h; ++sy) {
+		for (int sx = 0; sx < img.w; ++sx) {
+			const size_t oidx = static_cast<size_t>(sy + n) * ow + (sx + n);
+			if (exterior[oidx] != 0) continue;
+			const uint32_t a = Pixel(img, static_cast<size_t>(sy) * img.w + sx) >> 24;
+			if (a == 255) img.outlineAlpha[oidx] = 0;
 		}
 	}
 	const int rw = img.loW + 2;
