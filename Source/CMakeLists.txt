@@ -521,6 +521,7 @@ target_link_dependencies(libdevilutionx_load_clx
   tl
   PRIVATE
   libdevilutionx_assets
+  libdevilutionx_hd
   libdevilutionx_sdl2_to_1_2_backports
 )
 

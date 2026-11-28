@@ -78,12 +78,10 @@ const int BarPos[3][2] = { { 53, 37 }, { 53, 421 }, { 53, 37 } };
 
 OptionalOwnedClxSpriteList ArtCutsceneWidescreen;
 
-/** A loading screen's widescreen backdrop (wider than 640, behind the picture), named for the HD layer so a pack can give it art too. */
+/** A loading screen's widescreen backdrop (wider than 640, behind the picture); LoadOptionalClx registers it with the HD layer. */
 OptionalOwnedClxSpriteList LoadCutsceneWidescreen(const char *path)
 {
-	OptionalOwnedClxSpriteList art = LoadOptionalClx(path);
-	if (art) hd::RegisterSpriteList(path, 0, ClxSpriteList { *art });
-	return art;
+	return LoadOptionalClx(path);
 }
 
 SdlEventType CustomEventType = SDL_EVENT_USER;

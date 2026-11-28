@@ -209,17 +209,11 @@ FontStack LoadFont(GameFontTables size, text_color color, uint16_t row)
 	    || (lang == "tr" && row == 0)) {
 		GetFontPath(languageCode, size, row, ".clx", &path[0]);
 		font.overrideFont = LoadOptionalClx(path);
-		if (font.overrideFont) {
-			hd::RegisterSpriteList(path, 0, ClxSpriteList { *font.overrideFont });
-		}
 	}
 
 	// Load the base glyphs:
 	GetFontPath(size, row, ".clx", &path[0]);
 	font.baseFont = LoadOptionalClx(path);
-	if (font.baseFont) {
-		hd::RegisterSpriteList(path, 0, ClxSpriteList { *font.baseFont });
-	}
 
 #ifndef UNPACKED_MPQS
 	if (!font.baseFont.has_value()) {

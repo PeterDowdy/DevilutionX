@@ -7,6 +7,7 @@
 #include "appfat.h"
 #include "engine/assets.hpp"
 #include "engine/load_file.hpp"
+#include "engine/render/hd.hpp"
 
 namespace devilution {
 
@@ -22,7 +23,9 @@ OptionalOwnedClxSpriteListOrSheet LoadOptionalClxListOrSheet(const char *path)
 		if (!handle.ok() || !handle.read(data.get(), size))
 			return std::nullopt;
 	}
-	return OwnedClxSpriteListOrSheet::FromBuffer(std::move(data), size);
+	OwnedClxSpriteListOrSheet result = OwnedClxSpriteListOrSheet::FromBuffer(std::move(data), size);
+	hd::RegisterSprites(path, ClxSpriteListOrSheet { result });
+	return result;
 }
 
 std::expected<OwnedClxSpriteListOrSheet, std::string> LoadClxListOrSheetWithStatus(const char *path)
@@ -30,7 +33,9 @@ std::expected<OwnedClxSpriteListOrSheet, std::string> LoadClxListOrSheetWithStat
 	size_t size;
 	std::expected<std::unique_ptr<uint8_t[]>, std::string> data = LoadFileInMemWithStatus<uint8_t>(path, &size);
 	if (!data.has_value()) return std::unexpected(std::move(data).error());
-	return OwnedClxSpriteListOrSheet::FromBuffer(std::move(data).value(), size);
+	OwnedClxSpriteListOrSheet result = OwnedClxSpriteListOrSheet::FromBuffer(std::move(data).value(), size);
+	hd::RegisterSprites(path, ClxSpriteListOrSheet { result });
+	return result;
 }
 
 OwnedClxSpriteListOrSheet LoadClxListOrSheet(const char *path)

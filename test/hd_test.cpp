@@ -3415,5 +3415,62 @@ TEST(HdTest, OriginalModeDisablesAllHdArtAndTogglesBackCleanly)
 	fs::remove_all(pack);
 }
 
+TEST(HdTest, BundledClxUiPathsResolveWithoutAssetsPrefixAndLowercase)
+{
+	// Bundled CLX files loaded via LoadClx/LoadOptionalClx (e.g. "data\\stash.clx", "ui_art\\mainmenuw.clx", "data\\tabBtnUp.clx")
+	// register under "sprite/data/stash/0.0.png", "sprite/ui_art/mainmenuw/0.0.png", and "sprite/data/tabbtnup/0.0.png" (lowercased, no assets/ prefix).
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_clx_ui_paths";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\nsilhouette free\n";
+		WriteArt(pack, "sprite/data/stash/0.0.png", { 20, 180, 200, 255 }, index);
+		WriteArt(pack, "sprite/ui_art/mainmenuw/0.0.png", { 200, 140, 20, 255 }, index);
+		WriteArt(pack, "sprite/data/tabbtnup/0.0.png", { 180, 40, 200, 255 }, index);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 24, 8, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	std::vector<uint8_t> d1 = Sprite(), d2 = Sprite(), d3 = Sprite();
+	const ClxSpriteList l1(d1.data()), l2(d2.data()), l3(d3.data());
+	hd::RegisterSpriteList("data\\stash.clx", 0, l1);
+	hd::RegisterSpriteList("ui_art\\mainmenuw.clx", 0, l2);
+	hd::RegisterSpriteList("data\\tabBtnUp.clx", 0, l3);
+
+	ClxDraw(out, { 2, 5 }, l1[0]);
+	ClxDraw(out, { 10, 5 }, l2[0]);
+	ClxDraw(out, { 18, 5 }, l3[0]);
+	hd::Present(nullptr, pal);
+
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+	ExpectColor(At(frame, 2 * 3, 2 * 3), 20, 180, 200, "data\\stash.clx -> sprite/data/stash/0.0.png");
+	ExpectColor(At(frame, 2 * 11, 2 * 3), 200, 140, 20, "ui_art\\mainmenuw.clx -> sprite/ui_art/mainmenuw/0.0.png");
+	ExpectColor(At(frame, 2 * 19, 2 * 3), 180, 40, 200, "data\\tabBtnUp.clx -> sprite/data/tabbtnup/0.0.png");
+	SDL_FreeSurface(frame);
+
+	hd::ForgetSprites(d1.data());
+	hd::ForgetSprites(d2.data());
+	hd::ForgetSprites(d3.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
 } // namespace
 } // namespace devilution
