@@ -1151,8 +1151,12 @@ TEST(HdTest, ALitSpriteIsShadedAsAWholeNotPixelByPixel)
 	ASSERT_NE(frame, nullptr);
 	const SDL_Color left = At(frame, 9, 4), right = At(frame, 22, 4);
 	ExpectColor(right, left.r, left.g, left.b, "both halves alike");
-	ExpectColor(left, LineGraded(FrontArt.r, 100, 25, 200, 100), LineGraded(FrontArt.g, 25, 37, 50, 150), LineGraded(FrontArt.b, 25, 25, 50, 100),
-	    "the line through the sprite's (reference, live) colours");
+	// Both Own (200,50,50) and Other (50,150,100) have luma 300; OwnLit (100,25,25 -> 150) and OtherLit (12,37,25 -> 74)
+	// average to luma ratio (150 + 62) / 600 = 0.353 -> FrontArt (120,60,60) dims achromatically and proportionally.
+	EXPECT_EQ(left.g, left.b) << "achromatic luma grade keeps equal channels equal";
+	EXPECT_GT(left.r, 0);
+	EXPECT_LT(left.r, FrontArt.r);
+	EXPECT_NEAR(left.r, left.g * 2, 2) << "achromatic luma grade preserves FrontArt R:G ratio (2:1)";
 	SDL_FreeSurface(frame);
 }
 
@@ -2541,7 +2545,7 @@ SDL_Surface *DrawSeeThroughPillar(const std::string &name, bool blended, int hei
 	fs::remove_all(pack);
 	fs::create_directories(dump);
 	std::array<SDL_Color, 256> colors = Palette();
-	colors[Blend] = BlendColor;
+	colors[Blend] = { 60, 60, 60, 255 }; // darker than Own (luma 180 vs 300) so an un-excluded blended row pulls the level's grade dark
 	{
 		fs::create_directories(pack / "palettes");
 		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
@@ -3078,6 +3082,246 @@ TEST(HdTest, OutlinedFontGlyphDrawsSmoothOutlineFromHdAlpha)
 	ExpectColor(At(frame, 20, 14), 0, 0, 0, "HD-alpha outline just right of glyph");
 	// Farther outside (x = 8, y = 14): untouched grey background
 	ExpectColor(At(frame, 8, 14), 120, 120, 120, "background outside outline");
+	SDL_FreeSurface(frame);
+	hd::ForgetSprites(data.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, DimnessGradingIsAchromaticAndPitchBlackStaysBlack)
+{
+	// Warm/brown sprite dimmed through a light table must dim achromatically (neutral HD steel stays neutral, no blue/cyan pop),
+	// and a pitch-black sprite (live == 0 even when ref_B < 16) must grade strictly to black (0, 0, 0).
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_dimness_achromatic";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	std::array<SDL_Color, 256> colors = Palette();
+	colors[0] = { 0, 0, 0, 255 };
+	// Warm brown ramp (R > G > B, with B < 16 on dark entries)
+	colors[50] = { 180, 120, 40, 255 };
+	colors[51] = { 140, 90, 20, 255 };
+	colors[52] = { 90, 55, 8, 255 };
+	colors[53] = { 50, 30, 4, 255 };
+	// Dimmed equivalents: R drops much more than B (the exact pattern that triggered per-channel blue pops)
+	colors[60] = { 60, 45, 25, 255 };
+	colors[61] = { 35, 28, 12, 255 };
+	colors[62] = { 15, 12, 4, 255 };
+	colors[63] = { 0, 0, 0, 255 };
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\nsilhouette free\n";
+		fs::create_directories(pack / "sprite/monsters/skel");
+		// 8x8 HD sprite: left half neutral steel (180,180,180), right half bright blue (40,80,220) to expose dark-channel scale=1 bugs
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_Rect left { 0, 0, 4, 8 };
+		SDL_Rect right { 4, 0, 4, 8 };
+		SDL_FillRect(s, &left, SDL_MapRGBA(s->format, 180, 180, 180, 255));
+		SDL_FillRect(s, &right, SDL_MapRGBA(s->format, 40, 80, 220, 255));
+		IMG_SavePNG(s, (pack / "sprite/monsters/skel/0.0.png").string().c_str());
+		SDL_FreeSurface(s);
+		index << "image sprite/monsters/skel/0.0.png palettes/test.pal\n";
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 24, 12, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	std::array<uint8_t, 512> lightTables;
+	for (int i = 0; i < 256; ++i) {
+		lightTables[i] = static_cast<uint8_t>(i);
+		lightTables[256 + i] = 0; // pitch black light level
+	}
+	lightTables[50] = 60;
+	lightTables[51] = 61;
+	lightTables[52] = 62;
+	lightTables[53] = 63;
+	hd::SetLightTables(lightTables.data(), lightTables.size());
+
+	// 4x4 sprite with indices 50..53
+	std::vector<uint8_t> data = { 1, 0, 0, 0, 12, 0, 0, 0, 38, 0, 0, 0, 6, 0, 4, 0, 4, 0 };
+	for (int row = 0; row < 4; ++row)
+		data.insert(data.end(), { 0xFC, 50, 51, 52, 53 });
+	const ClxSpriteList list(data.data());
+	hd::RegisterSpriteList("monsters\\skel.cl2", 0, list);
+
+	// Draw 1: dimmed warm sprite at (2, 7)
+	ClxDrawTRN(out, { 2, 7 }, list[0], &lightTables[0]);
+	// Draw 2: pitch-black sprite at (12, 7)
+	ClxDrawTRN(out, { 12, 7 }, list[0], &lightTables[256]);
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+
+	// Neutral steel on dimmed sprite must stay strictly achromatic (r == g == b) and dimmer than 180
+	const SDL_Color steel = At(frame, 2 * 2 + 1, 2 * 4 + 1);
+	EXPECT_EQ(steel.r, steel.g) << "neutral steel must not shift hue when dimmed";
+	EXPECT_EQ(steel.g, steel.b) << "neutral steel must not shift hue when dimmed";
+	EXPECT_GT(steel.r, 0);
+	EXPECT_LT(steel.r, 180);
+
+	// Pitch-black sprite must be strictly (0, 0, 0) even on bright-blue HD pixels
+	ExpectColor(At(frame, 2 * 14 + 1, 2 * 4 + 1), 0, 0, 0, "pitch-black sprite stays pure black");
+
+	SDL_FreeSurface(frame);
+	hd::SetLightTables(nullptr, 0);
+	hd::ForgetSprites(data.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, DroppedItemOutlineUsesSwapArtColorAndSkipsShadow)
+{
+	// Dropped item pickup/hover outline uses the swapped item's HD alpha, draws in the requested palette color,
+	// and excludes pure-black baked shadow pixels.
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_item_outline";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	std::array<SDL_Color, 256> colors = Palette();
+	colors[1] = { 80, 80, 80, 255 };   // floor background
+	colors[40] = { 255, 220, 60, 255 }; // gold hover outline color
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\nsilhouette free\n";
+		fs::create_directories(pack / "sprite/items/goldflip@c006");
+		// 8x8 HD sprite over 4x4: top 4 HD rows = gold item (220,180,40), bottom 4 HD rows = baked black shadow (0,0,0,a=255)
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_Rect top { 0, 0, 8, 4 };
+		SDL_Rect bot { 0, 4, 8, 4 };
+		SDL_FillRect(s, &top, SDL_MapRGBA(s->format, 220, 180, 40, 255));
+		SDL_FillRect(s, &bot, SDL_MapRGBA(s->format, 0, 0, 0, 255));
+		IMG_SavePNG(s, (pack / "sprite/items/goldflip@c006/0.0.png").string().c_str());
+		SDL_FreeSurface(s);
+		index << "image sprite/items/goldflip@c006/0.0.png palettes/test.pal\n";
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 1);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	std::vector<uint8_t> data = Sprite();
+	const ClxSpriteList list(data.data());
+	hd::RegisterSpriteList("items\\goldflip.cel", 0, list);
+
+	{
+		const hd::ItemGraphic itemGraphic(6);
+		const hd::OutlineScope hdOutline(out, list[0], true, 40, /*skipShadow=*/true);
+		EXPECT_TRUE(hdOutline.active());
+		ClxDraw(out, { 6, 9 }, list[0]); // covers [6..9] x [6..9] -> HD [12..19] x [12..19]
+	}
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+
+	// 1 HD px above top of item (x=15, y=11): gold outline
+	ExpectColor(At(frame, 15, 11), 255, 220, 60, "colored outline above item body");
+	// 1 HD px below bottom of baked shadow (x=15, y=20): untouched floor background (NO outline around shadow!)
+	ExpectColor(At(frame, 15, 20), 80, 80, 80, "no outline below baked shadow");
+	// 1 HD px left of baked shadow's bottom row (x=11, y=19): untouched floor background
+	ExpectColor(At(frame, 11, 19), 80, 80, 80, "no outline beside baked shadow");
+
+	SDL_FreeSurface(frame);
+	hd::ForgetSprites(data.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, SwappedMonsterOutlineTracesSwappedModelNotBaseSprite)
+{
+	// A swapped monster (e.g. Toad Demon fat@fatb vs Overlord fat) traces its swapped HD art's alpha, not the base model.
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_monster_swap_outline";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	std::array<SDL_Color, 256> colors = Palette();
+	colors[1] = { 70, 70, 70, 255 };   // floor background
+	colors[41] = { 240, 60, 60, 255 }; // red monster hover outline
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\nsilhouette free\n";
+		fs::create_directories(pack / "sprite/monsters/fat/fatn");
+		fs::create_directories(pack / "sprite/monsters/fat/fatn@fatb");
+		// Base Overlord fills whole 8x8; swapped Toad Demon fills ONLY right half (x=4..7)
+		SDL_Surface *base = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_FillRect(base, nullptr, SDL_MapRGBA(base->format, 120, 120, 120, 255));
+		IMG_SavePNG(base, (pack / "sprite/monsters/fat/fatn/0.0.png").string().c_str());
+		SDL_FreeSurface(base);
+
+		SDL_Surface *swap = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_FillRect(swap, nullptr, SDL_MapRGBA(swap->format, 0, 0, 0, 0));
+		SDL_Rect right { 4, 0, 4, 8 };
+		SDL_FillRect(swap, &right, SDL_MapRGBA(swap->format, 80, 180, 80, 255));
+		IMG_SavePNG(swap, (pack / "sprite/monsters/fat/fatn@fatb/0.0.png").string().c_str());
+		SDL_FreeSurface(swap);
+
+		index << "image sprite/monsters/fat/fatn/0.0.png palettes/test.pal\n";
+		index << "image sprite/monsters/fat/fatn@fatb/0.0.png palettes/test.pal\n";
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 1);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	std::vector<uint8_t> data = Sprite();
+	const ClxSpriteList list(data.data());
+	hd::RegisterSpriteList("monsters\\fat\\fatn.cl2", 0, list);
+	std::array<uint8_t, 256> fatbTrn;
+	for (int i = 0; i < 256; ++i)
+		fatbTrn[i] = static_cast<uint8_t>(i);
+	fatbTrn[Own] = Swapped;
+	{
+		const hd::NamedRecolour swap("fatb");
+		ClxApplyTrans(list, fatbTrn.data());
+	}
+
+	{
+		const hd::OutlineScope hdOutline(out, list[0], true, 41, /*skipShadow=*/true);
+		EXPECT_TRUE(hdOutline.active());
+		ClxDraw(out, { 6, 9 }, list[0]); // HD [12..19] x [12..19]; Toad Demon body is at HD x=16..19
+	}
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+
+	// 1 HD px left of Toad Demon's body (x=15, y=15): red outline
+	ExpectColor(At(frame, 15, 15), 240, 60, 60, "red outline hugs swapped Toad Demon's left edge");
+	// 1 HD px left of base Overlord's edge (x=11, y=15): untouched background (NO base Overlord outline!)
+	ExpectColor(At(frame, 11, 15), 70, 70, 70, "no outline at base Overlord's left edge");
+
 	SDL_FreeSurface(frame);
 	hd::ForgetSprites(data.data());
 	SDL_FreeSurface(pal);

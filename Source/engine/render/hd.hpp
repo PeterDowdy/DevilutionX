@@ -510,15 +510,18 @@ public:
 };
 
 /**
- * While it lives, a font glyph drawn into ``out`` with ``enabled`` true gets its black outline from the HD glyph's alpha channel
- * instead of the 1x ClxDrawOutline ring (when the glyph has HD art on the tracked surface with free silhouettes).
+ * While it lives, a sprite drawn into ``out`` with ``enabled`` true gets its outline (palette index ``color``) from the HD
+ * sprite's alpha channel instead of the 1x ClxDrawOutline ring (when the sprite has HD art on the tracked surface with free
+ * silhouettes). With ``skipShadow`` true (ClxDrawOutlineSkipColorZero), pure-black baked shadow pixels are excluded from the
+ * outline mask. ``drawTrn`` is the unique monster's TRN if any, for "@swap+unique" art lookup.
  */
 class OutlineScope {
 public:
-	OutlineScope(const Surface &out, ClxSprite clx, bool enabled);
+	OutlineScope(const Surface &out, ClxSprite clx, bool enabled, uint8_t color = 0, bool skipShadow = false, const uint8_t *drawTrn = nullptr);
 	~OutlineScope();
 
 	[[nodiscard]] bool active() const { return active_; }
+	void finish();
 
 	OutlineScope(const OutlineScope &) = delete;
 	OutlineScope &operator=(const OutlineScope &) = delete;
@@ -526,6 +529,7 @@ public:
 private:
 	bool active_ = false;
 	uint8_t prev_ = 0;
+	uint8_t prevColor_ = 0;
 };
 
 /**

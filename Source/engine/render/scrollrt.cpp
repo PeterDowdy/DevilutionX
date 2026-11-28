@@ -473,23 +473,29 @@ void DrawPlayer(const Surface &out, const Player &player, Point tilePosition, Po
 	const Point spriteBufferPosition = targetBufferPosition + player.getRenderingOffset(sprite);
 	const hd::HeldItem held = HdHeldItem(player); // the art of the weapon the hero holds, where the HD pack has it
 
-	if (&player == PlayerUnderCursor)
-		ClxDrawOutlineSkipColorZero(out, GetPlayerOutlineColor(player.getId()), spriteBufferPosition, sprite);
+	const bool wantOutline = &player == PlayerUnderCursor;
+	const uint8_t outlineColor = wantOutline ? GetPlayerOutlineColor(player.getId()) : 0;
+	hd::OutlineScope hdOutline(out, sprite, wantOutline, outlineColor, /*skipShadow=*/true);
+	if (wantOutline && !hdOutline.active())
+		ClxDrawOutlineSkipColorZero(out, outlineColor, spriteBufferPosition, sprite);
 
 	if (&player == MyPlayer && IsNoneOf(leveltype, DTYPE_NEST, DTYPE_CRYPT)) {
 		ClxDraw(out, spriteBufferPosition, sprite);
+		hdOutline.finish();
 		DrawPlayerIcons(out, player, targetBufferPosition, /*infraVision=*/false, lightTableIndex);
 		return;
 	}
 
 	if (!IsTileLit(tilePosition) || ((MyPlayer->_pInfraFlag || MyPlayer->isOnArenaLevel()) && lightTableIndex > 8)) {
 		ClxDrawTRN(out, spriteBufferPosition, sprite, GetInfravisionTRN());
+		hdOutline.finish();
 		DrawPlayerIcons(out, player, targetBufferPosition, /*infraVision=*/true, lightTableIndex);
 		return;
 	}
 
 	lightTableIndex = std::max(lightTableIndex - 5, 0);
 	ClxDrawLight(out, spriteBufferPosition, sprite, lightTableIndex);
+	hdOutline.finish();
 	DrawPlayerIcons(out, player, targetBufferPosition, /*infraVision=*/false, lightTableIndex);
 }
 
@@ -526,7 +532,9 @@ void DrawObject(const Surface &out, const Object &objectToDraw, Point tilePositi
 
 	const Point screenPosition = targetBufferPosition + objectToDraw.getRenderingOffset(sprite, tilePosition);
 
-	if (&objectToDraw == ObjectUnderCursor) {
+	const bool wantOutline = &objectToDraw == ObjectUnderCursor;
+	const hd::OutlineScope hdOutline(out, sprite, wantOutline, OutlineColorsObject, /*skipShadow=*/true);
+	if (wantOutline && !hdOutline.active()) {
 		ClxDrawOutlineSkipColorZero(out, OutlineColorsObject, screenPosition, sprite);
 	}
 	if (objectToDraw.applyLighting) {
@@ -778,11 +786,14 @@ void DrawItem(const Surface &out, int8_t itemIndex, Point targetBufferPosition, 
 	const Item &item = Items[itemIndex];
 	const ClxSprite sprite = item.AnimInfo.currentSprite();
 	const Point position = targetBufferPosition + item.getRenderingOffset(sprite);
-	if (!IsPlayerInStore() && (itemIndex == pcursitem || AutoMapShowItems)) {
-		ClxDrawOutlineSkipColorZero(out, GetOutlineColor(item, false), position, sprite);
-	}
 	{
 		const hd::ItemGraphic itemGraphic = HdItemGraphic(item, true); // the item's own art for its drop animation, where the HD pack has it
+		const bool wantOutline = !IsPlayerInStore() && (itemIndex == pcursitem || AutoMapShowItems);
+		const uint8_t outlineColor = wantOutline ? GetOutlineColor(item, false) : 0;
+		const hd::OutlineScope hdOutline(out, sprite, wantOutline, outlineColor, /*skipShadow=*/true);
+		if (wantOutline && !hdOutline.active()) {
+			ClxDrawOutlineSkipColorZero(out, outlineColor, position, sprite);
+		}
 		ClxDrawLight(out, position, sprite, lightTableIndex);
 	}
 	if (item.AnimInfo.isLastFrame() || item._iCurs == ICURS_MAGIC_ROCK)
@@ -805,7 +816,9 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 		auto &towner = Towners[mi];
 		const Point position = targetBufferPosition + towner.getRenderingOffset();
 		const ClxSprite sprite = towner.currentSprite();
-		if (mi == pcursmonst) {
+		const bool wantOutline = mi == pcursmonst;
+		const hd::OutlineScope hdOutline(out, sprite, wantOutline, OutlineColorsTowner, /*skipShadow=*/true);
+		if (wantOutline && !hdOutline.active()) {
 			ClxDrawOutlineSkipColorZero(out, OutlineColorsTowner, position, sprite);
 		}
 		ClxDraw(out, position, sprite);
@@ -830,7 +843,10 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 	const Displacement offset = monster.getRenderingOffset(sprite);
 
 	const Point monsterRenderPosition = targetBufferPosition + offset;
-	if (mi == pcursmonst) {
+	const bool wantOutline = mi == pcursmonst;
+	const uint8_t *uniqueTrn = monster.isUnique() ? monster.uniqueMonsterTRN.get() : nullptr;
+	const hd::OutlineScope hdOutline(out, sprite, wantOutline, OutlineColorsMonster, /*skipShadow=*/true, uniqueTrn);
+	if (wantOutline && !hdOutline.active()) {
 		ClxDrawOutlineSkipColorZero(out, OutlineColorsMonster, monsterRenderPosition, sprite);
 	}
 	DrawMonster(out, tilePosition, monsterRenderPosition, monster, lightTableIndex);

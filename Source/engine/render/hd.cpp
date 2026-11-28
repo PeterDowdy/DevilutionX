@@ -43,7 +43,9 @@ thread_local uint32_t TrackSerial = 0;
 thread_local uint8_t TrackUnder = 0;
 thread_local uint8_t TrackShade = 0;
 thread_local bool TrackBlend = false;
-thread_local uint8_t TrackOutline = 0;
+thread_local uint8_t TrackOutline = 0;       ///< 0 none, 1 HD-alpha outline active (OutlineScope)
+thread_local uint8_t TrackOutlineColor = 0;  ///< palette index of the HD-alpha outline colour (OutlineScope)
+thread_local bool TrackOutlineSkipShadow = false; ///< exclude pure-black baked shadow pixels from outline mask
 
 namespace {
 
@@ -71,6 +73,7 @@ struct HdImage {
 	std::vector<uint8_t> reach; ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
 	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: outlineAlpha is non-zero in its block
+	bool outlineSkipShadow = false;    ///< whether outlineAlpha excluded pure-black baked shadow pixels
 	std::vector<uint8_t> propSource; ///< a prop's: per original pixel, the reference palette's colour nearest its art there, 0 where it has none (PropSource)
 	uint32_t fx = 0;            ///< a sprite frame's effect layer ("fx/..."), an image of its own; looked up when the frame is first drawn into the game view
 	bool fxLooked = false;
@@ -268,6 +271,11 @@ bool IsCycled(uint8_t source, uint8_t index)
  */
 float MinBright = 0;
 std::unordered_map<uint32_t, uint8_t> DrawLights; ///< by draw serial, how much of MinBright applies (0..255) to the monsters' draws of this frame
+struct DrawOutlineInfo {
+	uint8_t color = 0;
+	bool skipShadow = false;
+};
+std::unordered_map<uint32_t, DrawOutlineInfo> DrawOutlines; ///< by draw serial, colour and shadow mode of non-black/world HD-alpha outlines
 
 uint8_t FloorWeightOfLevel(uint8_t level)
 {
@@ -960,11 +968,21 @@ void ComputeReach(HdImage &img)
 }
 
 /**
- * Dilates the HD glyph's alpha channel into a smooth anti-aliased outline mask padded by Scale HD pixels (1 original pixel)
- * on each side, plus per-original-pixel reach over [-1, loW] x [-1, loH].
+ * Dilates the HD sprite's alpha channel into a smooth anti-aliased outline mask padded by Scale HD pixels (1 original pixel)
+ * on each side, plus per-original-pixel reach over [-1, loW] x [-1, loH]. With ``skipShadow`` true, pure-black baked shadow
+ * pixels (RGB == 0) are excluded so hover/pickup outlines trace the item or monster itself rather than its ground shadow.
  */
-void ComputeOutline(HdImage &img)
+void ComputeOutline(HdImage &img, bool skipShadow)
 {
+	if (!img.outlineAlpha.empty()) {
+		if (img.outlineSkipShadow == skipShadow) return;
+		const size_t oldBytes = img.outlineAlpha.size() + img.outlineReach.size();
+		if (img.bytes >= oldBytes) img.bytes -= oldBytes;
+		if (ResidentBytes >= oldBytes) ResidentBytes -= oldBytes;
+		img.outlineAlpha.clear();
+		img.outlineReach.clear();
+	}
+	img.outlineSkipShadow = skipShadow;
 	const int n = Scale;
 	const int ow = img.w + 2 * n;
 	const int oh = img.h + 2 * n;
@@ -984,8 +1002,9 @@ void ComputeOutline(HdImage &img)
 	}
 	for (int sy = 0; sy < img.h; ++sy) {
 		for (int sx = 0; sx < img.w; ++sx) {
-			const uint32_t a = Pixel(img, static_cast<size_t>(sy) * img.w + sx) >> 24;
-			if (a == 0) continue;
+			const uint32_t px = Pixel(img, static_cast<size_t>(sy) * img.w + sx);
+			const uint32_t a = px >> 24;
+			if (a == 0 || (skipShadow && (px & 0x00FFFFFFU) == 0)) continue;
 			const int cy = sy + n;
 			const int cx = sx + n;
 			for (const Tap &t : kernel) {
@@ -1108,7 +1127,7 @@ void ExtendFootprint()
 {
 	HdImage &img = Images[Free.image];
 	if (img.reach.empty()) ComputeReach(img);
-	if (TrackOutline != 0 && img.outlineAlpha.empty()) ComputeOutline(img);
+	if (TrackOutline != 0) ComputeOutline(img, TrackOutlineSkipShadow);
 	if (Free.whole) {
 		ExtendWholeArt(img);
 		return;
@@ -1276,6 +1295,7 @@ struct ChannelGrade {
 	static ChannelGrade OfSums(uint64_t ref, uint64_t live, uint32_t n)
 	{
 		if (n == 0) return {};
+		if (live == 0) return Line(0, 0);
 		if (ref >= 16U * n) return Line(static_cast<double>(live) / static_cast<double>(ref), 0);
 		return Line(1, (static_cast<double>(live) - static_cast<double>(ref)) / n);
 	}
@@ -1370,12 +1390,14 @@ void MatchBrightness(ChannelGrade &c, uint64_t live, uint32_t n, uint64_t aboveB
  */
 struct GradeSums {
 	const uint8_t *palette = nullptr;     ///< the reference palette of the art (the first's: a draw's art shares one)
+	bool chromatic = false;               ///< font TRN tinting: keep per-channel grade; false: achromatic luma dimming (no colour pops)
 	std::array<uint32_t, 256> count {};   ///< how many pixels have each reference index
 	std::array<uint8_t, 256> written {};  ///< the index the game drew them as (the last one seen)
 
-	void Add(const uint8_t *refPalette, uint8_t source, uint8_t index)
+	void Add(const uint8_t *refPalette, uint8_t source, uint8_t index, bool isChromatic = false)
 	{
 		if (palette == nullptr) palette = refPalette;
+		chromatic = chromatic || isChromatic;
 		++count[source];
 		written[source] = index;
 	}
@@ -1383,6 +1405,7 @@ struct GradeSums {
 	void Merge(const GradeSums &o)
 	{
 		if (palette == nullptr) palette = o.palette;
+		chromatic = chromatic || o.chromatic;
 		for (int s = 0; s < 256; ++s) {
 			if (o.count[s] == 0) continue;
 			count[s] += o.count[s];
@@ -1414,15 +1437,57 @@ struct GradeSums {
 			if (l.r + l.g + l.b != 0) lit[3].Add(ref3[0] + ref3[1] + ref3[2], l.r + l.g + l.b, c);
 			n += c;
 		}
-		Grade g { LineOf(lit, 0, refSum[0], liveSum[0], n), LineOf(lit, 1, refSum[1], liveSum[1], n), LineOf(lit, 2, refSum[2], liveSum[2], n) };
-		ChannelGrade *channels[3] = { &g.r, &g.g, &g.b };
-		for (int k = 0; k < 3; ++k) {
-			MatchBrightness(*channels[k], liveSum[k], n, above[k], [&](const auto &f) {
-				for (int s = 0; s < 256; ++s)
-					if (count[s] != 0) f(palette[s * 3 + k], count[s]);
-			});
+		if (chromatic) {
+			Grade g { LineOf(lit, 0, refSum[0], liveSum[0], n), LineOf(lit, 1, refSum[1], liveSum[1], n), LineOf(lit, 2, refSum[2], liveSum[2], n) };
+			ChannelGrade *channels[3] = { &g.r, &g.g, &g.b };
+			for (int k = 0; k < 3; ++k) {
+				MatchBrightness(*channels[k], liveSum[k], n, above[k], [&](const auto &f) {
+					for (int s = 0; s < 256; ++s)
+						if (count[s] != 0) f(palette[s * 3 + k], count[s]);
+				});
+			}
+			return g;
 		}
-		return g;
+		// Achromatic luma grade (dimness-audit-1127): eliminates per-channel hue flips, slope blow-ups, and dark-channel neon pops
+		const uint64_t refLuma = refSum[0] + refSum[1] + refSum[2];
+		const uint64_t liveLuma = liveSum[0] + liveSum[1] + liveSum[2];
+		if (n == 0 || liveLuma == 0) {
+			const ChannelGrade black = ChannelGrade::Line(0, 0);
+			return { black, black, black };
+		}
+		double scale = 1.0, shift = 0.0;
+		ChannelGrade g;
+		if (lit[3].Fit(scale, shift)) {
+			g = ChannelGrade::Line(std::clamp(scale, 0.0, 1.0), std::clamp(shift / 3.0, -255.0, 0.0));
+		} else {
+			const double ratio = refLuma > 0 ? std::clamp(static_cast<double>(liveLuma) / static_cast<double>(refLuma), 0.0, 1.0) : 1.0;
+			g = ChannelGrade::Line(ratio, 0.0);
+		}
+		if (lit[3].n < n) {
+			const auto predicted = [&](double delta) {
+				const double sc = g.factor / 65536.0, add = g.offset + delta;
+				double total = 0;
+				for (int s = 0; s < 256; ++s) {
+					const uint32_t c = count[s];
+					if (c == 0) continue;
+					const uint8_t *ref3 = &palette[s * 3];
+					total += c * (std::clamp(ref3[0] * sc + add, 0.0, 255.0)
+					    + std::clamp(ref3[1] * sc + add, 0.0, 255.0)
+					    + std::clamp(ref3[2] * sc + add, 0.0, 255.0));
+				}
+				return total;
+			};
+			const auto target = static_cast<double>(liveLuma);
+			if (std::abs(predicted(0) - target) > 0.01 * target + 1.5 * n) {
+				double lo = -255.0, hi = 255.0;
+				for (int i = 0; i < 10; ++i) {
+					const double mid = (lo + hi) / 2.0;
+					(predicted(mid) < target ? lo : hi) = mid;
+				}
+				g.offset = std::min<int32_t>(0, g.offset + static_cast<int32_t>(std::lround((lo + hi) / 2.0)));
+			}
+		}
+		return { g, g, g };
 	}
 };
 
@@ -1511,7 +1576,7 @@ void PrepareRows(SDL_Surface *pal, int y0, int y1, BandSums *sums)
 			last = &sums->draws[p.serial];
 			lastSerial = p.serial;
 		}
-		last->Add(img.ref.data(), p.source, shown);
+		last->Add(img.ref.data(), p.source, shown, img.font);
 	};
 	for (int y = y0; y < y1; ++y) {
 		for (int x = 0; x < pal->w; ++x) {
@@ -1645,7 +1710,7 @@ void FillBlock(uint32_t *dst, int outW, int n, uint32_t color)
  * False when the pixel is outside the art.
  */
 bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL_Color c, const Grade *grade, uint32_t *dst, int outW, const uint32_t *under,
-    float floorFactor = 0)
+    float floorFactor = 0, const SDL_Color *live = nullptr)
 {
 	const int n = Scale;
 	const int sx = x - p.left;
@@ -1658,6 +1723,15 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	if (inArt) {
 		for (int i = 0; i < n; ++i)
 			us[i] = std::min(img.w - 1, (sx * n + i) * img.w / (img.loW * n));
+	}
+	SDL_Color oc { 0, 0, 0, 255 };
+	bool skipShadow = false;
+	if (outlined && !DrawOutlines.empty()) {
+		const auto found = DrawOutlines.find(p.serial);
+		if (found != DrawOutlines.end()) {
+			if (live != nullptr) oc = live[found->second.color];
+			skipShadow = found->second.skipShadow;
+		}
 	}
 	const bool indexed = !img.idx.empty();
 	const uint32_t *colours = img.colours.data();
@@ -1672,9 +1746,11 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 		uint32_t *out = dst + static_cast<size_t>(j) * outW;
 		for (int i = 0; i < n; ++i) {
 			uint32_t a = 0, r = 0, g = 0, b = 0;
+			bool isShadow = false;
 			if (inArt) {
 				const uint32_t s = indexed ? colours[indices[us[i]]] : row[us[i]];
 				a = s >> 24;
+				isShadow = outlined && skipShadow && a > 0 && (s & 0x00FFFFFFU) == 0;
 				r = (s >> 16) & 0xFF;
 				g = (s >> 8) & 0xFF;
 				b = s & 0xFF;
@@ -1686,9 +1762,11 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 					if (floorFactor > 0) ApplyFloor(floorFactor, artR, artG, artB, r, g, b);
 				}
 			}
-			if (a < 255) {
+			if (a < 255 || isShadow) {
 				uint32_t br = c.r, bg = c.g, bb = c.b;
-				if (under != nullptr) {
+				if (isShadow) {
+					br = bg = bb = 0;
+				} else if (under != nullptr) {
 					const uint32_t u = under[j * n + i];
 					br = (u >> 16) & 0xFF;
 					bg = (u >> 8) & 0xFF;
@@ -1697,10 +1775,12 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 				if (outlined) {
 					const int ou = sx < 0 ? i : sx >= img.loW ? img.w + n + i : n + us[i];
 					const uint32_t outA = outRow[ou];
-					const uint32_t bgW = ((255 - a) * (255 - outA) + 127) / 255;
-					r = (r * a + br * bgW + 127) / 255;
-					g = (g * a + bg * bgW + 127) / 255;
-					b = (b * a + bb * bgW + 127) / 255;
+					const uint32_t fgA = isShadow ? 0 : a;
+					const uint32_t outW = ((255 - fgA) * outA + 127) / 255;
+					const uint32_t bgW = ((255 - fgA) * (255 - outA) + 127) / 255;
+					r = (r * fgA + oc.r * outW + br * bgW + 127) / 255;
+					g = (g * fgA + oc.g * outW + bg * bgW + 127) / 255;
+					b = (b * fgA + oc.b * outW + bb * bgW + 127) / 255;
 				} else {
 					r = (r * a + br * (255 - a)) / 255;
 					g = (g * a + bg * (255 - a)) / 255;
@@ -1732,7 +1812,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1)
 		const PixelProvenance &bp = BehindProv[at];
 		const HdImage *behindImg = bp.image != 0 && bp.written == behind && !Stale(bp, x, y) ? &Images[bp.image] : nullptr;
 		if (behindImg == nullptr || behindImg->w == 0
-		    || !SampleBlock(*behindImg, bp, x, y, bc, GradeOf(bp, BehindProv.data(), BehindIdx.data(), pal->pitch, w, pal->h, x, y, live, behindScratch, behindCache), under, n, nullptr, FloorFactorOf(bp, behindFloorCache)))
+		    || !SampleBlock(*behindImg, bp, x, y, bc, GradeOf(bp, BehindProv.data(), BehindIdx.data(), pal->pitch, w, pal->h, x, y, live, behindScratch, behindCache), under, n, nullptr, FloorFactorOf(bp, behindFloorCache), live))
 			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
 	};
 	for (int y = y0; y < y1; ++y) {
@@ -1754,7 +1834,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1)
 				uint32_t under[64];
 				behindBlock(at, x, y, under);
 				const SDL_Color lc = live[BlendLit[at]];
-				if (!SampleBlock(*img, *p, x, y, lc, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache))) {
+				if (!SampleBlock(*img, *p, x, y, lc, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live)) {
 					FillBlock(dst, outW, n, flat);
 					continue;
 				}
@@ -1771,11 +1851,11 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1)
 				// Free silhouette: the art blends over what was behind the sprite here, not over the sprite's own pixel
 				uint32_t under[64];
 				behindBlock(at, x, y, under);
-				if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache)))
+				if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live))
 					FillBlock(dst, outW, n, flat);
 				continue;
 			}
-			if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache)))
+			if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live))
 				FillBlock(dst, outW, n, flat);
 		}
 	}
@@ -2803,6 +2883,7 @@ void ForgetView(const Surface &out)
 	ViewY1 = std::min(out.region.y + out.region.h, Target->h);
 	SceneSerial = NextSerial;
 	DrawLights.clear();
+	DrawOutlines.clear();
 	++ViewClock;
 }
 
@@ -2898,6 +2979,9 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		TrackShade = font ? ShadeDraw : recoloured && !world ? ShadePixel : local || recoloured ? ShadeLocal : ShadeDraw;
 	}
 	if (image == 0 || out.surface != Target || TrackPlane != Plane.data() || TrackImage != image) return; // not tracked in the game's own surface
+	if (TrackOutline != 0 && (TrackOutlineColor != 0 || TrackOutlineSkipShadow)) {
+		DrawOutlines[TrackSerial] = { TrackOutlineColor, TrackOutlineSkipShadow };
+	}
 	if (MinBright > 0 && Images[image].monster) {
 		// the light the game lit this monster draw with (a light table's level), for the floor's fade; a TRN that isn't a light table
 		// (Infravision, Stone Curse, a unique's colours) is a recolour and not dim light, so the floor leaves it alone
@@ -2921,7 +3005,7 @@ SpriteScope::~SpriteScope()
 	End();
 }
 
-OutlineScope::OutlineScope(const Surface &out, ClxSprite clx, bool enabled)
+OutlineScope::OutlineScope(const Surface &out, ClxSprite clx, bool enabled, uint8_t color, bool skipShadow, const uint8_t *drawTrn)
 {
 	if (!enabled || !Active || !FreeSilhouette || out.surface != Target || !EnsurePlane() || BehindProv.size() != Plane.size())
 		return;
@@ -2929,18 +3013,54 @@ OutlineScope::OutlineScope(const Surface &out, ClxSprite clx, bool enabled)
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		const auto found = Sprites.find(clx.pixelData());
-		if (found != Sprites.end() && found->second.check == Checksum(clx))
-			hasArt = Manifest.count(found->second.Key({})) != 0;
+		if (found != Sprites.end() && found->second.check == Checksum(clx)
+		    && (HeroArtLevel.load(std::memory_order_relaxed) != HeroArt::Original || found->second.stem.compare(0, 14, "sprite/plrgfx/") != 0)) {
+			const SpriteEntry &entry = found->second;
+			if (HeldNow != nullptr && entry.stem.compare(0, 14, "sprite/plrgfx/") == 0) {
+				const std::string path = entry.stem.substr(7) + entry.frame;
+				std::string pal;
+				for (size_t i = 0; i < HeldNow->folders.size() && !hasArt; ++i)
+					hasArt = PackImage(HeldNow->folders[i] + "/" + path, pal);
+			}
+			if (!hasArt && ItemUnique != nullptr && entry.recolour.empty())
+				hasArt = Manifest.count(entry.Key(ItemUnique->name)) != 0;
+			if (!hasArt && !ItemArt.empty() && entry.recolour.empty())
+				hasArt = Manifest.count(entry.Key(ItemArt)) != 0;
+			if (!hasArt && drawTrn != nullptr) {
+				if (const NamedTrn *unique = TrnNamed(drawTrn); unique != nullptr) {
+					if (!unique->own.empty())
+						hasArt = Manifest.count(entry.Key(entry.recolour + "+" + unique->own)) != 0;
+					if (!hasArt)
+						hasArt = Manifest.count(entry.Key(entry.recolour + "+" + unique->name)) != 0;
+				}
+			}
+			if (!hasArt && entry.swapArt)
+				hasArt = Manifest.count(entry.Key(entry.recolour)) != 0;
+			if (!hasArt)
+				hasArt = Manifest.count(entry.Key({})) != 0;
+		}
 	}
 	if (!hasArt) return;
 	active_ = true;
 	prev_ = TrackOutline;
+	prevColor_ = TrackOutlineColor;
 	TrackOutline = 1;
+	TrackOutlineColor = color;
+	TrackOutlineSkipShadow = skipShadow;
+}
+
+void OutlineScope::finish()
+{
+	if (!active_) return;
+	TrackOutline = prev_;
+	TrackOutlineColor = prevColor_;
+	TrackOutlineSkipShadow = false;
+	active_ = false;
 }
 
 OutlineScope::~OutlineScope()
 {
-	if (active_) TrackOutline = prev_;
+	finish();
 }
 
 namespace {
