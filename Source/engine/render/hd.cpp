@@ -1926,7 +1926,7 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	if (sx < -pad || sy < -pad || sx >= img.loW + pad || sy >= img.loH + pad) return false;
 	const bool inArt = sx >= 0 && sy >= 0 && sx < img.loW && sy < img.loH;
 	int us[8];
-	if (inArt) {
+	if (sx >= 0 && sx < img.loW) {
 		for (int i = 0; i < n; ++i)
 			us[i] = std::min(img.w - 1, (sx * n + i) * img.w / (img.loW * n));
 	}
