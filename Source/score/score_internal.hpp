@@ -20,6 +20,8 @@ const score::ScoreTable *ScoreTableIfAny();
 const std::vector<uint8_t> &ScoreFamilyOrder();
 /** Display name of a family (translated). */
 std::string_view ScoreFamilyName(uint8_t family);
+/** Pack slug of a monster family (e.g. "zombie", "fallen-one-spear"), or empty if invalid. */
+std::string_view ScoreFamilySlug(uint8_t family);
 /** Pack folder name of a monster family (e.g. "zombie", "skelaxe"), or empty if invalid. */
 std::string_view ScoreFamilyFolder(uint8_t family);
 /** Pack slug of a unique monster (or "diablo" for score::DiabloUnique), or empty if unknown. */

@@ -521,5 +521,54 @@ TEST(ScoreRules, HeroClassAndUniqueKillsRoundTrip)
 	EXPECT_EQ(back->rows[1].uniqueKills, (std::vector<uint16_t> { DiabloUnique }));
 }
 
+TEST(ScoreRules, SwapFamilyScaleRevealAndSerialize)
+{
+	constexpr uint8_t SwapFamilies = 80;
+	ScoreTable table = MakeTable({}, SwapFamilies);
+	for (uint8_t slot = 0; slot < 4; slot++) {
+		AwardMsg add;
+		add.kind = AwardKind::AddRow;
+		add.row = slot;
+		add.slot = slot;
+		add.name = "Hero" + std::to_string(slot);
+		ASSERT_TRUE(ApplyAward(table, add));
+	}
+	std::vector<uint8_t> order;
+	order.reserve(SwapFamilies);
+	for (uint8_t f = 0; f < SwapFamilies; f++)
+		order.push_back(f);
+	// Hunt 50 of the 80 swap families across 4 players (with some ties).
+	for (uint8_t f = 0; f < 50; f++) {
+		if (f % 5 == 0) {
+			table.rows[0].family[f] = 3;
+			table.rows[1].family[f] = 3;
+		} else {
+			table.rows[f % 4].family[f] = static_cast<uint16_t>(f + 1);
+		}
+	}
+	const auto leads = FamilyLeads(table, order);
+	ASSERT_EQ(leads.size(), 50U);
+	const auto live = LiveFamilies(table, order);
+	ASSERT_EQ(live.size(), 50U);
+	const auto steps = BuildRevealSteps(table, order);
+	// 1 banked + ceil(50/6)=9 family steps + 5 awards + 1 final = 16 steps.
+	ASSERT_EQ(steps.size(), 16U);
+	EXPECT_EQ(steps[1].kind, RevealStepKind::Families);
+	EXPECT_EQ(steps[1].count, 6U);
+	EXPECT_EQ(steps[9].kind, RevealStepKind::Families);
+	EXPECT_EQ(steps[9].first, 48U);
+	EXPECT_EQ(steps[9].count, 2U);
+	const auto totals = Totals(table);
+	const auto running = RunningTotals(table, order, steps, steps.size());
+	for (size_t i = 0; i < 4; i++)
+		EXPECT_EQ(running[i], totals[i].total);
+	const auto bytes = SerializeTable(table);
+	EXPECT_LT(bytes.size(), 65535U);
+	const auto back = DeserializeTable(bytes.data(), bytes.size());
+	ASSERT_TRUE(back.has_value());
+	EXPECT_EQ(back->familyCount, SwapFamilies);
+	EXPECT_EQ(DescribeTable(*back), DescribeTable(table));
+}
+
 } // namespace
 } // namespace devilution::score

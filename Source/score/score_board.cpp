@@ -98,6 +98,7 @@ struct BoardLine {
 	int iconSize = 0;
 	std::vector<std::string> badges;
 	int badgeSize = 0;
+	std::string iconFallback;
 };
 
 enum class FinalPage : uint8_t {
@@ -181,8 +182,16 @@ std::string_view PlayerIconPath(uint8_t heroClass)
 
 std::string FamilyIconPath(uint8_t family)
 {
+	const std::string_view slug = ScoreFamilySlug(family);
+	if (slug.empty())
+		return {};
+	return StrCat("ui/score/family/", slug, ".png");
+}
+
+std::string FamilyFallbackIconPath(uint8_t family)
+{
 	const std::string_view folder = ScoreFamilyFolder(family);
-	if (folder.empty())
+	if (folder.empty() || folder == ScoreFamilySlug(family))
 		return {};
 	return StrCat("ui/score/family/", folder, ".png");
 }
@@ -327,7 +336,7 @@ std::vector<BoardLine> LiveLines(const ScoreTable &table)
 	if (families.empty())
 		lines.push_back({ "", std::string(_("No family has been hunted yet.")) });
 	for (const score::LiveFamily &family : families) {
-		BoardLine line { std::string(ScoreFamilyName(family.family)), "", UiFlags::ColorWhite, {}, false, FamilyIconPath(family.family), FamilyIconSize };
+		BoardLine line { std::string(ScoreFamilyName(family.family)), "", UiFlags::ColorWhite, {}, false, FamilyIconPath(family.family), FamilyIconSize, {}, 0, FamilyFallbackIconPath(family.family) };
 		line.cells.assign(order.size(), Cell {});
 		for (const uint8_t row : family.rows) {
 			const size_t c = column(row);
@@ -378,7 +387,7 @@ void AppendFamilies(std::vector<BoardLine> &lines, const ScoreTable &table, size
 		std::string text = lead.tied()
 		    ? FormatRuntime(ngettext("tied at {:d} kill, no point", "tied at {:d} kills, no point", lead.count), lead.count)
 		    : FormatRuntime(ngettext("{:s}, {:d} kill, +{:d}", "{:s}, {:d} kills, +{:d}", lead.count), RowLabel(table, lead.row), lead.count, lead.points);
-		lines.push_back({ std::string(ScoreFamilyName(lead.family)), std::move(text), UiFlags::ColorWhite, {}, false, FamilyIconPath(lead.family), FamilyIconSize });
+		lines.push_back({ std::string(ScoreFamilyName(lead.family)), std::move(text), UiFlags::ColorWhite, {}, false, FamilyIconPath(lead.family), FamilyIconSize, {}, 0, FamilyFallbackIconPath(lead.family) });
 	}
 }
 
@@ -443,7 +452,7 @@ void AppendFamilyCounts(std::vector<BoardLine> &lines, const ScoreTable &table)
 	if (leads.empty())
 		lines.push_back({ "", std::string(_("No family was hunted.")) });
 	for (const score::FamilyLead &lead : leads) {
-		BoardLine line { std::string(ScoreFamilyName(lead.family)), "", UiFlags::ColorWhite, {}, false, FamilyIconPath(lead.family), FamilyIconSize };
+		BoardLine line { std::string(ScoreFamilyName(lead.family)), "", UiFlags::ColorWhite, {}, false, FamilyIconPath(lead.family), FamilyIconSize, {}, 0, FamilyFallbackIconPath(lead.family) };
 		for (const uint8_t row : order) {
 			const uint16_t count = lead.family < table.rows[row].family.size() ? table.rows[row].family[lead.family] : 0;
 			if (!lead.tied() && lead.row == row)
@@ -634,7 +643,9 @@ void DrawLines(const Surface &out, const std::vector<BoardLine> &lines, Rectangl
 		int labelW = LabelWidth;
 		if (!line.icon.empty() && line.iconSize > 0) {
 			const int iconY = y + (rowH - line.iconSize) / 2;
-			if (hd::DrawPackIcon(out, line.icon, { { x, iconY }, { line.iconSize, line.iconSize } })) {
+			const Rectangle dest { { x, iconY }, { line.iconSize, line.iconSize } };
+			if (hd::DrawPackIcon(out, line.icon, dest)
+			    || (!line.iconFallback.empty() && hd::DrawPackIcon(out, line.iconFallback, dest))) {
 				labelX += line.iconSize + IconGap;
 				labelW = std::max(0, labelW - line.iconSize - IconGap);
 			}

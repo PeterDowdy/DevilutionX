@@ -108,14 +108,17 @@ constexpr uint32_t PendingClaimMs = 30000;
 /** How many first-hand pickups a client remembers (for identify). */
 constexpr size_t MaxFreshPickups = 4000;
 
-/** One monster family: a sprite set, with Peter's three merges. */
+/** One monster family: a palette swap of a sprite set (weapon variants merged by FamilyMerges). */
 struct FamilyDef {
 	std::string folder;
+	std::string trnStem;
 	std::string name;
+	std::string slug;
+	bool available = false;
 	int minLevel = 99;
 };
 
-/** Merged sprite sets (folder -> the folder it joins). */
+/** Merged weapon sprite sets (folder -> the folder it joins). */
 constexpr std::pair<std::string_view, std::string_view> FamilyMerges[] = {
 	{ "falsword", "falspear" },
 	{ "skelbow", "skelaxe" },
@@ -124,26 +127,14 @@ constexpr std::pair<std::string_view, std::string_view> FamilyMerges[] = {
 };
 /** Bosses with a sprite set of their own are outside every family (Peter); the golem is never a victim. */
 constexpr std::string_view FamilylessFolders[] = { "sking", "fatc", "diablo", "golem" };
-/** Display names for the families of a Diablo game; other sets fall back to their first monster's name. */
-constexpr std::pair<std::string_view, const char *> FamilyNames[] = {
-	{ "zombie", N_("Zombies") },
-	{ "falspear", N_("Fallen") },
-	{ "skelaxe", N_("Skeletons") },
-	{ "scav", N_("Scavengers") },
-	{ "sneak", N_("Hidden") },
-	{ "bat", N_("Bats") },
-	{ "goatmace", N_("Goatmen") },
-	{ "fat", N_("Overlords") },
-	{ "gargoyle", N_("Gargoyles") },
-	{ "acid", N_("Acid beasts") },
-	{ "rhino", N_("Horned demons") },
-	{ "magma", N_("Magma demons") },
-	{ "thin", N_("Storm demons") },
-	{ "mega", N_("Balrogs") },
-	{ "snake", N_("Vipers") },
-	{ "black", N_("Knights") },
-	{ "succ", N_("Succubi") },
-	{ "mage", N_("Mages") },
+/** Display name overrides where merged weapon variants have no shared bare name (Corpse Axe / Bow / Captain). */
+struct SwapNameOverride {
+	std::string_view folder;
+	std::string_view trnStem;
+	const char *name;
+};
+constexpr SwapNameOverride SwapFamilyNames[] = {
+	{ "skelaxe", "skelt", N_("Corpse") },
 };
 
 std::vector<FamilyDef> Families;
@@ -199,6 +190,40 @@ std::string FolderOf(const MonsterData &data)
 	return ToLower(path);
 }
 
+std::string TrnStem(std::string_view trn)
+{
+	const size_t sep = trn.find_last_of("\\/");
+	if (sep != std::string_view::npos)
+		trn = trn.substr(sep + 1);
+	return ToLower(trn);
+}
+
+std::string NameSlug(std::string_view text)
+{
+	std::string out;
+	bool gap = false;
+	for (const char c : text) {
+		if (std::isalnum(static_cast<unsigned char>(c)) == 0) {
+			gap = !out.empty();
+			continue;
+		}
+		if (gap)
+			out += '-';
+		gap = false;
+		out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+	return out;
+}
+
+std::string SwapDisplayName(std::string_view folder, std::string_view trnStem, std::string_view fallback)
+{
+	for (const SwapNameOverride &entry : SwapFamilyNames) {
+		if (entry.folder == folder && entry.trnStem == trnStem)
+			return entry.name;
+	}
+	return std::string(fallback);
+}
+
 void BuildFamilies()
 {
 	Families.clear();
@@ -212,21 +237,26 @@ void BuildFamilies()
 		}
 		if (std::find(std::begin(FamilylessFolders), std::end(FamilylessFolders), folder) != std::end(FamilylessFolders))
 			continue;
-		auto it = std::find_if(Families.begin(), Families.end(), [&](const FamilyDef &f) { return f.folder == folder; });
+		const std::string trnStem = TrnStem(data.trnFile);
+		const bool available = data.availability != MonsterAvailability::Never;
+		auto it = std::find_if(Families.begin(), Families.end(), [&](const FamilyDef &f) { return f.folder == folder && f.trnStem == trnStem; });
 		if (it == Families.end()) {
 			if (Families.size() >= NoFamily)
 				continue;
 			FamilyDef def;
 			def.folder = folder;
-			def.name = data.name;
-			for (const auto &[key, name] : FamilyNames) {
-				if (folder == key)
-					def.name = name;
-			}
+			def.trnStem = trnStem;
+			def.name = SwapDisplayName(folder, trnStem, data.name);
+			def.slug = NameSlug(def.name);
+			def.available = available;
 			Families.push_back(std::move(def));
 			it = Families.end() - 1;
+		} else if (!it->available && available) {
+			it->name = SwapDisplayName(folder, trnStem, data.name);
+			it->slug = NameSlug(it->name);
+			it->available = true;
 		}
-		if (data.availability != MonsterAvailability::Never && data.minDunLvl > 0)
+		if (available && data.minDunLvl > 0)
 			it->minLevel = std::min<int>(it->minLevel, data.minDunLvl);
 		TypeFamily[type] = static_cast<uint8_t>(it - Families.begin());
 	}
@@ -915,6 +945,13 @@ std::string_view ScoreFamilyName(uint8_t family)
 	return _(Families[family].name);
 }
 
+std::string_view ScoreFamilySlug(uint8_t family)
+{
+	if (family >= Families.size())
+		return {};
+	return Families[family].slug;
+}
+
 std::string_view ScoreFamilyFolder(uint8_t family)
 {
 	if (family >= Families.size())
@@ -928,19 +965,7 @@ std::string ScoreUniqueSlug(uint16_t uniqueIdx)
 		return "diablo";
 	if (uniqueIdx >= UniqueMonstersData.size())
 		return {};
-	std::string out;
-	bool gap = false;
-	for (const char c : std::string_view(UniqueMonstersData[uniqueIdx].mName)) {
-		if (std::isalnum(static_cast<unsigned char>(c)) == 0) {
-			gap = !out.empty();
-			continue;
-		}
-		if (gap)
-			out += '-';
-		gap = false;
-		out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-	}
-	return out;
+	return NameSlug(UniqueMonstersData[uniqueIdx].mName);
 }
 
 std::vector<std::string> ScoreHelpLines()
@@ -961,7 +986,7 @@ std::vector<std::string> ScoreHelpLines()
 	if (values.playerKillTransfer != 0)
 		lines.emplace_back(FormatRuntime(ngettext("Killing another player takes {:d} banked point from them, if they have one (points for uniques, Diablo and player kills are banked).", "Killing another player takes up to {:d} banked points from them (points for uniques, Diablo and player kills are banked).", values.playerKillTransfer), values.playerKillTransfer));
 	if (values.familyLead != 0)
-		lines.emplace_back(FormatRuntime(ngettext("Most kills in a monster family (Zombies, Fallen, Skeletons, ...): +{:d} point per family.", "Most kills in a monster family (Zombies, Fallen, Skeletons, ...): +{:d} points per family.", values.familyLead), values.familyLead));
+		lines.emplace_back(FormatRuntime(ngettext("Most kills in a monster family (Zombie, Ghoul, Skeleton, ...): +{:d} point per family.", "Most kills in a monster family (Zombie, Ghoul, Skeleton, ...): +{:d} points per family.", values.familyLead), values.familyLead));
 	constexpr std::pair<Award, const char *> AwardLines[] = {
 		{ Award::Gold, N_("Most / second / third gold found: {:d} / {:d} / {:d} points.") },
 		{ Award::PvpKills, N_("Most / second / third player kills: {:d} / {:d} / {:d} points.") },
