@@ -181,6 +181,7 @@
  * DEVILUTIONX_HD_MEMLOG=<file> logs what the images take every 300 presents.
  */
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -224,57 +225,88 @@ struct PixelProvenance {
 };
 
 /**
- * Set while a tracked draw into the PalSurface runs: the plane, and the PalSurface pixel it starts at. Per thread: the
- * loading thread draws art into surfaces of its own (the virtual gamepad's potions) while the main thread draws and
- * presents the loading screen, and a draw on the loader must never be recorded in the main thread's plane.
+ * Set while a tracked draw into the PalSurface runs: the plane, and the PalSurface pixel it starts at (TrackBaseSize: the
+ * tracked surface's size in bytes). The main thread's (SetTarget's thread): the loading thread draws art into surfaces of its
+ * own while the main thread draws and presents the loading screen. Mark records nothing outside the tracked surface, so a
+ * draw on the loader never lands in the main thread's plane; the loader's draws into a tracked off-screen buffer (the panel
+ * and flasks, InitMainPanel) are recorded through OffThreadTracking instead. (Not thread_local: on MinGW that is a call per
+ * access.)
  */
-extern thread_local PixelProvenance *TrackPlane;
-extern thread_local const uint8_t *TrackBase;
-extern thread_local uint32_t TrackImage;
-extern thread_local int16_t TrackLeft;
-extern thread_local int16_t TrackTop;
-extern thread_local uint8_t TrackFree;
-extern thread_local uint32_t TrackSerial;
+extern PixelProvenance *TrackPlane;
+extern const uint8_t *TrackBase;
+extern size_t TrackBaseSize;
+extern uint32_t TrackImage;
+extern int16_t TrackLeft;
+extern int16_t TrackTop;
+extern uint8_t TrackFree;
+extern uint32_t TrackSerial;
 /**
  * Set while a floor tile's foliage draws (DrawCell, FoliageScope). Foliage is ground cover drawn after the sprites of its row; the original
  * sprites never reach into the next tile, but free-silhouette art does, and the foliage of the tile beside it (grass, a house's shadow) then
  * cut notches out of it. Pixels a sprite added outside its footprint (free == 2) therefore stay on top of foliage; its own pixels do not.
  */
-extern thread_local uint8_t TrackUnder;
+extern uint8_t TrackUnder;
 /** How the draw in progress is graded (PixelProvenance::shade). */
-extern thread_local uint8_t TrackShade;
+extern uint8_t TrackShade;
 /** Set while a tracked draw into the PalSurface itself runs (not an off-screen buffer): its blended pixels keep what was behind them. */
-extern thread_local bool TrackBlend;
+extern bool TrackBlend;
 /** Set while an outlined font glyph draws with HD art (OutlineScope): its outline is generated from the HD glyph's alpha channel. */
-extern thread_local uint8_t TrackOutline;
+extern uint8_t TrackOutline;
 /** PixelProvenance::shade of a draw graded by light level: it alone needs each pixel's light level (MarkLights, LightLevelOf). */
 constexpr uint8_t ShadeByLevel = 3;
+
+/**
+ * Set while a thread other than the main thread has a tracked draw open into one of the tracked off-screen buffers (TrackOffscreen): the
+ * level loader composing the panel and the flasks. Mark, MarkLights and MarkFill hand MarkOffThread what they don't record for the main thread.
+ */
+extern std::atomic<bool> OffThreadTracking;
+
+/** Mark (``src``, ``light``), MarkLights (``lights``) or MarkFill (``src`` null: every pixel ``color``) for another thread's draw (OffThreadTracking). */
+void MarkOffThread(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t light, const uint8_t *lights, uint8_t color);
 
 /** Record ``n`` pixels just written at ``dst`` from the art indices ``src``, lit with the light level ``light`` (0 when not known). */
 inline void Mark(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t light = 0)
 {
-	if (TrackPlane == nullptr) return;
-	PixelProvenance *p = TrackPlane + (dst - TrackBase);
+	PixelProvenance *plane = TrackPlane;
+	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase);
+	if (plane == nullptr || off >= TrackBaseSize) {
+		if (OffThreadTracking.load(std::memory_order_relaxed)) MarkOffThread(dst, src, n, light, nullptr, 0);
+		return;
+	}
+	PixelProvenance *p = plane + off;
+	const uint32_t img = TrackImage;
+	const int16_t left = TrackLeft, top = TrackTop;
+	const uint8_t free = TrackFree, under = TrackUnder, shade = TrackShade, outline = TrackOutline;
+	const uint32_t serial = TrackSerial;
 	for (unsigned i = 0; i < n; ++i) {
-		if (TrackUnder != 0 && p[i].free == 2) {
+		if (under != 0 && p[i].free == 2) {
 			const_cast<uint8_t *>(dst)[i] = p[i].written; // foliage goes under a free sprite's extension
 			continue;
 		}
-		p[i] = { TrackImage, TrackLeft, TrackTop, src[i], dst[i], TrackFree, TrackUnder, TrackShade, light, 0, TrackOutline, TrackSerial };
+		p[i] = { img, left, top, src[i], dst[i], free, under, shade, light, 0, outline, serial };
 	}
 }
 
 /** Mark, each pixel lit with its own light level from ``lights`` (the per-pixel lightmap). */
 inline void MarkLights(const uint8_t *dst, const uint8_t *src, unsigned n, const uint8_t *lights)
 {
-	if (TrackPlane == nullptr) return;
-	PixelProvenance *p = TrackPlane + (dst - TrackBase);
+	PixelProvenance *plane = TrackPlane;
+	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase);
+	if (plane == nullptr || off >= TrackBaseSize) {
+		if (OffThreadTracking.load(std::memory_order_relaxed)) MarkOffThread(dst, src, n, 0, lights, 0);
+		return;
+	}
+	PixelProvenance *p = plane + off;
+	const uint32_t img = TrackImage;
+	const int16_t left = TrackLeft, top = TrackTop;
+	const uint8_t free = TrackFree, under = TrackUnder, shade = TrackShade, outline = TrackOutline;
+	const uint32_t serial = TrackSerial;
 	for (unsigned i = 0; i < n; ++i) {
-		if (TrackUnder != 0 && p[i].free == 2) {
+		if (under != 0 && p[i].free == 2) {
 			const_cast<uint8_t *>(dst)[i] = p[i].written;
 			continue;
 		}
-		p[i] = { TrackImage, TrackLeft, TrackTop, src[i], dst[i], TrackFree, TrackUnder, TrackShade, static_cast<uint8_t>(lights[i] & 15), 0, TrackOutline, TrackSerial };
+		p[i] = { img, left, top, src[i], dst[i], free, under, shade, static_cast<uint8_t>(lights[i] & 15), 0, outline, serial };
 	}
 }
 
@@ -284,14 +316,23 @@ uint8_t LightLevelOf(const uint8_t *table);
 /** Record ``n`` pixels just written at ``dst`` from one art index. */
 inline void MarkFill(const uint8_t *dst, uint8_t color, unsigned n)
 {
-	if (TrackPlane == nullptr) return;
-	PixelProvenance *p = TrackPlane + (dst - TrackBase);
+	PixelProvenance *plane = TrackPlane;
+	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase);
+	if (plane == nullptr || off >= TrackBaseSize) {
+		if (OffThreadTracking.load(std::memory_order_relaxed)) MarkOffThread(dst, nullptr, n, 0, nullptr, color);
+		return;
+	}
+	PixelProvenance *p = plane + off;
+	const uint32_t img = TrackImage;
+	const int16_t left = TrackLeft, top = TrackTop;
+	const uint8_t free = TrackFree, under = TrackUnder, shade = TrackShade, outline = TrackOutline;
+	const uint32_t serial = TrackSerial;
 	for (unsigned i = 0; i < n; ++i) {
-		if (TrackUnder != 0 && p[i].free == 2) {
+		if (under != 0 && p[i].free == 2) {
 			const_cast<uint8_t *>(dst)[i] = p[i].written; // foliage goes under a free sprite's extension
 			continue;
 		}
-		p[i] = { TrackImage, TrackLeft, TrackTop, color, dst[i], TrackFree, TrackUnder, TrackShade, 0, 0, TrackOutline, TrackSerial };
+		p[i] = { img, left, top, color, dst[i], free, under, shade, 0, 0, outline, serial };
 	}
 }
 
@@ -304,7 +345,10 @@ void KeepBehind(const uint8_t *dst, unsigned n);
  */
 inline void BeforeBlend(const uint8_t *dst, unsigned n)
 {
-	if (TrackBlend) KeepBehind(dst, n);
+	if (!TrackBlend) return;
+	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase);
+	if (off >= TrackBaseSize) return;
+	KeepBehind(dst, n);
 }
 
 /** The ``n`` pixels at ``dst`` just marked were blended (see BeforeBlend); ``lit``: the index each would have been drawn as opaque. */

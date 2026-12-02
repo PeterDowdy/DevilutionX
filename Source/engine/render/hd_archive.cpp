@@ -54,11 +54,12 @@ uint64_t Le64(const uint8_t *p)
 	return static_cast<uint64_t>(Le32(p)) | (static_cast<uint64_t>(Le32(p + 4)) << 32);
 }
 
-bool Inflate(const uint8_t *in, size_t inSize, std::vector<uint8_t> &out, size_t rawSize)
+bool Inflate(const uint8_t *in, size_t inSize, std::vector<uint8_t> &out, size_t rawSize, int *outResult = nullptr)
 {
 	out.resize(rawSize);
 	uLongf size = static_cast<uLongf>(rawSize);
 	const int result = uncompress(out.data(), &size, in, static_cast<uLong>(inSize));
+	if (outResult != nullptr) *outResult = result;
 	return result == Z_OK && size == rawSize;
 }
 
@@ -119,9 +120,12 @@ public:
 			OVERLAPPED at = {};
 			at.Offset = static_cast<DWORD>(offset);
 			at.OffsetHigh = static_cast<DWORD>(offset >> 32);
-			const DWORD want = static_cast<DWORD>(std::min<size_t>(size, 1U << 30));
+			const DWORD want = static_cast<DWORD>(std::min<size_t>(size, 4U << 20));
 			DWORD got = 0;
-			if (ReadFile(handle_, dst, want, &got, &at) == 0 || got == 0) return false;
+			if (ReadFile(handle_, dst, want, &got, &at) == 0 || got == 0) {
+				LogError("HD: Win32 ReadFile failed at offset {} (want {}, got {}, err {})", offset, want, got, static_cast<unsigned long>(GetLastError()));
+				return false;
+			}
 			dst += got;
 			offset += got;
 			size -= got;
@@ -212,8 +216,13 @@ bool Archive::Open(const std::string &path)
 		return false;
 	}
 	std::vector<uint8_t> packed(stored);
-	if (!ReadAt(indexOffset_, packed.data(), stored) || !Inflate(packed.data(), stored, index_, raw)) {
-		LogError("HD: {}: can't read the index", path);
+	if (!ReadAt(indexOffset_, packed.data(), stored)) {
+		LogError("HD: {}: can't read the index (offset {}, stored {})", path, indexOffset_, stored);
+		return false;
+	}
+	int zres = 0;
+	if (!Inflate(packed.data(), stored, index_, raw, &zres)) {
+		LogError("HD: {}: can't inflate the index (zlib err {}, stored {}, raw {})", path, zres, stored, raw);
 		return false;
 	}
 	const uint8_t *p = index_.data();
