@@ -35,6 +35,7 @@
 #include "engine/render/clx_render.hpp"
 #include "engine/render/dun_render.hpp"
 #include "engine/render/hd.hpp"
+#include "engine/render/hd_perf.hpp"
 #include "engine/render/light_render.hpp"
 #include "engine/render/text_render.hpp"
 #include "engine/trn.hpp"
@@ -1964,7 +1965,14 @@ void DrawAndBlit()
 	nthread_UpdateProgressToNextGameTick();
 
 	this_sdl_thread::yield();
+	using PerfClock = std::chrono::steady_clock;
+	PerfClock::time_point perfAt;
+	if (hd::perf::On) perfAt = PerfClock::now();
 	DrawView(out, ViewPosition);
+	if (hd::perf::On) {
+		hd::perf::Add(hd::perf::DrawView, perfAt);
+		perfAt = PerfClock::now();
+	}
 	if (drawCtrlPan) {
 		DrawMainPanel(out);
 	}
@@ -2004,8 +2012,12 @@ void DrawAndBlit()
 
 	lua::GameDrawComplete();
 
+	if (hd::perf::On) hd::perf::Add(hd::perf::DrawUi, perfAt);
 	this_sdl_thread::yield();
-	DrawMain(hgt, drawInfoBox, drawHealth, drawMana, drawBelt, drawControlButtons);
+	{
+		const hd::perf::Timer timer(hd::perf::DrawMain);
+		DrawMain(hgt, drawInfoBox, drawHealth, drawMana, drawBelt, drawControlButtons);
+	}
 
 #ifdef _DEBUG
 	DrawConsole(out);

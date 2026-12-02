@@ -32,6 +32,7 @@
 #endif
 
 #include "engine/render/hd_archive.hpp"
+#include "engine/render/hd_perf.hpp"
 #include "utils/file_util.h"
 #include "utils/log.hpp"
 #include "utils/png.h"
@@ -1564,8 +1565,10 @@ void ExtendFootprint()
 			const int limit = OverEarlierFigure(at) ? FigureRadius : Radius;
 			for (int r = 1; r <= limit && r < bestScore; ++r) {
 				for (int dy = -r; dy <= r; ++dy) {
-					for (int dx = -r; dx <= r; ++dx) {
-						if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+					// the ring at chessboard distance r alone, in the order the square's scan met it: its top and bottom rows whole, else
+					// its two ends (perf-1201: scanning the whole square for its ring was O(r^3) a pixel, up to 24 over an earlier figure)
+					const int step = dy == -r || dy == r ? 1 : 2 * r;
+					for (int dx = -r; dx <= r; dx += step) {
 						const int qx = x + dx, qy = y + dy;
 						if (qx < Free.x0 || qx >= Free.x1 || qy < Free.y0 || qy >= Free.y1) continue;
 						const PixelProvenance &q = Plane[static_cast<size_t>(qy) * PlanePitch + qx];
@@ -2291,8 +2294,43 @@ inline bool BlockAllOpaque(const HdImage &img, const PixelProvenance &p, int x, 
  * by ``grade`` (GradeOf; null: as it is). Where the art is not opaque it blends over ``under`` (n x n, packed) or, without it, over ``c``.
  * False when the pixel is outside the art.
  */
+/**
+ * One grade (and monster floor) as three tables of 256: a channel's graded value is a function of the art's value in that channel alone, the floor
+ * included, so a table gives exactly what ChannelGrade::apply and ApplyFloor give. For full-colour art (more than 256 colours: no graded palette),
+ * whose every pixel was graded with three multiplies and clamps (perf-1201: a fifth of the compose time). A few grades at once (a row crosses
+ * pillars of a few light levels and a few draws), keyed by the grade's address: only grades that stay put while the frame is composed.
+ */
+struct ChannelLutCache {
+	struct Entry {
+		const Grade *grade = nullptr;
+		float floor = -1;
+		std::array<uint8_t, 768> lut;
+	};
+	std::array<Entry, 16> entries;
+	int next = 0;
+
+	const uint8_t *For(const Grade *g, float floorFactor)
+	{
+		for (const Entry &e : entries)
+			if (e.grade == g && e.floor == floorFactor) return e.lut.data();
+		Entry &e = entries[next];
+		next = (next + 1) % static_cast<int>(entries.size());
+		for (uint32_t v = 0; v < 256; ++v) {
+			uint32_t r = g->r.apply(v), gg = g->g.apply(v), b = g->b.apply(v);
+			if (floorFactor > 0) ApplyFloor(floorFactor, v, v, v, r, gg, b);
+			e.lut[v] = static_cast<uint8_t>(r);
+			e.lut[256 + v] = static_cast<uint8_t>(gg);
+			e.lut[512 + v] = static_cast<uint8_t>(b);
+		}
+		e.grade = g;
+		e.floor = floorFactor;
+		return e.lut.data();
+	}
+};
+
 bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL_Color c, const Grade *grade, uint32_t *dst, int outW, const uint32_t *under,
-    float floorFactor = 0, const SDL_Color *live = nullptr, OutlineCache *outlineCache = nullptr, GradedPaletteCache *palCache = nullptr)
+    float floorFactor = 0, const SDL_Color *live = nullptr, OutlineCache *outlineCache = nullptr, GradedPaletteCache *palCache = nullptr,
+    const uint8_t *channelLut = nullptr)
 {
 	const int n = Scale;
 	const int sx = x - p.left;
@@ -2311,6 +2349,43 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 		const int u0 = sx * n;
 		const int v0 = sy * n;
 		const uint32_t flat = 0xFF000000U | (c.r << 16) | (c.g << 8) | c.b;
+		if (indexed && grade != nullptr && palCache == nullptr) {
+			// A grade made for this pixel alone (a local or per-pixel grade, GradeOf's scratch): grading the block's n x n pixels costs less
+			// than a graded palette of up to 256 colours, which the next pixel's grade would throw away (perf-1201). The same values as the
+			// palette's: a clear pixel shows what is under it, the rest graded, floored and blended as GradedPaletteCache does.
+			const ChannelGrade gr = grade->r, gg = grade->g, gb = grade->b;
+			const bool hasFloor = floorFactor > 0;
+			for (int j = 0; j < n; ++j) {
+				const uint8_t *src = &img.idx[static_cast<size_t>(v0 + j) * img.w + u0];
+				uint32_t *out = dst + static_cast<size_t>(j) * outW;
+				for (int i = 0; i < n; ++i) {
+					const uint32_t s = colours[src[i]];
+					const uint32_t a = s >> 24;
+					if (a == 0) {
+						out[i] = under != nullptr ? under[j * n + i] : flat;
+						continue;
+					}
+					const uint32_t artR = (s >> 16) & 0xFF, artG = (s >> 8) & 0xFF, artB = s & 0xFF;
+					uint32_t r = gr.apply(artR), g = gg.apply(artG), b = gb.apply(artB);
+					if (hasFloor) ApplyFloor(floorFactor, artR, artG, artB, r, g, b);
+					if (a < 255) {
+						uint32_t br = c.r, bg = c.g, bb = c.b;
+						if (under != nullptr) {
+							const uint32_t u = under[j * n + i];
+							br = (u >> 16) & 0xFF;
+							bg = (u >> 8) & 0xFF;
+							bb = u & 0xFF;
+						}
+						const uint32_t ia = 255 - a;
+						r = Div255(r * a + br * ia);
+						g = Div255(g * a + bg * ia);
+						b = Div255(b * a + bb * ia);
+					}
+					out[i] = 0xFF000000U | (r << 16) | (g << 8) | b;
+				}
+			}
+			return true;
+		}
 		if (indexed) {
 			const uint32_t *lut = (grade != nullptr && palCache != nullptr) ? palCache->Get(p.image, img, *grade, floorFactor) : colours;
 			if (grade == nullptr || palCache != nullptr) {
@@ -2405,10 +2480,17 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 				const uint32_t artR = (s >> 16) & 0xFF;
 				const uint32_t artG = (s >> 8) & 0xFF;
 				const uint32_t artB = s & 0xFF;
-				uint32_t r = gr.apply(artR);
-				uint32_t g = gg.apply(artG);
-				uint32_t b = gb.apply(artB);
-				if (hasFloor) ApplyFloor(floorFactor, artR, artG, artB, r, g, b);
+				uint32_t r, g, b;
+				if (channelLut != nullptr) { // (ChannelLutCache: the same values)
+					r = channelLut[artR];
+					g = channelLut[256 + artG];
+					b = channelLut[512 + artB];
+				} else {
+					r = gr.apply(artR);
+					g = gg.apply(artG);
+					b = gb.apply(artB);
+					if (hasFloor) ApplyFloor(floorFactor, artR, artG, artB, r, g, b);
+				}
 				if (a < 255) {
 					uint32_t br = c.r, bg = c.g, bb = c.b;
 					if (under != nullptr) {
@@ -2537,6 +2619,15 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	FloorCache floorCache, behindFloorCache, behind2FloorCache;
 	OutlineCache outlineCache, behindOutlineCache, behind2OutlineCache;
 	GradedPaletteCache palCache, behindPalCache, behind2PalCache;
+	// SampleBlock with a graded palette (GradedPaletteCache) only for a grade that stays put for its draw or light level, not for GradeOf's
+	// scratch, made anew for each pixel: its palette was rebuilt for nearly every block (perf-1201)
+	ChannelLutCache channelLuts;
+	const auto Sample = [&channelLuts](const HdImage &im, const PixelProvenance &pp, int px, int py, SDL_Color cc, const Grade *grade, uint32_t *d, int stride,
+	                        const uint32_t *und, float floorFactor, const SDL_Color *lv, OutlineCache *oc, GradedPaletteCache *pc, const Grade *scratchGrade) {
+		const bool stable = grade != scratchGrade;
+		const uint8_t *lut = stable && grade != nullptr && im.idx.empty() ? channelLuts.For(grade, floorFactor) : nullptr;
+		return SampleBlock(im, pp, px, py, cc, grade, d, stride, und, floorFactor, lv, oc, stable ? pc : nullptr, lut);
+	};
 	// The HD block of what was behind the pixel at ``at`` (BehindProv / BehindIdx), graded as its own draw, or its plain colour, into ``under``
 	const auto behindBlock = [&](size_t at, int x, int y, uint32_t *under) {
 		const uint8_t behind = BehindIdx[at];
@@ -2555,11 +2646,11 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 			const PixelProvenance &bp2 = Behind2Prov[at];
 			const HdImage *b2Img = bp2.image != 0 && bp2.written == b2 && !Stale(bp2, x, y) ? &Images[bp2.image] : nullptr;
 			if (b2Img == nullptr || b2Img->w == 0
-			    || !SampleBlock(*b2Img, bp2, x, y, b2c, GradeOf(bp2, Behind2Prov.data(), Behind2Idx.data(), pal->pitch, w, pal->h, x, y, live, behind2Scratch, behind2Cache), under2, n, nullptr, FloorFactorOf(bp2, behind2FloorCache), live, &behind2OutlineCache, &behind2PalCache))
+			    || !Sample(*b2Img, bp2, x, y, b2c, GradeOf(bp2, Behind2Prov.data(), Behind2Idx.data(), pal->pitch, w, pal->h, x, y, live, behind2Scratch, behind2Cache), under2, n, nullptr, FloorFactorOf(bp2, behind2FloorCache), live, &behind2OutlineCache, &behind2PalCache, &behind2Scratch))
 				FillBlock(under2, n, n, 0xFF000000U | (b2c.r << 16) | (b2c.g << 8) | b2c.b);
 			under2Ptr = under2;
 		}
-		if (!SampleBlock(*behindImg, bp, x, y, bc, GradeOf(bp, BehindProv.data(), BehindIdx.data(), pal->pitch, w, pal->h, x, y, live, behindScratch, behindCache), under, n, under2Ptr, FloorFactorOf(bp, behindFloorCache), live, &behindOutlineCache, &behindPalCache))
+		if (!Sample(*behindImg, bp, x, y, bc, GradeOf(bp, BehindProv.data(), BehindIdx.data(), pal->pitch, w, pal->h, x, y, live, behindScratch, behindCache), under, n, under2Ptr, FloorFactorOf(bp, behindFloorCache), live, &behindOutlineCache, &behindPalCache, &behindScratch))
 			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
 	};
 	for (int y = y0; y < y1; ++y) {
@@ -2581,7 +2672,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 				uint32_t under[64];
 				behindBlock(at, x, y, under);
 				const SDL_Color lc = live[BlendLit[at]];
-				if (!SampleBlock(*img, *p, x, y, lc, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache)) {
+				if (!Sample(*img, *p, x, y, lc, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch)) {
 					FillBlock(dst, outW, n, flat);
 					continue;
 				}
@@ -2597,17 +2688,17 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 			if (p->free != 0 && haveBehind) {
 				// Free silhouette: only sample behindBlock when the foreground block has any non-opaque pixel
 				if (BlockAllOpaque(*img, *p, x, y, n)) {
-					if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache))
+					if (!Sample(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
 						FillBlock(dst, outW, n, flat);
 					continue;
 				}
 				uint32_t under[64];
 				behindBlock(at, x, y, under);
-				if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache))
+				if (!Sample(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
 					FillBlock(dst, outW, n, flat);
 				continue;
 			}
-			if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache))
+			if (!Sample(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
 				FillBlock(dst, outW, n, flat);
 		}
 	}
@@ -2628,7 +2719,7 @@ uint32_t FadeLevel(const SDL_Color *live)
  * adds), and no art without HD, which shows as a pixel that no longer holds what it held when the sprite had drawn (a wall in front, a
  * missile, the automap's lines, the panels, the cursor). Art without HD that writes the very index that was there goes unnoticed.
  */
-void ComposeOverlays(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
+void ComposeOverlays(SDL_Surface *pal, uint32_t *frameBuf, int frameStride, int bandY0 = 0, int bandY1 = 1 << 30)
 {
 	if (PlanePitch != pal->pitch || PlaneHeight != pal->h) return;
 	const uint32_t fade = FadeLevel(pal->format->palette->colors);
@@ -2639,7 +2730,7 @@ void ComposeOverlays(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 	for (const Overlay &o : Overlays) {
 		const HdImage &img = Images[o.fx];
 		const int half = img.w / 2;
-		for (int y = std::max(o.y0, 0); y < std::min(o.y1, pal->h); ++y) {
+		for (int y = std::max({ o.y0, 0, bandY0 }); y < std::min({ o.y1, pal->h, bandY1 }); ++y) { // (a band of rows per compose thread)
 			const int sy = y - o.top;
 			for (int x = std::max(o.x0, 0); x < std::min(o.x1, pal->w); ++x) {
 				const size_t at = static_cast<size_t>(y) * pal->pitch + x;
@@ -2954,6 +3045,8 @@ struct ComposePool {
 					PrepareRows(pal, y0, y1, grading ? &sums[t] : nullptr);
 				else if (myPhase == 2)
 					ComposeRows(pal, y0, y1, buf, stride);
+				else if (myPhase == 3)
+					ComposeOverlays(pal, buf, stride, y0, y1);
 			}
 			{
 				std::lock_guard<std::mutex> lk(mtx);
@@ -2984,6 +3077,8 @@ struct ComposePool {
 				PrepareRows(pal, 0, y1, grading ? &sums[0] : nullptr);
 			else if (p == 2)
 				ComposeRows(pal, 0, y1, buf, stride);
+			else if (p == 3)
+				ComposeOverlays(pal, buf, stride, 0, y1);
 		}
 		if (numThreads > 1) {
 			std::unique_lock<std::mutex> lk(mtx);
@@ -3036,12 +3131,27 @@ void Compose(SDL_Surface *pal, uint32_t *frameBuf = nullptr, int frameStride = 0
 		}
 	}
 	if (havePlane) {
-		pool.Dispatch(1, pal, frameBuf, frameStride, rows, grading);
+		{
+			const perf::Timer timer(perf::Prepare);
+			pool.Dispatch(1, pal, frameBuf, frameStride, rows, grading);
+		}
+		const perf::Timer timer(perf::Merge);
 		if (grading) PrepareGrades(pool.sums, pal->format->palette->colors);
 	}
-	pool.Dispatch(2, pal, frameBuf, frameStride, rows, grading);
-	if (!Overlays.empty()) ComposeOverlays(pal, frameBuf, frameStride);
-	if (!QueuedIcons.empty()) ComposePackIcons(pal, frameBuf, frameStride);
+	{
+		const perf::Timer timer(perf::Rows);
+		pool.Dispatch(2, pal, frameBuf, frameStride, rows, grading);
+	}
+	if (!Overlays.empty()) {
+		// by bands of rows on the compose threads (perf-1201: 30-55 ms on the main thread in a fight); each band takes the layers in their
+		// order, so a later layer still goes over an earlier one, as before
+		const perf::Timer timer(perf::Overlays);
+		pool.Dispatch(3, pal, frameBuf, frameStride, rows, grading);
+	}
+	if (!QueuedIcons.empty()) {
+		const perf::Timer timer(perf::Icons);
+		ComposePackIcons(pal, frameBuf, frameStride);
+	}
 }
 
 void WriteDump(SDL_Surface *pal, const std::string &name)
@@ -4959,8 +5069,14 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		return false;
 	}
 	Target = palSurface;
+	perf::Init();
 	const auto collectStart = std::chrono::steady_clock::now();
-	Collect();
+	if (perf::On) {
+		const perf::Timer timer(perf::Collect);
+		Collect();
+	} else {
+		Collect();
+	}
 	CollectMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - collectStart).count();
 	if (!ShowHd()) {
 		if (renderer == nullptr && !DumpDir.empty()) {
@@ -5007,20 +5123,28 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 			}
 		}
 		LockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lockStart).count();
+		if (perf::On) perf::Add(perf::Upload, lockStart);
 	}
 	const auto composeStart = std::chrono::steady_clock::now();
 	Compose(palSurface, directLocked ? lockedBuf : nullptr, directLocked ? lockedStride : 0);
 	QueuedIcons.clear();
 	ComposeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart).count();
-	if (!directLocked) Dump(palSurface, dumpStep);
+	if (!directLocked) {
+		const perf::Timer timer(perf::Dump);
+		Dump(palSurface, dumpStep);
+	}
 	++PresentCount;
 	++UseClock;
 	if (renderer != nullptr) {
 		const auto unlockStart = std::chrono::steady_clock::now();
-		if (directLocked)
-			SDL_UnlockTexture(curTex);
-		else
-			SDL_UpdateTexture(curTex, nullptr, Frame.data(), w * 4);
+		{
+			const perf::Timer timer(perf::Upload);
+			if (directLocked)
+				SDL_UnlockTexture(curTex);
+			else
+				SDL_UpdateTexture(curTex, nullptr, Frame.data(), w * 4);
+		}
+		const perf::Timer timer(perf::Copy);
 		SDL_RenderCopy(renderer, curTex, nullptr, nullptr);
 		UnlockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - unlockStart).count();
 	}
@@ -5038,6 +5162,12 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 	}
 	LastPresentEnd = std::chrono::steady_clock::now();
 	return renderer != nullptr;
+}
+
+void PerfEndFrame()
+{
+	if (!perf::On) return;
+	perf::EndFrame(LoadCount.load(), LoadMicros.load() / 1000.0, ResidentBytes.load(), UnloadCount.load());
 }
 
 } // namespace devilution::hd
@@ -5140,6 +5270,7 @@ FloorOnlyScope::~FloorOnlyScope() = default;
 bool InFloorDiamond(int /*x*/, int /*k*/) { return false; }
 bool DrawPackIcon(const Surface & /*out*/, std::string_view /*packPath*/, Rectangle /*dest*/) { return false; }
 bool Present(SDL_Renderer * /*renderer*/, SDL_Surface * /*palSurface*/, int /*dumpStep*/) { return false; }
+void PerfEndFrame() { }
 
 } // namespace devilution::hd
 

@@ -25,6 +25,7 @@
 #include "controls/plrctrls.h"
 #include "engine/demomode.h"
 #include "engine/render/hd.hpp"
+#include "engine/render/hd_perf.hpp"
 #include "engine/render/primitive_render.hpp"
 #include "headless_mode.hpp"
 #include "init.hpp"
@@ -333,7 +334,11 @@ void RenderPresent()
 		if (ControlMode == ControlTypes::VirtualGamepad) {
 			RenderVirtualGamepad(renderer);
 		}
-		SDL_RenderPresent(renderer);
+		{
+			const hd::perf::Timer timer(hd::perf::Flip);
+			SDL_RenderPresent(renderer);
+		}
+		hd::PerfEndFrame();
 
 #ifdef __EMSCRIPTEN__
 		// TODO: Refactor to use emscripten_set_main_loop or requestAnimationFrame instead.
@@ -346,6 +351,7 @@ void RenderPresent()
 		}
 	} else {
 		hd::Present(nullptr, PalSurface, HdDumpStep()); // no renderer to show it, but dumps still work
+		hd::PerfEndFrame();
 		if (ControlMode == ControlTypes::VirtualGamepad) {
 			RenderVirtualGamepad(surface);
 		}
