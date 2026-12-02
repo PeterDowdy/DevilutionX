@@ -1168,17 +1168,53 @@ void ComputeReach(HdImage &img)
 {
 	const int n = Scale;
 	img.reach.assign(static_cast<size_t>(img.loW) * img.loH, 0);
-	for (int ly = 0; ly < img.loH; ++ly) {
-		for (int lx = 0; lx < img.loW; ++lx) {
-			uint32_t best = 0;
-			for (int j = 0; j < n; ++j) {
-				const int v = std::min(img.h - 1, (ly * n + j) * img.h / (img.loH * n));
-				for (int i = 0; i < n; ++i) {
-					const int u = std::min(img.w - 1, (lx * n + i) * img.w / (img.loW * n));
-					best = std::max(best, Pixel(img, static_cast<size_t>(v) * img.w + u) >> 24);
+	const bool exactScale = (img.w == img.loW * n && img.h == img.loH * n);
+	const bool indexed = !img.idx.empty();
+	const uint32_t *cols = img.colours.data();
+	if (exactScale) {
+		for (int ly = 0; ly < img.loH; ++ly) {
+			uint8_t *reachRow = &img.reach[static_cast<size_t>(ly) * img.loW];
+			const int v0 = ly * n;
+			for (int lx = 0; lx < img.loW; ++lx) {
+				const int u0 = lx * n;
+				bool hit = false;
+				if (!indexed) {
+					for (int j = 0; j < n && !hit; ++j) {
+						const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+						for (int i = 0; i < n; ++i) {
+							if ((src[i] >> 24) >= 32) {
+								hit = true;
+								break;
+							}
+						}
+					}
+				} else {
+					for (int j = 0; j < n && !hit; ++j) {
+						const uint8_t *src = &img.idx[static_cast<size_t>(v0 + j) * img.w + u0];
+						for (int i = 0; i < n; ++i) {
+							if ((cols[src[i]] >> 24) >= 32) {
+								hit = true;
+								break;
+							}
+						}
+					}
 				}
+				reachRow[lx] = hit ? 1 : 0;
 			}
-			img.reach[static_cast<size_t>(ly) * img.loW + lx] = best >= 32 ? 1 : 0;
+		}
+	} else {
+		for (int ly = 0; ly < img.loH; ++ly) {
+			for (int lx = 0; lx < img.loW; ++lx) {
+				uint32_t best = 0;
+				for (int j = 0; j < n; ++j) {
+					const int v = std::min(img.h - 1, (ly * n + j) * img.h / (img.loH * n));
+					for (int i = 0; i < n; ++i) {
+						const int u = std::min(img.w - 1, (lx * n + i) * img.w / (img.loW * n));
+						best = std::max(best, Pixel(img, static_cast<size_t>(v) * img.w + u) >> 24);
+					}
+				}
+				img.reach[static_cast<size_t>(ly) * img.loW + lx] = best >= 32 ? 1 : 0;
+			}
 		}
 	}
 	AddBytes(img, img.reach.size());
@@ -1577,10 +1613,10 @@ struct ChannelGrade {
 		return Line(1, (static_cast<double>(live) - static_cast<double>(ref)) / n);
 	}
 
-	[[nodiscard]] uint32_t apply(uint32_t c) const
+	[[nodiscard]] inline uint32_t apply(uint32_t c) const
 	{
-		const int64_t v = ((static_cast<int64_t>(c) * factor) >> 16) + offset;
-		return static_cast<uint32_t>(std::clamp<int64_t>(v, 0, 255));
+		const int32_t v = ((static_cast<int32_t>(c) * factor) >> 16) + offset;
+		return static_cast<uint32_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
 	}
 };
 
@@ -1790,6 +1826,19 @@ struct LocalSums {
 		++n;
 	}
 
+	inline void AddAchromatic(SDL_Color c, const uint8_t *ref3)
+	{
+		const uint32_t lv = static_cast<uint32_t>(c.r) + c.g + c.b;
+		const uint32_t rv = static_cast<uint32_t>(ref3[0]) + ref3[1] + ref3[2];
+		live[0] += lv;
+		ref[0] += rv;
+		refs[n][0] = ref3[0];
+		refs[n][1] = ref3[1];
+		refs[n][2] = ref3[2];
+		if (lv != 0) lit[3].Add(rv, lv);
+		++n;
+	}
+
 	[[nodiscard]] Grade ToGrade(bool chromatic) const
 	{
 		if (chromatic) {
@@ -1934,19 +1983,40 @@ void PrepareGrades(std::vector<BandSums> &sums, const SDL_Color *live)
 /** A local grade (shade 1): the sums over the pixels of the same draw within LocalRadius of (``x``, ``y``). False when there are none. */
 bool LocalGrade(const PixelProvenance *plane, const uint8_t *idx, int pitch, int w, int h, int x, int y, uint32_t serial, const SDL_Color *live, Grade &out)
 {
+	const bool chromatic = !ChromaticLocalDraws.empty() && ChromaticLocalDraws.count(serial) != 0;
+	const bool isMainPlane = (plane == Plane.data());
+	const int qy0 = std::max(0, y - LocalRadius), qy1 = std::min(h - 1, y + LocalRadius);
+	const int qx0 = std::max(0, x - LocalRadius), qx1 = std::min(w - 1, x + LocalRadius);
 	LocalSums s;
-	for (int qy = std::max(0, y - LocalRadius); qy <= std::min(h - 1, y + LocalRadius); ++qy) {
-		for (int qx = std::max(0, x - LocalRadius); qx <= std::min(w - 1, x + LocalRadius); ++qx) {
-			const size_t at = static_cast<size_t>(qy) * pitch + qx;
+	if (!chromatic) {
+		for (int qy = qy0; qy <= qy1; ++qy) {
+			const size_t rowBase = static_cast<size_t>(qy) * pitch;
+			for (int qx = qx0; qx <= qx1; ++qx) {
+				const size_t at = rowBase + qx;
+				const PixelProvenance &q = plane[at];
+				if (q.serial != serial || !Graded(q, idx[at])) continue;
+				const uint8_t shown = isMainPlane ? ShownIndex(q, at, idx[at]) : idx[at];
+				if (IsCycled(q.source, shown)) continue;
+				s.AddAchromatic(live[shown], &Images[q.image].ref[q.source * 3]);
+			}
+		}
+		if (s.n == 0) return false;
+		out = s.ToGrade(false);
+		return true;
+	}
+	for (int qy = qy0; qy <= qy1; ++qy) {
+		const size_t rowBase = static_cast<size_t>(qy) * pitch;
+		for (int qx = qx0; qx <= qx1; ++qx) {
+			const size_t at = rowBase + qx;
 			const PixelProvenance &q = plane[at];
 			if (q.serial != serial || !Graded(q, idx[at])) continue;
-			const uint8_t shown = plane == Plane.data() ? ShownIndex(q, at, idx[at]) : idx[at];
+			const uint8_t shown = isMainPlane ? ShownIndex(q, at, idx[at]) : idx[at];
 			if (IsCycled(q.source, shown)) continue;
 			s.Add(live[shown], &Images[q.image].ref[q.source * 3]);
 		}
 	}
 	if (s.n == 0) return false;
-	out = s.ToGrade(!ChromaticLocalDraws.empty() && ChromaticLocalDraws.count(serial) != 0);
+	out = s.ToGrade(true);
 	return true;
 }
 
@@ -2020,13 +2090,98 @@ void FillBlock(uint32_t *dst, int outW, int n, uint32_t color)
 		std::fill_n(dst + static_cast<size_t>(j) * outW, n, color);
 }
 
+/** Exact floor(x / 255) for x in [0, 65025] without hardware division. */
+inline uint32_t Div255(uint32_t x)
+{
+	return (x + 1 + (x >> 8)) >> 8;
+}
+
+/** Exact round(x / 255) = floor((x + 127) / 255) for x in [0, 65025] without hardware division. */
+inline uint32_t Div255Round(uint32_t x)
+{
+	x += 128;
+	return (x + (x >> 8)) >> 8;
+}
+
+struct OutlineCache {
+	uint32_t serial = 0;
+	bool valid = false;
+	uint8_t color = 0;
+	bool skipShadow = false;
+};
+
+struct GradedPaletteCache {
+	uint32_t image = 0;
+	Grade grade {};
+	float floorFactor = -1.0F;
+	uint32_t colours[256] {};
+
+	const uint32_t *Get(uint32_t imgId, const HdImage &img, const Grade &g, float floor)
+	{
+		if (image != imgId || floorFactor != floor
+		    || grade.r.factor != g.r.factor || grade.r.offset != g.r.offset
+		    || grade.g.factor != g.g.factor || grade.g.offset != g.g.offset
+		    || grade.b.factor != g.b.factor || grade.b.offset != g.b.offset) {
+			image = imgId;
+			grade = g;
+			floorFactor = floor;
+			const size_t cnt = std::min<size_t>(img.colours.size(), 256);
+			for (size_t k = 0; k < cnt; ++k) {
+				const uint32_t s = img.colours[k];
+				const uint32_t a = s >> 24;
+				if (a == 0) {
+					colours[k] = 0;
+				} else {
+					const uint32_t artR = (s >> 16) & 0xFF;
+					const uint32_t artG = (s >> 8) & 0xFF;
+					const uint32_t artB = s & 0xFF;
+					uint32_t r = g.r.apply(artR);
+					uint32_t gr = g.g.apply(artG);
+					uint32_t b = g.b.apply(artB);
+					if (floor > 0) ApplyFloor(floor, artR, artG, artB, r, gr, b);
+					colours[k] = (a << 24) | (r << 16) | (gr << 8) | b;
+				}
+			}
+		}
+		return colours;
+	}
+};
+
+/** Fast check whether every HD pixel in the n x n block of ``img`` at (``x``, ``y``) is fully opaque (alpha == 255). */
+inline bool BlockAllOpaque(const HdImage &img, const PixelProvenance &p, int x, int y, int n)
+{
+	if (p.outline != 0 && !img.outlineAlpha.empty()) return false;
+	const int sx = x - p.left;
+	const int sy = y - p.top;
+	if (sx < 0 || sy < 0 || sx >= img.loW || sy >= img.loH) return false;
+	if (img.w != img.loW * n || img.h != img.loH * n) return false;
+	const int u0 = sx * n;
+	const int v0 = sy * n;
+	uint32_t mask = 0xFF000000U;
+	if (img.idx.empty()) {
+		for (int j = 0; j < n; ++j) {
+			const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+			for (int i = 0; i < n; ++i)
+				mask &= src[i];
+		}
+	} else {
+		const uint32_t *cols = img.colours.data();
+		for (int j = 0; j < n; ++j) {
+			const uint8_t *src = &img.idx[static_cast<size_t>(v0 + j) * img.w + u0];
+			for (int i = 0; i < n; ++i)
+				mask &= cols[src[i]];
+		}
+	}
+	return mask >= 0xFF000000U;
+}
+
 /**
  * Draws the HD block of the pixel (``x``, ``y``), live colour ``c``, from ``img`` into ``dst`` (n rows of n, ``outW`` apart), graded
  * by ``grade`` (GradeOf; null: as it is). Where the art is not opaque it blends over ``under`` (n x n, packed) or, without it, over ``c``.
  * False when the pixel is outside the art.
  */
 bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL_Color c, const Grade *grade, uint32_t *dst, int outW, const uint32_t *under,
-    float floorFactor = 0, const SDL_Color *live = nullptr)
+    float floorFactor = 0, const SDL_Color *live = nullptr, OutlineCache *outlineCache = nullptr, GradedPaletteCache *palCache = nullptr)
 {
 	const int n = Scale;
 	const int sx = x - p.left;
@@ -2035,25 +2190,164 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	const int pad = outlined ? 1 : 0;
 	if (sx < -pad || sy < -pad || sx >= img.loW + pad || sy >= img.loH + pad) return false;
 	const bool inArt = sx >= 0 && sy >= 0 && sx < img.loW && sy < img.loH;
+	const bool exactScale = (img.w == img.loW * n && img.h == img.loH * n);
+	const bool indexed = !img.idx.empty();
+	const uint32_t *colours = img.colours.data();
+
+	// Fast path: inside art, un-outlined, exact 1:n scale (handles monsters with floorFactor > 0 too!)
+	if (inArt && !outlined && exactScale) {
+		const int u0 = sx * n;
+		const int v0 = sy * n;
+		const uint32_t flat = 0xFF000000U | (c.r << 16) | (c.g << 8) | c.b;
+		if (indexed) {
+			const uint32_t *lut = (grade != nullptr && palCache != nullptr) ? palCache->Get(p.image, img, *grade, floorFactor) : colours;
+			if (grade == nullptr || palCache != nullptr) {
+				for (int j = 0; j < n; ++j) {
+					const uint8_t *src = &img.idx[static_cast<size_t>(v0 + j) * img.w + u0];
+					uint32_t *out = dst + static_cast<size_t>(j) * outW;
+					if (n == 4) {
+						const uint32_t s0 = lut[src[0]], s1 = lut[src[1]], s2 = lut[src[2]], s3 = lut[src[3]];
+						if ((s0 & s1 & s2 & s3) >= 0xFF000000U) {
+							out[0] = s0;
+							out[1] = s1;
+							out[2] = s2;
+							out[3] = s3;
+							continue;
+						}
+					}
+					for (int i = 0; i < n; ++i) {
+						const uint32_t s = lut[src[i]];
+						const uint32_t a = s >> 24;
+						if (a == 255) {
+							out[i] = s;
+						} else if (a == 0) {
+							out[i] = under != nullptr ? under[j * n + i] : flat;
+						} else {
+							uint32_t br = c.r, bg = c.g, bb = c.b;
+							if (under != nullptr) {
+								const uint32_t u = under[j * n + i];
+								br = (u >> 16) & 0xFF;
+								bg = (u >> 8) & 0xFF;
+								bb = u & 0xFF;
+							}
+							const uint32_t ia = 255 - a;
+							const uint32_t r = Div255(((s >> 16) & 0xFF) * a + br * ia);
+							const uint32_t g = Div255(((s >> 8) & 0xFF) * a + bg * ia);
+							const uint32_t b = Div255((s & 0xFF) * a + bb * ia);
+							out[i] = 0xFF000000U | (r << 16) | (g << 8) | b;
+						}
+					}
+				}
+				return true;
+			}
+		}
+		if (grade == nullptr) {
+			for (int j = 0; j < n; ++j) {
+				const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+				uint32_t *out = dst + static_cast<size_t>(j) * outW;
+				if (n == 4 && ((src[0] & src[1] & src[2] & src[3]) >= 0xFF000000U)) {
+					out[0] = src[0];
+					out[1] = src[1];
+					out[2] = src[2];
+					out[3] = src[3];
+					continue;
+				}
+				for (int i = 0; i < n; ++i) {
+					const uint32_t s = src[i];
+					const uint32_t a = s >> 24;
+					if (a == 255) {
+						out[i] = s;
+					} else if (a == 0) {
+						out[i] = under != nullptr ? under[j * n + i] : flat;
+					} else {
+						uint32_t br = c.r, bg = c.g, bb = c.b;
+						if (under != nullptr) {
+							const uint32_t u = under[j * n + i];
+							br = (u >> 16) & 0xFF;
+							bg = (u >> 8) & 0xFF;
+							bb = u & 0xFF;
+						}
+						const uint32_t ia = 255 - a;
+						const uint32_t r = Div255(((s >> 16) & 0xFF) * a + br * ia);
+						const uint32_t g = Div255(((s >> 8) & 0xFF) * a + bg * ia);
+						const uint32_t b = Div255((s & 0xFF) * a + bb * ia);
+						out[i] = 0xFF000000U | (r << 16) | (g << 8) | b;
+					}
+				}
+			}
+			return true;
+		}
+		// Graded non-indexed fast path (supports monster brightness floor too)
+		const ChannelGrade gr = grade->r, gg = grade->g, gb = grade->b;
+		const bool hasFloor = floorFactor > 0;
+		for (int j = 0; j < n; ++j) {
+			const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+			uint32_t *out = dst + static_cast<size_t>(j) * outW;
+			for (int i = 0; i < n; ++i) {
+				const uint32_t s = src[i];
+				const uint32_t a = s >> 24;
+				if (a == 0) {
+					out[i] = under != nullptr ? under[j * n + i] : flat;
+					continue;
+				}
+				const uint32_t artR = (s >> 16) & 0xFF;
+				const uint32_t artG = (s >> 8) & 0xFF;
+				const uint32_t artB = s & 0xFF;
+				uint32_t r = gr.apply(artR);
+				uint32_t g = gg.apply(artG);
+				uint32_t b = gb.apply(artB);
+				if (hasFloor) ApplyFloor(floorFactor, artR, artG, artB, r, g, b);
+				if (a < 255) {
+					uint32_t br = c.r, bg = c.g, bb = c.b;
+					if (under != nullptr) {
+						const uint32_t u = under[j * n + i];
+						br = (u >> 16) & 0xFF;
+						bg = (u >> 8) & 0xFF;
+						bb = u & 0xFF;
+					}
+					const uint32_t ia = 255 - a;
+					r = Div255(r * a + br * ia);
+					g = Div255(g * a + bg * ia);
+					b = Div255(b * a + bb * ia);
+				}
+				out[i] = 0xFF000000U | (r << 16) | (g << 8) | b;
+			}
+		}
+		return true;
+	}
+
 	int us[8];
 	if (sx >= 0 && sx < img.loW) {
-		for (int i = 0; i < n; ++i)
-			us[i] = std::min(img.w - 1, (sx * n + i) * img.w / (img.loW * n));
+		if (exactScale) {
+			for (int i = 0; i < n; ++i)
+				us[i] = sx * n + i;
+		} else {
+			for (int i = 0; i < n; ++i)
+				us[i] = std::min(img.w - 1, (sx * n + i) * img.w / (img.loW * n));
+		}
 	}
 	SDL_Color oc { 0, 0, 0, 255 };
 	bool skipShadow = false;
 	if (outlined && !DrawOutlines.empty()) {
-		const auto found = DrawOutlines.find(p.serial);
-		if (found != DrawOutlines.end()) {
-			if (live != nullptr) oc = live[found->second.color];
-			skipShadow = found->second.skipShadow;
+		if (outlineCache != nullptr && outlineCache->serial == p.serial) {
+			if (outlineCache->valid) {
+				if (live != nullptr) oc = live[outlineCache->color];
+				skipShadow = outlineCache->skipShadow;
+			}
+		} else {
+			const auto found = DrawOutlines.find(p.serial);
+			if (found != DrawOutlines.end()) {
+				if (live != nullptr) oc = live[found->second.color];
+				skipShadow = found->second.skipShadow;
+				if (outlineCache != nullptr) *outlineCache = { p.serial, true, found->second.color, found->second.skipShadow };
+			} else if (outlineCache != nullptr) {
+				*outlineCache = { p.serial, false, 0, false };
+			}
 		}
 	}
-	const bool indexed = !img.idx.empty();
-	const uint32_t *colours = img.colours.data();
 	const int ow = img.w + 2 * n;
 	for (int j = 0; j < n; ++j) {
-		const int v = inArt ? std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n)) : 0;
+		const int v = inArt ? (exactScale ? (sy * n + j) : std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n))) : 0;
 		const size_t rowAt = static_cast<size_t>(v) * img.w;
 		const uint32_t *row = inArt && !indexed ? &img.px[rowAt] : nullptr;
 		const uint8_t *indices = inArt && indexed ? &img.idx[rowAt] : nullptr;
@@ -2092,15 +2386,16 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 					const int ou = sx < 0 ? i : sx >= img.loW ? img.w + n + i : n + us[i];
 					const uint32_t outA = outRow[ou];
 					const uint32_t fgA = isShadow ? 0 : a;
-					const uint32_t outW = ((255 - fgA) * outA + 127) / 255;
-					const uint32_t bgW = ((255 - fgA) * (255 - outA) + 127) / 255;
-					r = (r * fgA + oc.r * outW + br * bgW + 127) / 255;
-					g = (g * fgA + oc.g * outW + bg * bgW + 127) / 255;
-					b = (b * fgA + oc.b * outW + bb * bgW + 127) / 255;
+					const uint32_t outW2 = Div255Round((255 - fgA) * outA);
+					const uint32_t bgW = Div255Round((255 - fgA) * (255 - outA));
+					r = Div255Round(r * fgA + oc.r * outW2 + br * bgW);
+					g = Div255Round(g * fgA + oc.g * outW2 + bg * bgW);
+					b = Div255Round(b * fgA + oc.b * outW2 + bb * bgW);
 				} else {
-					r = (r * a + br * (255 - a)) / 255;
-					g = (g * a + bg * (255 - a)) / 255;
-					b = (b * a + bb * (255 - a)) / 255;
+					const uint32_t ia = 255 - a;
+					r = Div255(r * a + br * ia);
+					g = Div255(g * a + bg * ia);
+					b = Div255(b * a + bb * ia);
 				}
 			}
 			out[i] = 0xFF000000U | (r << 16) | (g << 8) | b;
@@ -2121,6 +2416,8 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	Grade scratch, behindScratch;
 	GradeCache cache, behindCache;
 	FloorCache floorCache, behindFloorCache;
+	OutlineCache outlineCache, behindOutlineCache;
+	GradedPaletteCache palCache, behindPalCache;
 	// The HD block of what was behind the pixel at ``at`` (BehindProv / BehindIdx), graded as its own draw, or its plain colour, into ``under``
 	const auto behindBlock = [&](size_t at, int x, int y, uint32_t *under) {
 		const uint8_t behind = BehindIdx[at];
@@ -2128,7 +2425,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 		const PixelProvenance &bp = BehindProv[at];
 		const HdImage *behindImg = bp.image != 0 && bp.written == behind && !Stale(bp, x, y) ? &Images[bp.image] : nullptr;
 		if (behindImg == nullptr || behindImg->w == 0
-		    || !SampleBlock(*behindImg, bp, x, y, bc, GradeOf(bp, BehindProv.data(), BehindIdx.data(), pal->pitch, w, pal->h, x, y, live, behindScratch, behindCache), under, n, nullptr, FloorFactorOf(bp, behindFloorCache), live))
+		    || !SampleBlock(*behindImg, bp, x, y, bc, GradeOf(bp, BehindProv.data(), BehindIdx.data(), pal->pitch, w, pal->h, x, y, live, behindScratch, behindCache), under, n, nullptr, FloorFactorOf(bp, behindFloorCache), live, &behindOutlineCache, &behindPalCache))
 			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
 	};
 	for (int y = y0; y < y1; ++y) {
@@ -2150,7 +2447,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 				uint32_t under[64];
 				behindBlock(at, x, y, under);
 				const SDL_Color lc = live[BlendLit[at]];
-				if (!SampleBlock(*img, *p, x, y, lc, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live)) {
+				if (!SampleBlock(*img, *p, x, y, lc, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache)) {
 					FillBlock(dst, outW, n, flat);
 					continue;
 				}
@@ -2164,14 +2461,19 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 				continue;
 			}
 			if (p->free != 0 && haveBehind) {
-				// Free silhouette: the art blends over what was behind the sprite here, not over the sprite's own pixel
+				// Free silhouette: only sample behindBlock when the foreground block has any non-opaque pixel
+				if (BlockAllOpaque(*img, *p, x, y, n)) {
+					if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache))
+						FillBlock(dst, outW, n, flat);
+					continue;
+				}
 				uint32_t under[64];
 				behindBlock(at, x, y, under);
-				if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live))
+				if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache))
 					FillBlock(dst, outW, n, flat);
 				continue;
 			}
-			if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live))
+			if (!SampleBlock(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache))
 				FillBlock(dst, outW, n, flat);
 		}
 	}
