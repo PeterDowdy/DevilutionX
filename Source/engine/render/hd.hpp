@@ -122,6 +122,9 @@
  * where it is transparent inside the footprint what was behind the sprite shows instead of the original pixel,
  * HD art of whatever was behind included (one layer deep). Without the line, art shows only where the original
  * sprite has pixels, and transparent art shows the original pixel. Pillars (tiles) are not affected.
+ * The art of the game world (monsters, heroes, towners, items, objects, missiles, level sprites) is drawn wherever it is opaque within its
+ * rectangle (the sprite's, or its box), however far from the sprite's own pixels; the panels' and menus' art only within 6 original pixels
+ * of them (24 over a figure drawn earlier).
  *
  * Effect layers ("fx/..."): light that a frame's art gives off, drawn in true colour over the composed frame wherever the sprite is drawn in
  * the game view. The file holds two pictures side by side: the left half is laid over the frame by its alpha, the right half is added to it
@@ -132,6 +135,13 @@
  * makes it. A frame with an effect layer is also free of the limit on how far outside the original footprint its art may be drawn
  * (silhouette free), since a cast's pose is not bound to the original's. A palette swap's art ("sprite/<path>@<swap>/...") may have a layer
  * of its own ("fx/<path>@<swap>/...", with its own "hdfx"), which then replaces the body's for that swap; a swap without one shows the body's.
+ *
+ * Marked shadows: the ground shadow baked into a world sprite's art is opaque pure black, as are the figure's darkest tones, so the hover
+ * outline has to guess which black is which (OutlineMask). Art may say exactly: the baker writes its shadow pixels as pure black of alpha
+ * 254 (ShadowMarkAlpha; lossless through indexed PNGs and img8, whose palettes are ARGB), and art that has any such pixel is marked. Its
+ * shadow pixels are drawn opaque; the outline goes over them and never round them, and every other pixel, black or not, is
+ * the figure's (the engine keeps which pixels were marked aside and draws them as opaque black, exactly as unmarked art). Art without the
+ * mark (none of the world's art before it has a pixel of alpha 254) is drawn and outlined as before.
  *
  * Art larger than its sprite ("hdbox"): a sprite frame's picture may cover a rectangle other than the sprite's own, so that a figure that
  * reaches past the original's canvas (a raised sword's tip, a foot) is drawn whole instead of being cut at it. Its tEXt chunk "hdbox" =
@@ -580,13 +590,18 @@ public:
  * outline at each pixel of the picture padded by ``scale`` pixels on every side ((w + 2 scale) x (h + 2 scale), row by row).
  * The outline is ``scale`` pixels wide round the figure's outer silhouette and drawn only outside the figure, never into it. With
  * ``skipShadow`` (world sprites, whose baked ground shadow is opaque pure black, as are their darkest tones):
- * - pure-black pixels within 4 scale of the coloured figure's closing are the figure's (dark armour, ink, crevice shading), the others its
- *   ground shadow, which the outline goes over but not round;
+ * - art whose shadow is marked (``shadowAlpha`` = ShadowMarkAlpha, see "Marked shadows" above): the pixels of exactly that alpha are the
+ *   ground shadow, every other opaque pixel is the figure, pure black included;
+ * - otherwise (art from before the mark) pure-black pixels within 4 scale of the coloured figure's closing are the figure's (dark armour,
+ *   ink, crevice shading), the others its ground shadow, which the outline goes over but not round;
  * - gaps in the figure narrower than about 4 scale (between an arm and the body, notches) are bridged: no outline in them;
  * - a hole enclosed by the figure is outlined like the outside only when it is (8 scale)^2 pixels or larger; smaller ones are left alone.
  * Without ``skipShadow`` (font glyphs) every transparent pixel is outside and gets the outline.
  */
-std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, bool skipShadow);
+/** The alpha of a marked baked shadow's pixels (pure black): see "Marked shadows" above. */
+constexpr uint8_t ShadowMarkAlpha = 254;
+
+std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, bool skipShadow, uint8_t shadowAlpha = 0);
 
 /**
  * While it lives, a sprite drawn into ``out`` with ``enabled`` true gets its outline (palette index ``color``) from the HD

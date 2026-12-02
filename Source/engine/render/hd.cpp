@@ -81,6 +81,9 @@ struct HdImage {
 	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
 	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: the art (reach) or outlineAlpha is in its block
 	bool outlineSkipShadow = false;    ///< whether outlineAlpha excluded pure-black baked shadow pixels
+	bool shadowMarked = false;         ///< its baked shadow is marked (MarkedShadow): drawn opaque, told apart by shadowIndex / shadowMask
+	int16_t shadowIndex = -1;          ///< marked indexed art: the entry of ``colours`` the shadow's pixels use (now opaque black)
+	std::vector<uint8_t> shadowMask;   ///< marked art of more than 256 colours: per pixel, 1 where it is the shadow (now opaque black)
 	std::vector<uint8_t> propSource; ///< a prop's: per original pixel, the reference palette's colour nearest its art there, 0 where it has none (PropSource)
 	uint32_t fx = 0;            ///< a sprite frame's effect layer ("fx/..."), an image of its own; looked up when the frame is first drawn into the game view
 	bool fxLooked = false;
@@ -707,6 +710,43 @@ struct LoadTimer {
 	}
 };
 
+/**
+ * Whether the art marks its baked ground shadow: any pixel pure black of alpha ShadowMarkAlpha (the shadow baker's mark; no unmarked art of
+ * the world has one) makes those pixels the shadow and every other opaque pixel the figure (OutlineMask). Font glyphs are never marked.
+ */
+void MarkedShadow(const std::string &file, HdImage &img)
+{
+	img.shadowMarked = false;
+	img.shadowIndex = -1;
+	std::vector<uint8_t>().swap(img.shadowMask);
+	if (file.rfind("sprite/fonts/", 0) == 0) return;
+	// The mark is only a mark: the shadow's pixels become opaque black, as the shadow was before it, so every way of drawing the art draws
+	// them as before; which pixels they are is kept aside (OutlineMask, SampleBlock)
+	constexpr uint32_t Mark = static_cast<uint32_t>(ShadowMarkAlpha) << 24;
+	if (!img.idx.empty()) {
+		const auto found = std::find(img.colours.begin(), img.colours.end(), Mark);
+		if (found == img.colours.end()) return;
+		*found = 0xFF000000U;
+		img.shadowIndex = static_cast<int16_t>(found - img.colours.begin());
+		img.shadowMarked = true;
+		return;
+	}
+	if (std::find(img.px.begin(), img.px.end(), Mark) == img.px.end()) return;
+	img.shadowMask.assign(img.px.size(), 0);
+	for (size_t i = 0; i < img.px.size(); ++i) {
+		if (img.px[i] != Mark) continue;
+		img.px[i] = 0xFF000000U;
+		img.shadowMask[i] = 1;
+	}
+	img.shadowMarked = true;
+}
+
+/** Whether the pixel ``i`` of marked art (MarkedShadow) is its shadow's. */
+bool IsMarkedShadow(const HdImage &img, size_t i)
+{
+	return img.shadowIndex >= 0 ? img.idx[i] == static_cast<uint8_t>(img.shadowIndex) : !img.shadowMask.empty() && img.shadowMask[i] != 0;
+}
+
 /** Loads the pixels of the pack image ``file``: its loose file when there is one, else its archive entry. */
 bool LoadImage(const std::string &file, const std::string &palette, HdImage &img)
 {
@@ -758,12 +798,13 @@ bool LoadImage(const std::string &file, const std::string &palette, HdImage &img
 		img.hasRef = ReadPackFile(palette, pal) && pal.size() >= img.ref.size();
 		if (img.hasRef) std::copy_n(pal.begin(), img.ref.size(), img.ref.begin());
 	}
+	MarkedShadow(file, img);
 	img.reach.clear();
 	img.outlineAlpha.clear();
 	img.outlineReach.clear();
 	img.propSource.clear();
 	img.bytes = 0;
-	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t));
+	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.shadowMask.size());
 	img.resident = true;
 	++LoadCount;
 	return true;
@@ -782,6 +823,7 @@ void Unload(HdImage &img)
 	std::vector<uint8_t>().swap(img.outlineAlpha);
 	std::vector<uint8_t>().swap(img.outlineReach);
 	std::vector<uint8_t>().swap(img.propSource);
+	std::vector<uint8_t>().swap(img.shadowMask);
 	img.resident = false;
 	++UnloadCount;
 }
@@ -1377,8 +1419,8 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 	const int n = Scale;
 	std::vector<uint32_t> argb(static_cast<size_t>(img.w) * img.h);
 	for (size_t i = 0; i < argb.size(); ++i)
-		argb[i] = Pixel(img, i);
-	img.outlineAlpha = OutlineMask(argb.data(), img.w, img.h, n, skipShadow);
+		argb[i] = img.shadowMarked && IsMarkedShadow(img, i) ? static_cast<uint32_t>(ShadowMarkAlpha) << 24 : Pixel(img, i);
+	img.outlineAlpha = OutlineMask(argb.data(), img.w, img.h, n, skipShadow, img.shadowMarked ? ShadowMarkAlpha : 0);
 	const int ow = img.w + 2 * n;
 	const int rw = img.loW + 2;
 	const int rh = img.loH + 2;
@@ -1402,8 +1444,8 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 }
 
 /**
- * ExtendFootprint for art with an effect layer (a spell cast) or a box of its own ("hdbox"): no limit on how far from the sprite's own pixels
- * the art is drawn, since its pose is not bound to the original's. Two passes over the art's rectangle give each pixel its nearest drawn pixel by chessboard
+ * ExtendFootprint for the art of the game world, art with an effect layer (a spell cast) or a box of its own ("hdbox"): no limit on how far
+ * from the sprite's own pixels the art is drawn, since its pose is not bound to the original's. Two passes over the art's rectangle give each pixel its nearest drawn pixel by chessboard
  * distance (a near-black one counts as 3 further away, as below).
  */
 void ExtendWholeArt(const HdImage &img)
@@ -2431,7 +2473,10 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 			if (inArt) {
 				const uint32_t s = indexed ? colours[indices[us[i]]] : row[us[i]];
 				a = s >> 24;
-				isShadow = outlined && skipShadow && a > 0 && (s & 0x00FFFFFFU) == 0;
+				if (img.shadowMarked)
+					isShadow = outlined && skipShadow && IsMarkedShadow(img, rowAt + us[i]);
+				else
+					isShadow = outlined && skipShadow && a > 0 && (s & 0x00FFFFFFU) == 0;
 				r = (s >> 16) & 0xFF;
 				g = (s >> 8) & 0xFF;
 				b = s & 0xFF;
@@ -4344,7 +4389,9 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		const bool lit = drawTrn != nullptr && drawTrn >= LightTablesBegin && drawTrn < LightTablesEnd;
 		DrawLights[TrackSerial] = drawTrn == nullptr ? 255 : lit ? FloorWeightOfLevel(LightLevelOf(drawTrn)) : 0;
 	}
-	if (boxed) Free.whole = Free.on;
+	// The art of the game world is drawn wherever it is opaque within its rectangle: a monster's raised sword, wings or tail may be far from
+	// the 1997 sprite's pixels (the 6 px of ExtendFootprint cut them off). The panels' and menus' art stays close to its sprite's pixels.
+	if (boxed || Images[image].world) Free.whole = Free.on;
 	uint32_t fx = 0;
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
@@ -4361,7 +4408,7 @@ SpriteScope::~SpriteScope()
 	End();
 }
 
-std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, bool skipShadow)
+std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, bool skipShadow, uint8_t shadowAlpha)
 {
 	const int n = std::max(scale, 1);
 	const int ow = w + 2 * n;
@@ -4396,7 +4443,15 @@ std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, 
 			if (a == 0) continue;
 			const size_t g = static_cast<size_t>(y - gy0) * gw + (x - gx0);
 			alpha[g] = a;
-			if (skipShadow && (px & 0x00FFFFFFU) == 0) {
+			if (skipShadow && shadowAlpha != 0) {
+				// marked: the shadow is exactly the pixels of its alpha (opaque, as drawn); black elsewhere is the figure's
+				if (a == shadowAlpha) {
+					black[g] = 1;
+					alpha[g] = 255;
+				} else {
+					solid[g] = 1;
+				}
+			} else if (skipShadow && (px & 0x00FFFFFFU) == 0) {
 				black[g] = 1;
 				anyBlack = true;
 			} else {

@@ -4356,5 +4356,132 @@ TEST(HdTest, WithoutPreloadArtIsLoadedWhenFirstDrawn)
 	hd::ForgetSprites(sprite.data());
 }
 
+TEST(HdTest, WorldArtIsDrawnWholeFarFromItsSprite)
+{
+	// hd-cutoff 2026-12-01: a monster's art farther than 6 original px from the 1997 sprite's pixels was never drawn (the black knight's
+	// raised sword, a gargoyle's wings, a reaper's scythe): 8650 of 14569 unboxed monster frames lost 200 HD px or more. The art of the game
+	// world is now drawn wherever it is opaque within its rectangle; the panels' and menus' art keeps the 6 px.
+	SDL_Surface *panel = DrawReachScenario("reachpanel", false, 108);
+	SDL_Surface *monster = DrawReachScenario("monsters/reachmonster", false, 112);
+	ASSERT_NE(panel, nullptr);
+	ASSERT_NE(monster, nullptr);
+	// The sprite's own pixels are at lo x 23; lo x 8 is 15 pixels from them
+	ExpectColor(At(panel, 16, 8), Background.r, Background.g, Background.b, "a panel's art far from the sprite's pixels is left out");
+	ExpectColor(At(monster, 16, 8), FrontArt.r, FrontArt.g, FrontArt.b, "a monster's art far from the sprite's pixels is drawn");
+	ExpectColor(At(monster, 17, 15), FrontArt.r, FrontArt.g, FrontArt.b, "a monster's art far from the sprite's pixels, its last row");
+	ExpectColor(At(monster, 44, 8), FrontArt.r, FrontArt.g, FrontArt.b, "a monster's art next to the sprite's pixels");
+	SDL_FreeSurface(panel);
+	SDL_FreeSurface(monster);
+	fs::remove_all(fs::temp_directory_path() / "devilutionx_hd_monsters");
+}
+
+constexpr uint32_t PicMarkedShadow = static_cast<uint32_t>(hd::ShadowMarkAlpha) << 24; // the shadow baker's mark
+
+TEST(HdTest, MarkedShadowLeavesAllOfTheBlackToTheFigure)
+{
+	// The baked shadow and the figure's black were both opaque (0, 0, 0): a figure black where it meets its shadow (the black knight's
+	// death, the succubus' skirt) could not be told from it. Marked art says which pixels are the shadow.
+	constexpr int Scale = 4;
+	Picture p(64, 64);
+	p.Fill(16, 8, 48, 48, PicBlack);         // an all-black figure
+	p.Fill(2, 48, 48, 60, PicMarkedShadow); // its marked shadow, touching the feet
+	const std::vector<uint8_t> marked = hd::OutlineMask(p.px.data(), p.w, p.h, Scale, /*skipShadow=*/true, hd::ShadowMarkAlpha);
+	EXPECT_EQ(Picture::At(marked, p, Scale, 32, 30), 0) << "no outline on the black figure";
+	EXPECT_EQ(Picture::At(marked, p, Scale, 17, 47), 0) << "no outline on the figure's foot";
+	EXPECT_GT(Picture::At(marked, p, Scale, 32, 6), 200) << "outline above the black figure";
+	EXPECT_GT(Picture::At(marked, p, Scale, 14, 30), 200) << "outline left of the black figure";
+	EXPECT_GT(Picture::At(marked, p, Scale, 20, 49), 200) << "outline over the shadow, along the feet";
+	EXPECT_EQ(Picture::At(marked, p, Scale, 4, 60), 0) << "no outline round the shadow";
+	EXPECT_EQ(Picture::At(marked, p, Scale, 4, 50), 0) << "no outline on the shadow away from the figure";
+	// Unmarked (old art), all of it opaque black: the guess takes the whole figure for shadow, and it gets no outline
+	Picture old(64, 64);
+	old.Fill(16, 8, 48, 48, PicBlack);
+	old.Fill(2, 48, 48, 60, PicBlack);
+	const std::vector<uint8_t> guessed = hd::OutlineMask(old.px.data(), old.w, old.h, Scale, /*skipShadow=*/true);
+	EXPECT_EQ(Picture::At(guessed, old, Scale, 14, 30), 0) << "the guess: no outline round an all-black figure";
+	// A mark on art outlined without skipShadow (font glyphs) means nothing: every opaque pixel is the glyph
+	const std::vector<uint8_t> glyph = hd::OutlineMask(p.px.data(), p.w, p.h, Scale, /*skipShadow=*/false, hd::ShadowMarkAlpha);
+	EXPECT_GT(Picture::At(glyph, p, Scale, 4, 61), 200) << "without skipShadow the marked pixels are outlined as any";
+}
+
+/**
+ * A 4x4 monster sprite drawn at lo (6, 6) over a white floor, its 16x16 HD art all pure black: the figure in rows 0-9, the shadow in rows
+ * 10-15 of alpha ``shadowAlpha`` (hd::ShadowMarkAlpha: marked; 255: unmarked); ``hovered`` with the red outline.
+ */
+SDL_Surface *DrawMarkedShadowScenario(const std::string &name, uint8_t shadowAlpha, bool hovered)
+{
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	std::array<SDL_Color, 256> colors = Palette();
+	colors[1] = { 255, 255, 255, 255 }; // floor background
+	colors[41] = { 240, 60, 60, 255 };  // red monster hover outline
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 4\nsilhouette free\n";
+		fs::create_directories(pack / "sprite/monsters" / name);
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_FillRect(s, nullptr, SDL_MapRGBA(s->format, 0, 0, 0, shadowAlpha));
+		SDL_Rect figure { 0, 0, 16, 10 };
+		SDL_FillRect(s, &figure, SDL_MapRGBA(s->format, 0, 0, 0, 255));
+		const fs::path file = pack / "sprite/monsters" / name / "0.0.png";
+		IMG_SavePNG(s, file.string().c_str());
+		SDL_FreeSurface(s);
+		index << "image sprite/monsters/" << name << "/0.0.png palettes/test.pal\n";
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	EXPECT_TRUE(hd::Enabled());
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 1);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+	std::vector<uint8_t> data = Sprite();
+	const ClxSpriteList list(data.data());
+	hd::RegisterSpriteList("monsters\\" + name + ".cl2", 0, list);
+	{
+		const hd::OutlineScope hdOutline(out, list[0], hovered, 41, /*skipShadow=*/true);
+		ClxDraw(out, { 6, 9 }, list[0]); // HD [24..39] x [24..39]
+	}
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	hd::ForgetSprites(data.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+	return frame;
+}
+
+TEST(HdTest, HoveredMonsterWithAMarkedShadowIsOutlinedRoundItsBlackFigure)
+{
+	SDL_Surface *marked = DrawMarkedShadowScenario("markedshadow", hd::ShadowMarkAlpha, true);
+	SDL_Surface *old = DrawMarkedShadowScenario("unmarkedshadow", 255, true);
+	SDL_Surface *plain = DrawMarkedShadowScenario("markedplain", hd::ShadowMarkAlpha, false);
+	SDL_Surface *badMark = DrawMarkedShadowScenario("notamark", 253, false);
+	ASSERT_NE(marked, nullptr);
+	ASSERT_NE(old, nullptr);
+	ASSERT_NE(plain, nullptr);
+	ASSERT_NE(badMark, nullptr);
+	ExpectColor(At(marked, 24 + 7, 23), 240, 60, 60, "red outline above the black figure");
+	ExpectColor(At(marked, 24 + 7, 24 + 4), 0, 0, 0, "the figure stays black");
+	ExpectColor(At(marked, 24 + 7, 24 + 11), 240, 60, 60, "the outline goes over the shadow along the feet");
+	ExpectColor(At(marked, 24 + 7, 24 + 15), 0, 0, 0, "the shadow away from the feet stays black");
+	ExpectColor(At(old, 24 + 7, 23), 255, 255, 255, "unmarked: the all-black figure is taken for shadow, no outline round it");
+	// Not hovered: the marked shadow is drawn opaque, not blended 1/255 with the floor
+	ExpectColor(At(plain, 24 + 7, 24 + 12), 0, 0, 0, "the marked shadow is opaque");
+	ExpectColor(At(badMark, 24 + 7, 24 + 12), 2, 2, 2, "alpha 253 is no mark: it blends as any alpha");
+	SDL_FreeSurface(marked);
+	SDL_FreeSurface(old);
+	SDL_FreeSurface(plain);
+	SDL_FreeSurface(badMark);
+}
+
 } // namespace
 } // namespace devilution
