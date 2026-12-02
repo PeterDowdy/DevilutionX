@@ -3343,6 +3343,219 @@ TEST(HdTest, SwappedMonsterOutlineTracesSwappedModelNotBaseSprite)
 	fs::remove_all(pack);
 }
 
+/** A ``w`` x ``h`` ARGB picture, all transparent, and a rectangle of one colour in it. */
+struct Picture {
+	int w, h;
+	std::vector<uint32_t> px;
+	Picture(int width, int height)
+	    : w(width)
+	    , h(height)
+	    , px(static_cast<size_t>(width) * height, 0)
+	{
+	}
+	void Fill(int x0, int y0, int x1, int y1, uint32_t argb) // [x0, x1) x [y0, y1)
+	{
+		for (int y = y0; y < y1; ++y)
+			for (int x = x0; x < x1; ++x)
+				px[static_cast<size_t>(y) * w + x] = argb;
+	}
+	/** The outline's alpha at picture pixel (x, y) (the mask is padded by ``scale``). */
+	static uint8_t At(const std::vector<uint8_t> &mask, const Picture &p, int scale, int x, int y)
+	{
+		return mask[static_cast<size_t>(y + scale) * (p.w + 2 * scale) + (x + scale)];
+	}
+};
+constexpr uint32_t PicGrey = 0xFF808080U;
+constexpr uint32_t PicBlack = 0xFF000000U;
+
+TEST(HdTest, OutlineStaysOutOfDarkCrevicesJoinedToTheShadow)
+{
+	// Peter 2026-12-01: "monster highlights continue to have crevices". The baked ground shadow is opaque pure black, and so is the
+	// figure's darkest shading; a black crease running down to the feet joined the shadow, the shadow was flooded as "outside", and the
+	// outline ran up the crease into the figure. PicBlack within the coloured figure is the figure's.
+	constexpr int Scale = 4;
+	Picture p(64, 64);
+	p.Fill(16, 8, 48, 48, PicGrey);   // the figure
+	p.Fill(30, 20, 34, 48, PicBlack); // a dark crease down to its feet
+	p.Fill(2, 48, 48, 60, PicBlack);  // its ground shadow, touching the feet
+	const std::vector<uint8_t> mask = hd::OutlineMask(p.px.data(), p.w, p.h, Scale, /*skipShadow=*/true);
+	ASSERT_EQ(mask.size(), static_cast<size_t>(p.w + 2 * Scale) * (p.h + 2 * Scale));
+	EXPECT_EQ(Picture::At(mask, p, Scale, 31, 30), 0) << "no outline inside the crease";
+	EXPECT_EQ(Picture::At(mask, p, Scale, 32, 46), 0) << "no outline at the crease's foot";
+	EXPECT_EQ(Picture::At(mask, p, Scale, 32, 8), 0) << "no outline on the figure";
+	EXPECT_GT(Picture::At(mask, p, Scale, 32, 6), 200) << "outline above the figure";
+	EXPECT_GT(Picture::At(mask, p, Scale, 14, 30), 200) << "outline left of the figure";
+	EXPECT_GT(Picture::At(mask, p, Scale, 20, 49), 200) << "outline over the shadow, along the feet";
+	EXPECT_EQ(Picture::At(mask, p, Scale, 4, 60), 0) << "no outline round the shadow";
+	EXPECT_EQ(Picture::At(mask, p, Scale, 4, 50), 0) << "no outline on the shadow away from the figure";
+}
+
+TEST(HdTest, OutlineBridgesNarrowGapsAndRingsOnlyLargeHoles)
+{
+	// Enclosed transparent holes were filled solid with the outline colour (a red blob between an arm and the body); notches drew the
+	// outline into the figure. Holes of (8 scale)^2 pixels or more are outlined like the outside, smaller ones and narrow gaps are left alone.
+	constexpr int Scale = 4;
+	Picture p(120, 90);
+	p.Fill(10, 10, 110, 80, PicGrey);
+	p.Fill(20, 20, 26, 26, 0);    // a small hole (36 px)
+	p.Fill(50, 20, 95, 70, 0);    // a large hole (2250 px)
+	p.Fill(30, 74, 34, 80, 0);    // a notch, 4 px wide, from the bottom edge
+	p.Fill(10, 40, 16, 44, 0);    // a notch from the left edge
+	const std::vector<uint8_t> mask = hd::OutlineMask(p.px.data(), p.w, p.h, Scale, /*skipShadow=*/true);
+	EXPECT_EQ(Picture::At(mask, p, Scale, 22, 22), 0) << "small hole: no outline in it";
+	EXPECT_EQ(Picture::At(mask, p, Scale, 31, 77), 0) << "notch: no outline in it";
+	EXPECT_EQ(Picture::At(mask, p, Scale, 12, 42), 0) << "left notch: no outline in it";
+	EXPECT_GT(Picture::At(mask, p, Scale, 51, 40), 200) << "large hole: outlined along its edge";
+	EXPECT_GT(Picture::At(mask, p, Scale, 72, 21), 200) << "large hole: outlined along its top";
+	EXPECT_EQ(Picture::At(mask, p, Scale, 72, 45), 0) << "large hole: clear in its middle";
+	EXPECT_GT(Picture::At(mask, p, Scale, 31, 81), 200) << "outline below the figure, across the notch";
+	EXPECT_EQ(Picture::At(mask, p, Scale, 60, 45), 0) << "nothing on the figure";
+}
+
+TEST(HdTest, GlyphOutlineRingsEveryHole)
+{
+	// Without skipShadow (font glyphs) every transparent pixel is outside: the counter of an "o" gets its outline, black stays the glyph's
+	constexpr int Scale = 2;
+	Picture p(20, 20);
+	p.Fill(4, 4, 16, 16, PicBlack);
+	p.Fill(9, 9, 11, 11, 0);
+	const std::vector<uint8_t> mask = hd::OutlineMask(p.px.data(), p.w, p.h, Scale, /*skipShadow=*/false);
+	EXPECT_GT(Picture::At(mask, p, Scale, 9, 9), 200) << "the counter is outlined";
+	EXPECT_GT(Picture::At(mask, p, Scale, 3, 10), 200) << "outline left of the glyph";
+	EXPECT_EQ(Picture::At(mask, p, Scale, 6, 6), 0) << "no outline on the glyph (black is not a shadow here)";
+	EXPECT_EQ(Picture::At(mask, p, Scale, 0, 0) == 0 ? 0 : 1, 0) << "nothing far from the glyph";
+}
+
+TEST(HdTest, OutlineEmptyPictureIsClear)
+{
+	Picture p(8, 8);
+	const std::vector<uint8_t> mask = hd::OutlineMask(p.px.data(), p.w, p.h, 2, true);
+	ASSERT_EQ(mask.size(), static_cast<size_t>(12 * 12));
+	EXPECT_TRUE(std::all_of(mask.begin(), mask.end(), [](uint8_t v) { return v == 0; }));
+}
+
+TEST(HdTest, HoveredMonsterOutlineStaysOutOfItsDarkCrease)
+{
+	// End to end: a hovered monster whose black crease joins its baked shadow shows the crease black, not in the outline colour
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_monster_crease_outline";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	std::array<SDL_Color, 256> colors = Palette();
+	colors[1] = { 70, 70, 70, 255 };   // floor background
+	colors[41] = { 240, 60, 60, 255 }; // red monster hover outline
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 4\nsilhouette free\n";
+		fs::create_directories(pack / "sprite/monsters/crease");
+		// 16x16 HD over the 4x4 sprite: the figure in rows 0-9 with a black crease at x 7-8 from row 3 down, the shadow in rows 10-15
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_FillRect(s, nullptr, SDL_MapRGBA(s->format, 0, 0, 0, 255));
+		SDL_Rect figure { 0, 0, 16, 10 };
+		SDL_FillRect(s, &figure, SDL_MapRGBA(s->format, 150, 150, 150, 255));
+		SDL_Rect crease { 7, 3, 2, 7 };
+		SDL_FillRect(s, &crease, SDL_MapRGBA(s->format, 0, 0, 0, 255));
+		IMG_SavePNG(s, (pack / "sprite/monsters/crease/0.0.png").string().c_str());
+		SDL_FreeSurface(s);
+		index << "image sprite/monsters/crease/0.0.png palettes/test.pal\n";
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 1);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	std::vector<uint8_t> data = Sprite();
+	const ClxSpriteList list(data.data());
+	hd::RegisterSpriteList("monsters\\crease.cl2", 0, list);
+	{
+		const hd::OutlineScope hdOutline(out, list[0], true, 41, /*skipShadow=*/true);
+		EXPECT_TRUE(hdOutline.active());
+		ClxDraw(out, { 6, 9 }, list[0]); // HD [24..39] x [24..39]
+	}
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+
+	ExpectColor(At(frame, 24 + 7, 24 + 6), 0, 0, 0, "the crease stays black");
+	ExpectColor(At(frame, 24 + 8, 24 + 9), 0, 0, 0, "the crease's foot stays black");
+	ExpectColor(At(frame, 24 + 7, 23), 240, 60, 60, "red outline above the monster");
+
+	SDL_FreeSurface(frame);
+	hd::ForgetSprites(data.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, HoveredMonsterArtFillsItsOwnFootprintGaps)
+{
+	// A hovered monster's HD art reached past the original sprite's pixels only as far as the outline ring: the figure's own blocks where the
+	// 1997 sprite had no pixel (its pose differs) showed the floor in 1x blocks while hovered. The art's own blocks extend it too.
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_monster_hover_gaps";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	std::array<SDL_Color, 256> colors = Palette();
+	colors[1] = { 70, 70, 70, 255 };   // floor background
+	colors[41] = { 240, 60, 60, 255 }; // red monster hover outline
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\nsilhouette free\n";
+		WriteArt(pack, "sprite/monsters/gappy/0.0.png", { 150, 150, 150, 255 }, index);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 1);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	// The 4x4 sprite with a 2x2 hole in its middle (rows 1 and 2: Own, two transparent, Own); its HD art covers all of it
+	std::vector<uint8_t> data = { 1, 0, 0, 0, 12, 0, 0, 0, 38, 0, 0, 0, 6, 0, 4, 0, 4, 0 };
+	data.insert(data.end(), { 0xFC, Own, Own, Own, Own });
+	for (int row = 0; row < 2; ++row)
+		data.insert(data.end(), { 0xFF, Own, 0x02, 0xFF, Own });
+	data.insert(data.end(), { 0xFC, Own, Own, Own, Own });
+	const ClxSpriteList list(data.data());
+	hd::RegisterSpriteList("monsters\\gappy.cl2", 0, list);
+	{
+		const hd::OutlineScope hdOutline(out, list[0], true, 41, /*skipShadow=*/true);
+		EXPECT_TRUE(hdOutline.active());
+		ClxDraw(out, { 6, 9 }, list[0]); // [6..9] x [6..9], the hole [7..8] x [7..8]: HD [14..17] x [14..17]
+	}
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+
+	ExpectColor(At(frame, 15, 15), 150, 150, 150, "the art fills the sprite's hole");
+	ExpectColor(At(frame, 16, 17), 150, 150, 150, "the art fills the sprite's hole");
+	ExpectColor(At(frame, 15, 11), 240, 60, 60, "outline above the monster");
+
+	SDL_FreeSurface(frame);
+	hd::ForgetSprites(data.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
 TEST(HdTest, OriginalModeDisablesAllHdArtAndTogglesBackCleanly)
 {
 	// Selecting "Original" in Graphics menu must disable ALL HD sprites, fonts, tiles, props, and HD-alpha outlines

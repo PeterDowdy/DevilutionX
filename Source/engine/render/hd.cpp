@@ -76,7 +76,7 @@ struct HdImage {
 	bool font = false;    ///< a font glyph's art ("sprite/fonts/"): graded per draw even through a text-colour TRN
 	std::vector<uint8_t> reach; ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
-	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: outlineAlpha is non-zero in its block
+	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: the art (reach) or outlineAlpha is in its block
 	bool outlineSkipShadow = false;    ///< whether outlineAlpha excluded pure-black baked shadow pixels
 	std::vector<uint8_t> propSource; ///< a prop's: per original pixel, the reference palette's colour nearest its art there, 0 where it has none (PropSource)
 	uint32_t fx = 0;            ///< a sprite frame's effect layer ("fx/..."), an image of its own; looked up when the frame is first drawn into the game view
@@ -1175,9 +1175,88 @@ void ComputeReach(HdImage &img)
 }
 
 /**
- * Dilates the HD sprite's alpha channel into a smooth anti-aliased outline mask padded by Scale HD pixels (1 original pixel)
- * on each side, plus per-original-pixel reach over [-1, loW] x [-1, loH]. With ``skipShadow`` true, pure-black baked shadow
- * pixels (RGB == 0) are excluded so hover/pickup outlines trace the item or monster itself rather than its ground shadow.
+ * Chamfer distance (5-7-11: 5 per pixel, within about 2% of the Euclidean) from every cell of a ``w`` x ``h`` grid to the nearest cell where
+ * ``mask`` is non-zero, in two passes; FarDistance where the mask has none.
+ */
+constexpr int32_t FarDistance = 1 << 28;
+void ChamferDistances(const std::vector<uint8_t> &mask, int w, int h, std::vector<int32_t> &out)
+{
+	// (cells within 2 of the grid's edge keep 0 or FarDistance: the grids here leave them free and out of reach)
+	out.resize(static_cast<size_t>(w) * h);
+	for (size_t i = 0; i < out.size(); ++i)
+		out[i] = mask[i] != 0 ? 0 : FarDistance;
+	if (w < 5 || h < 5) return;
+	const ptrdiff_t step[8] = { -1, -w, -w - 1, -w + 1, -w - 2, -w + 2, -2 * w - 1, -2 * w + 1 };
+	constexpr int32_t Cost[8] = { 5, 5, 7, 7, 11, 11, 11, 11 };
+	int32_t *d = out.data();
+	for (int y = 2; y < h - 2; ++y) {
+		for (ptrdiff_t i = static_cast<ptrdiff_t>(y) * w + 2, end = static_cast<ptrdiff_t>(y) * w + w - 2; i < end; ++i) {
+			int32_t v = d[i];
+			if (v == 0) continue;
+			for (int k = 0; k < 8; ++k)
+				v = std::min(v, d[i + step[k]] + Cost[k]);
+			d[i] = v;
+		}
+	}
+	for (int y = h - 3; y >= 2; --y) {
+		for (ptrdiff_t i = static_cast<ptrdiff_t>(y) * w + w - 3, end = static_cast<ptrdiff_t>(y) * w + 2; i >= end; --i) {
+			int32_t v = d[i];
+			if (v == 0) continue;
+			for (int k = 0; k < 8; ++k)
+				v = std::min(v, d[i - step[k]] + Cost[k]);
+			d[i] = v;
+		}
+	}
+}
+
+/**
+ * ``mask`` closed by a disk of radius ``r`` + 1/2 (dilated, then eroded) into ``closed``; the grid must leave more than ``r`` + 1 cells free round
+ * the mask. (The half keeps a notch's last row closed and a straight edge where it is.)
+ */
+void CloseMask(const std::vector<uint8_t> &mask, int w, int h, int r, std::vector<uint8_t> &closed, std::vector<int32_t> &dist)
+{
+	const int32_t reach = 5 * r + 2; // (in chamfer units: r + 1/2 pixels)
+	ChamferDistances(mask, w, h, dist);
+	std::vector<uint8_t> outside(mask.size());
+	for (size_t i = 0; i < mask.size(); ++i)
+		outside[i] = dist[i] > reach ? 1 : 0;
+	ChamferDistances(outside, w, h, dist);
+	closed.resize(mask.size());
+	for (size_t i = 0; i < mask.size(); ++i)
+		closed[i] = dist[i] > reach ? 1 : 0;
+}
+
+/**
+ * CloseMask on the grid at half resolution (each cell a 2 x 2 block: set where ``all`` / any of its cells is), radius ``r`` / 2, read back at
+ * full resolution: four times less work, for closings that only decide which side of the line a region falls (r of 4 or more).
+ */
+void CloseMaskCoarse(const std::vector<uint8_t> &mask, int w, int h, int r, bool all, std::vector<uint8_t> &closed, std::vector<int32_t> &dist)
+{
+	if (r < 4) {
+		CloseMask(mask, w, h, r, closed, dist);
+		return;
+	}
+	const int hw = (w + 1) / 2, hh = (h + 1) / 2;
+	std::vector<uint8_t> half(static_cast<size_t>(hw) * hh, all ? 1 : 0);
+	for (int y = 0; y < hh * 2; ++y) {
+		for (int x = 0; x < hw * 2; ++x) {
+			const uint8_t v = x < w && y < h ? mask[static_cast<size_t>(y) * w + x] : 0;
+			uint8_t &b = half[static_cast<size_t>(y / 2) * hw + x / 2];
+			b = all ? (b & (v != 0 ? 1 : 0)) : (b | (v != 0 ? 1 : 0));
+		}
+	}
+	std::vector<uint8_t> closedHalf;
+	CloseMask(half, hw, hh, r / 2, closedHalf, dist);
+	closed.resize(mask.size());
+	for (int y = 0; y < h; ++y)
+		for (int x = 0; x < w; ++x)
+			closed[static_cast<size_t>(y) * w + x] = closedHalf[static_cast<size_t>(y / 2) * hw + x / 2];
+}
+
+/**
+ * The HD sprite's outline mask (OutlineMask: round the figure's outer silhouette, padded by Scale HD pixels = 1 original pixel on each
+ * side), plus per-original-pixel reach over [-1, loW] x [-1, loH]. With ``skipShadow`` true the baked ground shadow is left out, so hover/pickup
+ * outlines trace the item or monster itself.
  */
 void ComputeOutline(HdImage &img, bool skipShadow)
 {
@@ -1190,86 +1269,13 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 		img.outlineReach.clear();
 	}
 	img.outlineSkipShadow = skipShadow;
+	if (img.reach.empty()) ComputeReach(img);
 	const int n = Scale;
+	std::vector<uint32_t> argb(static_cast<size_t>(img.w) * img.h);
+	for (size_t i = 0; i < argb.size(); ++i)
+		argb[i] = Pixel(img, i);
+	img.outlineAlpha = OutlineMask(argb.data(), img.w, img.h, n, skipShadow);
 	const int ow = img.w + 2 * n;
-	const int oh = img.h + 2 * n;
-	img.outlineAlpha.assign(static_cast<size_t>(ow) * oh, 0);
-	// Flood-fill the exterior background from the n-pixel border ring so that enclosed dark/pure-black
-	// interior areas (e.g. dark armor crevices) are treated as part of the sprite body and never receive
-	// an internal outline, while exterior-connected ground shadows are still excluded when skipShadow is true.
-	std::vector<uint8_t> exterior(static_cast<size_t>(ow) * oh, 0);
-	std::vector<int> bfs;
-	bfs.reserve(static_cast<size_t>(ow + oh) * 4);
-	auto isPassable = [&](int ox, int oy) -> bool {
-		const int sx = ox - n;
-		const int sy = oy - n;
-		if (sx < 0 || sy < 0 || sx >= img.w || sy >= img.h) return true;
-		const uint32_t px = Pixel(img, static_cast<size_t>(sy) * img.w + sx);
-		const uint32_t a = px >> 24;
-		return a == 0 || (skipShadow && (px & 0x00FFFFFFU) == 0);
-	};
-	auto pushExt = [&](int ox, int oy) {
-		const size_t idx = static_cast<size_t>(oy) * ow + ox;
-		if (exterior[idx] != 0) return;
-		if (!isPassable(ox, oy)) return;
-		exterior[idx] = 1;
-		bfs.push_back(static_cast<int>(idx));
-	};
-	for (int ox = 0; ox < ow; ++ox) {
-		pushExt(ox, 0);
-		pushExt(ox, oh - 1);
-	}
-	for (int oy = 1; oy < oh - 1; ++oy) {
-		pushExt(0, oy);
-		pushExt(ow - 1, oy);
-	}
-	for (size_t head = 0; head < bfs.size(); ++head) {
-		const int cur = bfs[head];
-		const int ox = cur % ow;
-		const int oy = cur / ow;
-		if (ox > 0) pushExt(ox - 1, oy);
-		if (ox + 1 < ow) pushExt(ox + 1, oy);
-		if (oy > 0) pushExt(ox, oy - 1);
-		if (oy + 1 < oh) pushExt(ox, oy + 1);
-	}
-	const float radius = std::max(1.0F, static_cast<float>(n) - 0.5F);
-	struct Tap {
-		int dx, dy;
-		uint32_t weight; // 0..256
-	};
-	std::vector<Tap> kernel;
-	for (int dy = -n; dy <= n; ++dy) {
-		for (int dx = -n; dx <= n; ++dx) {
-			const float d = std::sqrt(static_cast<float>(dx * dx + dy * dy));
-			const float w = std::clamp(radius + 0.5F - d, 0.0F, 1.0F);
-			if (w > 0.0F) kernel.push_back({ dx, dy, static_cast<uint32_t>(w * 256.0F + 0.5F) });
-		}
-	}
-	for (int sy = 0; sy < img.h; ++sy) {
-		for (int sx = 0; sx < img.w; ++sx) {
-			const int cy = sy + n;
-			const int cx = sx + n;
-			if (exterior[static_cast<size_t>(cy) * ow + cx] != 0) continue;
-			const uint32_t px = Pixel(img, static_cast<size_t>(sy) * img.w + sx);
-			const uint32_t a = px >> 24;
-			// Enclosed interior pixels (including pure-black dark armor crevices) are solid body for outline dilation.
-			const uint32_t solidA = a > 0 ? a : 255U;
-			for (const Tap &t : kernel) {
-				const uint8_t v = static_cast<uint8_t>((solidA * t.weight + 128U) >> 8);
-				uint8_t &dst = img.outlineAlpha[static_cast<size_t>(cy + t.dy) * ow + (cx + t.dx)];
-				if (v > dst) dst = v;
-			}
-		}
-	}
-	// Ensure no outline halo is ever drawn inside opaque interior body pixels (including enclosed dark crevices).
-	for (int sy = 0; sy < img.h; ++sy) {
-		for (int sx = 0; sx < img.w; ++sx) {
-			const size_t oidx = static_cast<size_t>(sy + n) * ow + (sx + n);
-			if (exterior[oidx] != 0) continue;
-			const uint32_t a = Pixel(img, static_cast<size_t>(sy) * img.w + sx) >> 24;
-			if (a == 255) img.outlineAlpha[oidx] = 0;
-		}
-	}
 	const int rw = img.loW + 2;
 	const int rh = img.loH + 2;
 	img.outlineReach.assign(static_cast<size_t>(rw) * rh, 0);
@@ -1283,7 +1289,9 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 					best = std::max(best, img.outlineAlpha[static_cast<size_t>(ov) * ow + ou]);
 				}
 			}
-			img.outlineReach[static_cast<size_t>(ly + 1) * rw + (lx + 1)] = best >= 8 ? 1 : 0;
+			// (the art's own blocks too: outlineAlpha is clear on the figure, and an outlined draw extends the art by this alone)
+			const bool art = lx >= 0 && ly >= 0 && lx < img.loW && ly < img.loH && img.reach[static_cast<size_t>(ly) * img.loW + lx] != 0;
+			img.outlineReach[static_cast<size_t>(ly + 1) * rw + (lx + 1)] = best >= 8 || art ? 1 : 0;
 		}
 	}
 	AddBytes(img, img.outlineAlpha.size() + img.outlineReach.size());
@@ -3516,6 +3524,129 @@ SpriteScope::~SpriteScope()
 	End();
 }
 
+std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, bool skipShadow)
+{
+	const int n = std::max(scale, 1);
+	const int ow = w + 2 * n;
+	const int oh = h + 2 * n;
+	std::vector<uint8_t> result(static_cast<size_t>(ow) * oh, 0);
+	// The picture's opaque pixels, and the box round them that the work is done in (the outline reaches n pixels out)
+	int bx0 = w, by0 = h, bx1 = -1, by1 = -1;
+	for (int y = 0; y < h; ++y) {
+		for (int x = 0; x < w; ++x) {
+			if ((argb[static_cast<size_t>(y) * w + x] >> 24) == 0) continue;
+			bx0 = std::min(bx0, x);
+			by0 = std::min(by0, y);
+			bx1 = std::max(bx1, x);
+			by1 = std::max(by1, y);
+		}
+	}
+	if (bx1 < 0) return result;
+	const int bridgeBlack = skipShadow ? 4 * n : 0; // pure black this close to the coloured figure (closing) is the figure's own
+	const int bridgeGap = skipShadow ? 2 * n : 0;   // gaps this narrow (closing radius) are the figure's
+	const int minHole = skipShadow ? 64 * n * n : 1; // enclosed holes this large are outlined like the outside
+	const int pad = std::max(bridgeBlack, bridgeGap) + n + 2;
+	const int gx0 = bx0 - pad, gy0 = by0 - pad; // grid cell (0, 0) in picture coordinates
+	const int gw = bx1 - bx0 + 1 + 2 * pad;
+	const int gh = by1 - by0 + 1 + 2 * pad;
+	const size_t cells = static_cast<size_t>(gw) * gh;
+	std::vector<uint8_t> solid(cells, 0), black(cells, 0), alpha(cells, 0);
+	bool anyBlack = false;
+	for (int y = by0; y <= by1; ++y) {
+		for (int x = bx0; x <= bx1; ++x) {
+			const uint32_t px = argb[static_cast<size_t>(y) * w + x];
+			const uint8_t a = static_cast<uint8_t>(px >> 24);
+			if (a == 0) continue;
+			const size_t g = static_cast<size_t>(y - gy0) * gw + (x - gx0);
+			alpha[g] = a;
+			if (skipShadow && (px & 0x00FFFFFFU) == 0) {
+				black[g] = 1;
+				anyBlack = true;
+			} else {
+				solid[g] = 1;
+			}
+		}
+	}
+	std::vector<int32_t> dist;
+	std::vector<uint8_t> closed;
+	if (anyBlack) {
+		// Pure black is both the baked ground shadow and the figure's darkest shading: the black within the coloured figure's closing is the
+		// figure's (else the shadow, flooded as outside, carries the outline into dark legs, armour and crevices)
+		CloseMaskCoarse(solid, gw, gh, bridgeBlack, /*all=*/false, closed, dist);
+		for (size_t i = 0; i < cells; ++i)
+			if (black[i] != 0 && closed[i] != 0) solid[i] = 1;
+	}
+	if (bridgeGap > 0) {
+		CloseMaskCoarse(solid, gw, gh, bridgeGap, /*all=*/true, closed, dist);
+		for (size_t i = 0; i < cells; ++i)
+			solid[i] |= closed[i];
+	}
+	// Outside: what is not the figure, flooded from the grid's edge; an enclosed hole of minHole cells or more counts as outside too
+	std::vector<uint8_t> outside(cells, 0);
+	std::vector<int> queue;
+	std::vector<int> component;
+	const auto flood = [&](int start, uint8_t mark, std::vector<int> &visited) {
+		visited.clear();
+		outside[start] = mark;
+		visited.push_back(start);
+		for (size_t head = 0; head < visited.size(); ++head) {
+			const int c = visited[head];
+			const int cx = c % gw, cy = c / gw;
+			const int next[4] = { cx > 0 ? c - 1 : -1, cx + 1 < gw ? c + 1 : -1, cy > 0 ? c - gw : -1, cy + 1 < gh ? c + gw : -1 };
+			for (const int q : next) {
+				if (q < 0 || solid[q] != 0 || outside[q] != 0) continue;
+				outside[q] = mark;
+				visited.push_back(q);
+			}
+		}
+	};
+	flood(0, 1, queue); // (the grid's edge is free: pad > the closings' reach)
+	for (size_t i = 0; i < cells; ++i) {
+		if (solid[i] != 0 || outside[i] != 0) continue;
+		flood(static_cast<int>(i), 2, component);
+		if (static_cast<int>(component.size()) >= minHole) {
+			for (const int c : component)
+				outside[c] = 1;
+		}
+	}
+	// The figure: every cell not outside. The outline: the anti-aliased disk of radius n - 1/2 round each of the figure's edge cells (a cell next
+	// to an outside or partly transparent one), kept on outside cells and on the figure's own partly transparent pixels (as before); a source
+	// cell weighs its alpha (a cell filled in: 255)
+	const float radius = std::max(1.0F, static_cast<float>(n) - 0.5F);
+	struct Tap {
+		int dx, dy;
+		uint32_t weight; // 0..256
+	};
+	std::vector<Tap> kernel;
+	for (int dy = -n; dy <= n; ++dy) {
+		for (int dx = -n; dx <= n; ++dx) {
+			const float d = std::sqrt(static_cast<float>(dx * dx + dy * dy));
+			const float wt = std::clamp(radius + 0.5F - d, 0.0F, 1.0F);
+			if (wt > 0.0F) kernel.push_back({ dx, dy, static_cast<uint32_t>(wt * 256.0F + 0.5F) });
+		}
+	}
+	const auto takes = [&](size_t g) { return outside[g] == 1 || (alpha[g] > 0 && alpha[g] < 255); };
+	for (int gy = 1; gy < gh - 1; ++gy) {
+		for (int gx = 1; gx < gw - 1; ++gx) {
+			const size_t g = static_cast<size_t>(gy) * gw + gx;
+			if (outside[g] == 1) continue;
+			if (!takes(g - 1) && !takes(g + 1) && !takes(g - gw) && !takes(g + gw) && !takes(g - gw - 1) && !takes(g - gw + 1) && !takes(g + gw - 1) && !takes(g + gw + 1) && !takes(g))
+				continue;
+			const uint32_t a = alpha[g] != 0 && black[g] == 0 ? alpha[g] : 255U;
+			for (const Tap &t : kernel) {
+				const int tx = gx + t.dx, ty = gy + t.dy;
+				if (tx < 0 || ty < 0 || tx >= gw || ty >= gh) continue;
+				const int ox = tx + gx0 + n, oy = ty + gy0 + n;
+				if (ox < 0 || oy < 0 || ox >= ow || oy >= oh) continue;
+				if (!takes(static_cast<size_t>(ty) * gw + tx)) continue;
+				uint8_t &dst = result[static_cast<size_t>(oy) * ow + ox];
+				dst = std::max(dst, static_cast<uint8_t>((a * t.weight + 128U) >> 8));
+			}
+		}
+	}
+	return result;
+}
+
 OutlineScope::OutlineScope(const Surface &out, ClxSprite clx, bool enabled, uint8_t color, bool skipShadow, const uint8_t *drawTrn)
 {
 	if (!enabled || !ShowHd() || !FreeSilhouette || out.surface != Target || !EnsurePlane() || BehindProv.size() != Plane.size())
@@ -4026,6 +4157,7 @@ void SetCycledColors(uint8_t /*first*/, uint8_t /*last*/) { }
 void SetLightTables(const uint8_t * /*tables*/, size_t /*size*/) { }
 SpriteScope::SpriteScope(const Surface & /*out*/, Point /*position*/, ClxSprite /*clx*/, const uint8_t * /*drawTrn*/, bool /*local*/) { }
 SpriteScope::~SpriteScope() = default;
+std::vector<uint8_t> OutlineMask(const uint32_t * /*argb*/, int /*w*/, int /*h*/, int /*scale*/, bool /*skipShadow*/) { return {}; }
 OutlineScope::OutlineScope(const Surface & /*out*/, ClxSprite /*clx*/, bool /*enabled*/, uint8_t /*color*/, bool /*skipShadow*/, const uint8_t * /*drawTrn*/) { }
 void OutlineScope::finish() { }
 OutlineScope::~OutlineScope() = default;

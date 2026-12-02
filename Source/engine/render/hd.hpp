@@ -532,6 +532,19 @@ public:
 };
 
 /**
+ * The HD-alpha outline of an ARGB8888 picture (``w`` x ``h``, row by row) at ``scale`` HD pixels per original pixel: the alpha (0-255) of the
+ * outline at each pixel of the picture padded by ``scale`` pixels on every side ((w + 2 scale) x (h + 2 scale), row by row).
+ * The outline is ``scale`` pixels wide round the figure's outer silhouette and drawn only outside the figure, never into it. With
+ * ``skipShadow`` (world sprites, whose baked ground shadow is opaque pure black, as are their darkest tones):
+ * - pure-black pixels within 4 scale of the coloured figure's closing are the figure's (dark armour, ink, crevice shading), the others its
+ *   ground shadow, which the outline goes over but not round;
+ * - gaps in the figure narrower than about 4 scale (between an arm and the body, notches) are bridged: no outline in them;
+ * - a hole enclosed by the figure is outlined like the outside only when it is (8 scale)^2 pixels or larger; smaller ones are left alone.
+ * Without ``skipShadow`` (font glyphs) every transparent pixel is outside and gets the outline.
+ */
+std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, bool skipShadow);
+
+/**
  * While it lives, a sprite drawn into ``out`` with ``enabled`` true gets its outline (palette index ``color``) from the HD
  * sprite's alpha channel instead of the 1x ClxDrawOutline ring (when the sprite has HD art on the tracked surface with free
  * silhouettes). With ``skipShadow`` true (ClxDrawOutlineSkipColorZero), pure-black baked shadow pixels are excluded from the
