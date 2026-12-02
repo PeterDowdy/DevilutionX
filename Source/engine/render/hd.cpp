@@ -9,6 +9,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -173,6 +174,8 @@ std::atomic<uint32_t> LoadCount { 0 };
 std::atomic<uint32_t> UnloadCount { 0 };
 std::string MemLog;                        ///< DEVILUTIONX_HD_MEMLOG
 double ComposeMs = 0;                      ///< time spent composing, for MemLog
+double CollectMs = 0, LockMs = 0, UnlockMs = 0, BetweenMs = 0;
+std::chrono::steady_clock::time_point LastPresentEnd {};
 std::atomic<uint64_t> LoadMicros { 0 };    ///< time spent loading images (LoadImage), for MemLog
 std::atomic<uint32_t> LoadMaxMicros { 0 }; ///< the longest single image load, for MemLog
 std::unordered_set<std::string> ArtStems; ///< "sprite/<path>" with art for any frame, its own or a swap's
@@ -363,7 +366,8 @@ struct QueuedIcon {
 std::vector<QueuedIcon> QueuedIcons;
 
 std::vector<uint32_t> Frame;
-SDL_Texture *FrameTexture = nullptr;
+SDL_Texture *FrameTextures[2] = { nullptr, nullptr };
+int FrameTexIdx = 0;
 int TextureW = 0;
 int TextureH = 0;
 
@@ -2105,11 +2109,11 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	return true;
 }
 
-void ComposeRows(SDL_Surface *pal, int y0, int y1)
+void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frameStride)
 {
 	const int w = pal->w;
 	const int n = Scale;
-	const int outW = w * n;
+	const int outW = frameStride;
 	const SDL_Color *live = pal->format->palette->colors;
 	const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
 	const bool havePlane = PlanePitch == pal->pitch && PlaneHeight == pal->h;
@@ -2133,7 +2137,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1)
 			const uint8_t index = pixels[at];
 			const SDL_Color c = live[index];
 			const uint32_t flat = 0xFF000000U | (c.r << 16) | (c.g << 8) | c.b;
-			uint32_t *dst = &Frame[static_cast<size_t>(y) * n * outW + static_cast<size_t>(x) * n];
+			uint32_t *dst = &frameBuf[static_cast<size_t>(y) * n * outW + static_cast<size_t>(x) * n];
 			const PixelProvenance *p = havePlane ? &Plane[at] : nullptr; // (PrepareRows cleared the pixels drawn before the view was drawn anew)
 			const HdImage *img = p != nullptr && p->image != 0 && p->written == index ? &Images[p->image] : nullptr;
 			if (img == nullptr || img->w == 0) {
@@ -2188,13 +2192,13 @@ uint32_t FadeLevel(const SDL_Color *live)
  * adds), and no art without HD, which shows as a pixel that no longer holds what it held when the sprite had drawn (a wall in front, a
  * missile, the automap's lines, the panels, the cursor). Art without HD that writes the very index that was there goes unnoticed.
  */
-void ComposeOverlays(SDL_Surface *pal)
+void ComposeOverlays(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 {
 	if (PlanePitch != pal->pitch || PlaneHeight != pal->h) return;
 	const uint32_t fade = FadeLevel(pal->format->palette->colors);
 	if (fade == 0) return;
 	const int n = Scale;
-	const int outW = pal->w * n;
+	const int outW = frameStride;
 	const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
 	for (const Overlay &o : Overlays) {
 		const HdImage &img = Images[o.fx];
@@ -2216,7 +2220,7 @@ void ComposeOverlays(SDL_Surface *pal)
 				for (int j = 0; j < n; ++j) {
 					const int v = std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n));
 					const size_t rowAt = static_cast<size_t>(v) * img.w;
-					uint32_t *out = &Frame[(static_cast<size_t>(y) * n + j) * outW + static_cast<size_t>(x) * n];
+					uint32_t *out = &frameBuf[(static_cast<size_t>(y) * n + j) * outW + static_cast<size_t>(x) * n];
 					for (int i = 0; i < n; ++i) {
 						const uint32_t over = Pixel(img, rowAt + us[i]);
 						const uint32_t glow = Pixel(img, rowAt + half + us[i]) & 0xFFFFFFU;
@@ -2244,8 +2248,9 @@ void ComposeOverlays(SDL_Surface *pal)
 void Collect()
 {
 	if (!UnloadArt) return;
-	const std::lock_guard<std::mutex> lock(ImagesMutex);
 	const uint32_t now = UseClock.load(std::memory_order_relaxed);
+	if (now % 30 != 0) return;
+	const std::lock_guard<std::mutex> lock(ImagesMutex);
 	const uint32_t view = ViewClock.load(std::memory_order_relaxed);
 	const auto due = [now, view](const HdImage &img) { return view - img.letGoView >= GraceViews || now - img.letGoPresent >= GracePresents; };
 	const bool over = BudgetBytes != 0 && ResidentBytes > BudgetBytes && now - LastBudgetScan >= 30;
@@ -2352,7 +2357,7 @@ const PackIcon *LoadPackIcon(std::string_view packPath)
  * Uses premultiplied area averaging when downscaling and bilinear sampling when upscaling,
  * respecting palette fade and screen scale.
  */
-void ComposePackIcons(SDL_Surface *pal)
+void ComposePackIcons(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 {
 	const uint32_t fade = FadeLevel(pal->format->palette->colors);
 	if (fade == 0) return;
@@ -2374,7 +2379,7 @@ void ComposePackIcons(SDL_Surface *pal)
 
 		const bool downscale = icon.w > dstW || icon.h > dstH;
 		for (int py = y0; py < y1; ++py) {
-			uint32_t *outRow = &Frame[static_cast<size_t>(py) * outW];
+			uint32_t *outRow = &frameBuf[static_cast<size_t>(py) * frameStride];
 			const int dy = py - dstY0;
 			const int sy0 = downscale ? (dy * icon.h) / dstH : 0;
 			const int sy1 = downscale ? std::max(sy0 + 1, ((dy + 1) * icon.h) / dstH) : 0;
@@ -2451,10 +2456,128 @@ void ComposePackIcons(SDL_Surface *pal)
 	}
 }
 
-void Compose(SDL_Surface *pal)
+struct ComposePool {
+	int numThreads = 1;
+	std::vector<std::thread> workers;
+	std::vector<BandSums> sums;
+	std::mutex mtx;
+	std::condition_variable cvStart;
+	std::condition_variable cvDone;
+	uint64_t gen = 0;
+	int phase = 0;
+	int remaining = 0;
+	bool stop = false;
+
+	SDL_Surface *curPal = nullptr;
+	uint32_t *curBuf = nullptr;
+	int curStride = 0;
+	int curRows = 0;
+	bool curGrading = false;
+
+	void EnsureStarted()
+	{
+		if (!workers.empty() || numThreads > 1) return;
+		numThreads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 16U));
+		sums.resize(numThreads);
+		for (int t = 1; t < numThreads; ++t) {
+			workers.emplace_back([this, t]() { WorkerLoop(t); });
+		}
+	}
+
+	void WorkerLoop(int t)
+	{
+		uint64_t myGen = 0;
+		for (;;) {
+			int myPhase = 0;
+			SDL_Surface *pal = nullptr;
+			uint32_t *buf = nullptr;
+			int stride = 0, rows = 0;
+			bool grading = false;
+			{
+				std::unique_lock<std::mutex> lk(mtx);
+				cvStart.wait(lk, [&]() { return stop || gen != myGen; });
+				if (stop) return;
+				myGen = gen;
+				myPhase = phase;
+				pal = curPal;
+				buf = curBuf;
+				stride = curStride;
+				rows = curRows;
+				grading = curGrading;
+			}
+			const int y0 = t * rows;
+			const int y1 = std::min(pal->h, y0 + rows);
+			if (y0 < y1) {
+				if (myPhase == 1)
+					PrepareRows(pal, y0, y1, grading ? &sums[t] : nullptr);
+				else if (myPhase == 2)
+					ComposeRows(pal, y0, y1, buf, stride);
+			}
+			{
+				std::lock_guard<std::mutex> lk(mtx);
+				if (--remaining == 0) cvDone.notify_one();
+			}
+		}
+	}
+
+	void Dispatch(int p, SDL_Surface *pal, uint32_t *buf, int stride, int rows, bool grading)
+	{
+		if (numThreads > 1) {
+			{
+				std::lock_guard<std::mutex> lk(mtx);
+				curPal = pal;
+				curBuf = buf;
+				curStride = stride;
+				curRows = rows;
+				curGrading = grading;
+				phase = p;
+				remaining = numThreads - 1;
+				++gen;
+			}
+			cvStart.notify_all();
+		}
+		const int y1 = std::min(pal->h, rows);
+		if (0 < y1) {
+			if (p == 1)
+				PrepareRows(pal, 0, y1, grading ? &sums[0] : nullptr);
+			else if (p == 2)
+				ComposeRows(pal, 0, y1, buf, stride);
+		}
+		if (numThreads > 1) {
+			std::unique_lock<std::mutex> lk(mtx);
+			cvDone.wait(lk, [&]() { return remaining == 0; });
+		}
+	}
+
+	~ComposePool()
+	{
+		if (workers.empty()) return;
+		{
+			std::lock_guard<std::mutex> lk(mtx);
+			stop = true;
+		}
+		cvStart.notify_all();
+		for (std::thread &w : workers)
+			w.join();
+	}
+};
+
+ComposePool &GetComposePool()
 {
-	Frame.resize(static_cast<size_t>(pal->w) * Scale * pal->h * Scale);
-	const int threads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 8U));
+	static ComposePool pool;
+	pool.EnsureStarted();
+	return pool;
+}
+
+void Compose(SDL_Surface *pal, uint32_t *frameBuf = nullptr, int frameStride = 0)
+{
+	if (frameBuf == nullptr) {
+		Frame.resize(static_cast<size_t>(pal->w) * Scale * pal->h * Scale);
+		frameBuf = Frame.data();
+		frameStride = pal->w * Scale;
+	}
+	ComposePool &pool = GetComposePool();
+	const int threads = pool.numThreads;
 	const int rows = (pal->h + threads - 1) / threads;
 	const bool havePlane = PlanePitch == pal->pitch && PlaneHeight == pal->h;
 	const bool grading = havePlane && !PixelShading;
@@ -2463,29 +2586,20 @@ void Compose(SDL_Surface *pal)
 		Cycled[i] = i >= (cycled & 0xFF) && i <= (cycled >> 8);
 	DrawGrades.clear();
 	LevelGraded.clear();
-	std::vector<BandSums> sums(grading ? threads : 0);
-	for (BandSums &band : sums)
-		band.levels.resize(static_cast<size_t>(PaletteCount.load()) * 16);
-	// Each thread prepares its band of rows (PrepareRows), then one merges the draws' sums, then each composes its band: no thread composes
-	// before every band is prepared, as a local grade reads the rows next to its own
-	std::barrier prepared(threads, [&sums, pal]() noexcept {
-		if (!sums.empty()) PrepareGrades(sums, pal->format->palette->colors);
-	});
-	const auto work = [&](int t) {
-		const int y0 = t * rows;
-		const int y1 = std::min(pal->h, y0 + rows);
-		if (havePlane && y0 < y1) PrepareRows(pal, y0, y1, grading ? &sums[t] : nullptr);
-		prepared.arrive_and_wait();
-		if (y0 < y1) ComposeRows(pal, y0, y1);
-	};
-	std::vector<std::thread> workers;
-	for (int t = 1; t < threads; ++t)
-		workers.emplace_back(work, t);
-	work(0);
-	for (std::thread &w : workers)
-		w.join();
-	if (!Overlays.empty()) ComposeOverlays(pal);
-	if (!QueuedIcons.empty()) ComposePackIcons(pal);
+	if (grading) {
+		const size_t levelSlots = static_cast<size_t>(PaletteCount.load()) * 16;
+		for (BandSums &band : pool.sums) {
+			band.draws.clear();
+			band.levels.assign(levelSlots, GradeSums {});
+		}
+	}
+	if (havePlane) {
+		pool.Dispatch(1, pal, frameBuf, frameStride, rows, grading);
+		if (grading) PrepareGrades(pool.sums, pal->format->palette->colors);
+	}
+	pool.Dispatch(2, pal, frameBuf, frameStride, rows, grading);
+	if (!Overlays.empty()) ComposeOverlays(pal, frameBuf, frameStride);
+	if (!QueuedIcons.empty()) ComposePackIcons(pal, frameBuf, frameStride);
 }
 
 void WriteDump(SDL_Surface *pal, const std::string &name)
@@ -4058,12 +4172,17 @@ bool DrawPackIcon(const Surface &out, std::string_view packPath, Rectangle dest)
 
 bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 {
+	const auto presentStart = std::chrono::steady_clock::now();
+	if (LastPresentEnd.time_since_epoch().count() != 0)
+		BetweenMs += std::chrono::duration<double, std::milli>(presentStart - LastPresentEnd).count();
 	if (!Active || palSurface == nullptr || palSurface->format->palette == nullptr) {
 		QueuedIcons.clear();
 		return false;
 	}
 	Target = palSurface;
+	const auto collectStart = std::chrono::steady_clock::now();
 	Collect();
+	CollectMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - collectStart).count();
 	if (!ShowHd()) {
 		if (renderer == nullptr && !DumpDir.empty()) {
 			Compose(palSurface);
@@ -4072,38 +4191,73 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		QueuedIcons.clear();
 		++PresentCount;
 		++UseClock;
+		LastPresentEnd = std::chrono::steady_clock::now();
 		return false;
 	}
-	const auto composeStart = std::chrono::steady_clock::now();
-	Compose(palSurface);
-	QueuedIcons.clear();
-	ComposeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart).count();
-	Dump(palSurface, dumpStep);
-	++PresentCount;
-	++UseClock;
-	if (!MemLog.empty() && PresentCount % 300 == 0) {
-		const MemoryUse use = Memory();
-		std::ofstream(MemLog, std::ios::app) << "present " << PresentCount << " bytes " << use.bytes << " peak " << use.peak << " images " << use.images
-		                                     << " indexed " << use.indexed << " loads " << use.loads << " unloads " << use.unloads << " composeMs " << ComposeMs
-		                                     << " loadMs " << LoadMicros / 1000.0 << " loadMaxMs " << LoadMaxMicros / 1000.0 << '\n';
-	}
-	if (renderer == nullptr) return false;
 	const int w = palSurface->w * Scale;
 	const int h = palSurface->h * Scale;
-	if (FrameTexture == nullptr || TextureW != w || TextureH != h) {
-		if (FrameTexture != nullptr) SDL_DestroyTexture(FrameTexture);
-		FrameTexture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
-		TextureW = w;
-		TextureH = h;
-		if (FrameTexture == nullptr) {
-			LogError("HD: can't create a {}x{} texture: {}", w, h, SDL_GetError());
-			Active = false;
-			return false;
+	bool directLocked = false;
+	uint32_t *lockedBuf = nullptr;
+	int lockedStride = 0;
+	SDL_Texture *curTex = nullptr;
+	if (renderer != nullptr) {
+		const auto lockStart = std::chrono::steady_clock::now();
+		if (FrameTextures[0] == nullptr || TextureW != w || TextureH != h) {
+			for (SDL_Texture *&t : FrameTextures) {
+				if (t != nullptr) SDL_DestroyTexture(t);
+				t = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
+			}
+			TextureW = w;
+			TextureH = h;
+			if (FrameTextures[0] == nullptr || FrameTextures[1] == nullptr) {
+				LogError("HD: can't create a {}x{} texture: {}", w, h, SDL_GetError());
+				Active = false;
+				QueuedIcons.clear();
+				return false;
+			}
 		}
+		FrameTexIdx ^= 1;
+		curTex = FrameTextures[FrameTexIdx];
+		if (DumpDir.empty()) {
+			void *pixels = nullptr;
+			int pitch = 0;
+			if (SDL_LockTexture(curTex, nullptr, &pixels, &pitch) == 0 && pixels != nullptr && (pitch & 3) == 0) {
+				directLocked = true;
+				lockedBuf = static_cast<uint32_t *>(pixels);
+				lockedStride = pitch / 4;
+			}
+		}
+		LockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lockStart).count();
 	}
-	SDL_UpdateTexture(FrameTexture, nullptr, Frame.data(), w * 4);
-	SDL_RenderCopy(renderer, FrameTexture, nullptr, nullptr);
-	return true;
+	const auto composeStart = std::chrono::steady_clock::now();
+	Compose(palSurface, directLocked ? lockedBuf : nullptr, directLocked ? lockedStride : 0);
+	QueuedIcons.clear();
+	ComposeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart).count();
+	if (!directLocked) Dump(palSurface, dumpStep);
+	++PresentCount;
+	++UseClock;
+	if (renderer != nullptr) {
+		const auto unlockStart = std::chrono::steady_clock::now();
+		if (directLocked)
+			SDL_UnlockTexture(curTex);
+		else
+			SDL_UpdateTexture(curTex, nullptr, Frame.data(), w * 4);
+		SDL_RenderCopy(renderer, curTex, nullptr, nullptr);
+		UnlockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - unlockStart).count();
+	}
+	if (!MemLog.empty() && PresentCount % 300 == 0) {
+		const MemoryUse use = Memory();
+		SDL_RendererInfo rinfo {};
+		if (renderer != nullptr) SDL_GetRendererInfo(renderer, &rinfo);
+		std::ofstream(MemLog, std::ios::app) << "present " << PresentCount << " pal " << palSurface->w << "x" << palSurface->h
+		                                     << " drv " << (rinfo.name ? rinfo.name : "none")
+		                                     << " bytes " << use.bytes << " images " << use.images
+		                                     << " composeMs " << ComposeMs << " collectMs " << CollectMs
+		                                     << " lockMs " << LockMs << " unlockMs " << UnlockMs
+		                                     << " betweenMs " << BetweenMs << " loadMs " << LoadMicros / 1000.0 << '\n';
+	}
+	LastPresentEnd = std::chrono::steady_clock::now();
+	return renderer != nullptr;
 }
 
 } // namespace devilution::hd
