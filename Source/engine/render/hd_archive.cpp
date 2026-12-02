@@ -25,8 +25,11 @@
 
 #include <zlib.h>
 
+#include "engine/render/hd.hpp"
 #include "utils/file_util.h"
 #include "utils/log.hpp"
+
+#ifdef DEVILUTIONX_HD_LAYER // (only hd.cpp reads archives)
 
 namespace devilution::hd {
 
@@ -374,3 +377,5 @@ bool ParseImg8(const std::vector<uint8_t> &payload, Img8Image &image)
 }
 
 } // namespace devilution::hd
+
+#endif // DEVILUTIONX_HD_LAYER

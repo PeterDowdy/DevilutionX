@@ -1,6 +1,6 @@
 #include "engine/render/hd.hpp"
 
-#if !defined(USE_SDL1) && !defined(USE_SDL3)
+#ifdef DEVILUTIONX_HD_LAYER
 
 #include <algorithm>
 #include <array>

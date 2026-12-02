@@ -203,6 +203,14 @@
 #include "engine/rectangle.hpp"
 #include "engine/surface.hpp"
 
+/**
+ * Whether this build has the HD layer: it needs SDL 2 and the C++ thread library (std::thread, std::mutex, std::condition_variable).
+ * SDL 1 and SDL 3 builds, and toolchains without threads (the MinGW that targets Windows XP), get hd.cpp's no-op stubs instead.
+ */
+#if !defined(USE_SDL1) && !defined(USE_SDL3) && (!defined(__GLIBCXX__) || defined(_GLIBCXX_HAS_GTHREADS))
+#define DEVILUTIONX_HD_LAYER
+#endif
+
 struct SDL_Surface;
 #ifndef USE_SDL1
 struct SDL_Renderer;
