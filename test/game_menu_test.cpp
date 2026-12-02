@@ -34,6 +34,7 @@ protected:
 	void SetUp() override
 	{
 		UITest::SetUp();
+		if (IsSkipped()) return; // (no game data: UITest skipped the test, and there is no player to set up)
 
 		// Ensure the menu starts closed without calling gamemenu_off()
 		// (which would trigger SaveOptions → crash on uninitialised Ini).

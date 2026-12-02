@@ -42,6 +42,7 @@ protected:
 	void SetUp() override
 	{
 		UITest::SetUp();
+		if (IsSkipped()) return; // (no game data: UITest skipped the test, and there is no player to set up)
 
 		// Ensure all hotkey slots start invalid so tests are deterministic.
 		for (size_t i = 0; i < NumHotkeys; ++i) {

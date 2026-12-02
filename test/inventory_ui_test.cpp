@@ -29,6 +29,7 @@ protected:
 	void SetUp() override
 	{
 		UITest::SetUp();
+		if (IsSkipped()) return; // (no game data: UITest skipped the test, and there is no player to set up)
 
 		// Each test starts with a completely stripped player and clean stash.
 		StripPlayer();
