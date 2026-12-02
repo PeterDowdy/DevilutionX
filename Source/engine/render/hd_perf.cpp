@@ -1,11 +1,22 @@
 #include "engine/render/hd_perf.hpp"
 
+#include <cstdint>
 #include <cstdio>
-#include <ctime>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <string>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 namespace devilution::hd::perf {
 
@@ -26,9 +37,18 @@ double LastCpuMs = 0;
 /** CPU time the whole process has used (all threads), ms: under a loaded machine a frame's wall time says little, its CPU time more. */
 double ProcessCpuMs()
 {
+#ifdef _WIN32
+	FILETIME created, exited, kernel, user;
+	if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) == 0) return 0;
+	const auto ticks = [](const FILETIME &t) { return (static_cast<uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+	return static_cast<double>(ticks(kernel) + ticks(user)) / 10000.0; // (100 ns ticks)
+#elif defined(CLOCK_PROCESS_CPUTIME_ID)
 	timespec ts {};
 	clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
 	return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+#else
+	return static_cast<double>(std::clock()) * 1000.0 / CLOCKS_PER_SEC;
+#endif
 }
 
 constexpr const char *Names[PhaseCount] = { "drawview", "drawui", "drawmain", "collect", "spawn", "prepare", "merge", "rows", "overlays", "icons", "dump",

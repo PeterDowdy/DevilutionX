@@ -13,20 +13,20 @@
 namespace devilution::hd::perf {
 
 enum Phase : uint8_t {
-	DrawView,   ///< DrawView: the game view into the 8-bit surface (tiles, props, sprites, tracking)
-	DrawUi,     ///< the rest of DrawAndBlit before DrawMain: panels, belt, flasks, info box, cursor
-	DrawMain,   ///< DrawMain: the 8-bit blits to the output surface
-	Collect,    ///< hd::Collect: letting go of images (memory)
-	Spawn,      ///< Compose: starting the worker threads (until thread 0 begins)
-	Prepare,    ///< Compose: PrepareRows (stale pixels, the draws' sums), slowest band
-	Merge,      ///< Compose: PrepareGrades (merging the bands' sums, making the grades)
-	Rows,       ///< Compose: ComposeRows, until every band is done
-	Overlays,   ///< Compose: effect layers
-	Icons,      ///< Compose: UI pack icons
-	Dump,       ///< DEVILUTIONX_HD_DUMP writes
-	Upload,     ///< SDL_UpdateTexture of the HD frame
-	Copy,       ///< SDL_RenderCopy of the HD frame
-	Flip,       ///< SDL_RenderPresent
+	DrawView, ///< DrawView: the game view into the 8-bit surface (tiles, props, sprites, tracking)
+	DrawUi,   ///< the rest of DrawAndBlit before DrawMain: panels, belt, flasks, info box, cursor
+	DrawMain, ///< DrawMain: the 8-bit blits to the output surface
+	Collect,  ///< hd::Collect: letting go of images (memory)
+	Spawn,    ///< Compose: starting the worker threads (until thread 0 begins)
+	Prepare,  ///< Compose: PrepareRows (stale pixels, the draws' sums), slowest band
+	Merge,    ///< Compose: PrepareGrades (merging the bands' sums, making the grades)
+	Rows,     ///< Compose: ComposeRows, until every band is done
+	Overlays, ///< Compose: effect layers
+	Icons,    ///< Compose: UI pack icons
+	Dump,     ///< DEVILUTIONX_HD_DUMP writes
+	Upload,   ///< SDL_UpdateTexture of the HD frame
+	Copy,     ///< SDL_RenderCopy of the HD frame
+	Flip,     ///< SDL_RenderPresent
 	PhaseCount
 };
 
