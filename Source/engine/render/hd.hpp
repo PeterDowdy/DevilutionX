@@ -181,6 +181,7 @@
  * DEVILUTIONX_HD_MEMLOG=<file> logs what the images take every 300 presents.
  */
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -225,10 +226,11 @@ struct PixelProvenance {
 
 /**
  * Set while a tracked draw into the PalSurface runs: the plane, and the PalSurface pixel it starts at (TrackBaseSize: the
- * tracked surface's size in bytes). Shared by all threads, but only SetTarget's thread (the main thread) opens and closes
- * draws: the loading thread draws art into surfaces of its own (the virtual gamepad's potions) while the main thread draws
- * and presents the loading screen, and Mark records nothing outside the tracked surface, so a draw on the loader never
- * lands in the main thread's plane. (Not thread_local: on MinGW that is a call per access.)
+ * tracked surface's size in bytes). The main thread's (SetTarget's thread): the loading thread draws art into surfaces of its
+ * own while the main thread draws and presents the loading screen. Mark records nothing outside the tracked surface, so a
+ * draw on the loader never lands in the main thread's plane; the loader's draws into a tracked off-screen buffer (the panel
+ * and flasks, InitMainPanel) are recorded through OffThreadTracking instead. (Not thread_local: on MinGW that is a call per
+ * access.)
  */
 extern PixelProvenance *TrackPlane;
 extern const uint8_t *TrackBase;
@@ -253,13 +255,24 @@ extern uint8_t TrackOutline;
 /** PixelProvenance::shade of a draw graded by light level: it alone needs each pixel's light level (MarkLights, LightLevelOf). */
 constexpr uint8_t ShadeByLevel = 3;
 
+/**
+ * Set while a thread other than the main thread has a tracked draw open into one of the tracked off-screen buffers (TrackOffscreen): the
+ * level loader composing the panel and the flasks. Mark, MarkLights and MarkFill hand MarkOffThread what they don't record for the main thread.
+ */
+extern std::atomic<bool> OffThreadTracking;
+
+/** Mark (``src``, ``light``), MarkLights (``lights``) or MarkFill (``src`` null: every pixel ``color``) for another thread's draw (OffThreadTracking). */
+void MarkOffThread(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t light, const uint8_t *lights, uint8_t color);
+
 /** Record ``n`` pixels just written at ``dst`` from the art indices ``src``, lit with the light level ``light`` (0 when not known). */
 inline void Mark(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t light = 0)
 {
 	PixelProvenance *plane = TrackPlane;
-	if (plane == nullptr) return;
 	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase);
-	if (off >= TrackBaseSize) return;
+	if (plane == nullptr || off >= TrackBaseSize) {
+		if (OffThreadTracking.load(std::memory_order_relaxed)) MarkOffThread(dst, src, n, light, nullptr, 0);
+		return;
+	}
 	PixelProvenance *p = plane + off;
 	const uint32_t img = TrackImage;
 	const int16_t left = TrackLeft, top = TrackTop;
@@ -278,9 +291,11 @@ inline void Mark(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t lig
 inline void MarkLights(const uint8_t *dst, const uint8_t *src, unsigned n, const uint8_t *lights)
 {
 	PixelProvenance *plane = TrackPlane;
-	if (plane == nullptr) return;
 	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase);
-	if (off >= TrackBaseSize) return;
+	if (plane == nullptr || off >= TrackBaseSize) {
+		if (OffThreadTracking.load(std::memory_order_relaxed)) MarkOffThread(dst, src, n, 0, lights, 0);
+		return;
+	}
 	PixelProvenance *p = plane + off;
 	const uint32_t img = TrackImage;
 	const int16_t left = TrackLeft, top = TrackTop;
@@ -302,9 +317,11 @@ uint8_t LightLevelOf(const uint8_t *table);
 inline void MarkFill(const uint8_t *dst, uint8_t color, unsigned n)
 {
 	PixelProvenance *plane = TrackPlane;
-	if (plane == nullptr) return;
 	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase);
-	if (off >= TrackBaseSize) return;
+	if (plane == nullptr || off >= TrackBaseSize) {
+		if (OffThreadTracking.load(std::memory_order_relaxed)) MarkOffThread(dst, nullptr, n, 0, nullptr, color);
+		return;
+	}
 	PixelProvenance *p = plane + off;
 	const uint32_t img = TrackImage;
 	const int16_t left = TrackLeft, top = TrackTop;

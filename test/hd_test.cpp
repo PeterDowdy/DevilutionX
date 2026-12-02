@@ -460,6 +460,68 @@ TEST(HdTest, OffscreenBuffersCarryTheirArtToTheScreen)
 	fs::remove_all(pack);
 }
 
+TEST(HdTest, OffscreenBuffersDrawnByTheLoaderCarryTheirArtToTheScreen)
+{
+	// InitMainPanel runs on the level loader's thread: the panel and flasks it composes into their tracked buffers keep their art, while the
+	// main thread has a draw of its own open
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_offscreen_loader";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		WriteArt(pack, "sprite/loaderpanel/a/0.0.png", FrontArt, index);
+		WriteArt(pack, "sprite/loaderpanel/b/0.0.png", BackArt, index);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 38, 10, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, BackgroundIndex);
+	hd::SetTarget(pal);
+	SDL_Surface *buffer = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_FillRect(buffer, nullptr, BackgroundIndex);
+	hd::TrackOffscreen(buffer);
+
+	static std::vector<uint8_t> panel, other;
+	panel = Sprite();
+	other = Sprite();
+	hd::RegisterSpriteList("LoaderPanel\\A.CL2", 0, ClxSpriteList { panel.data() });
+	hd::RegisterSpriteList("LoaderPanel\\B.CL2", 0, ClxSpriteList { other.data() });
+	const Surface out(pal);
+	{
+		const hd::SpriteScope scope(out, { 24, 6 }, ClxSpriteList { other.data() }[0]); // the main thread's draw, open meanwhile
+		const hd::PixelProvenance *mainPlane = hd::TrackPlane;
+		std::thread loader([&]() { ClxDraw(Surface(buffer), { 2, 5 }, ClxSpriteList { panel.data() }[0]); });
+		loader.join();
+		EXPECT_EQ(hd::TrackPlane, mainPlane) << "the main thread's draw is still open, as it was";
+	}
+	EXPECT_EQ(hd::TrackPlane, nullptr);
+	ClxDraw(out, { 24, 6 }, ClxSpriteList { other.data() }[0]);
+	out.BlitFrom(Surface(buffer), MakeSdlRect(0, 0, 8, 8), { 10, 1 }); // screen x 12..15, y 3..6
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+	ExpectColor(At(frame, 24, 6), FrontArt.r, FrontArt.g, FrontArt.b, "the art the loader drew into the buffer, after the blit");
+	ExpectColor(At(frame, 31, 13), FrontArt.r, FrontArt.g, FrontArt.b, "its last pixel");
+	ExpectColor(At(frame, 48, 6), BackArt.r, BackArt.g, BackArt.b, "and the main thread's draws keep their own art");
+	hd::ForgetOffscreen(buffer);
+	SDL_FreeSurface(frame);
+	SDL_FreeSurface(buffer);
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
 TEST(HdTest, HellfireMenuArtIsKeptApartFromDiablos)
 {
 	// LoadPcxSpriteList names a menu file that a Hellfire archive supplies "<name>@hf" (Hellfire's ui_art\heros.pcx has the monk as frame 3,

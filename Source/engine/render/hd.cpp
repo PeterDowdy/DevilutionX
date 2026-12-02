@@ -52,6 +52,7 @@ bool TrackBlend = false;
 uint8_t TrackOutline = 0;       ///< 0 none, 1 HD-alpha outline active (OutlineScope)
 uint8_t TrackOutlineColor = 0;  ///< palette index of the HD-alpha outline colour (OutlineScope)
 bool TrackOutlineSkipShadow = false; ///< exclude pure-black baked shadow pixels from outline mask
+std::atomic<bool> OffThreadTracking { false };
 
 namespace {
 
@@ -1043,6 +1044,27 @@ struct SavedTrack {
 std::thread::id MainThreadId {};
 SavedTrack Saved;
 
+/** Whether this is the main thread (SetTarget's), which alone draws into the PalSurface; before SetTarget, any thread is. */
+bool OnMainThread()
+{
+	return MainThreadId == std::thread::id {} || std::this_thread::get_id() == MainThreadId;
+}
+
+/** Another thread's tracked draw into a tracked off-screen buffer (see OffThreadTracking): only ever one at a time, under OffThreadMutex. */
+struct OffThreadDraw {
+	PixelProvenance *plane = nullptr;
+	const uint8_t *base = nullptr;
+	size_t baseSize = 0;
+	uint32_t image = 0;
+	int16_t left = 0, top = 0;
+	uint8_t shade = 0;
+	uint32_t serial = 0;
+};
+std::recursive_mutex OffThreadMutex; ///< held by the other thread from Begin to End (each of its draws, tracked or not)
+std::thread::id OffThreadId;         ///< the thread OffThread belongs to
+OffThreadDraw OffThread;
+std::vector<OffThreadDraw> OffThreadSaved; ///< the draws OffThread interrupted (nested scopes)
+
 /** The draw in progress, when its art has a free silhouette: where it may draw (the art's rectangle, clipped to the surface). */
 struct FreeDraw {
 	bool on = false;
@@ -1116,10 +1138,39 @@ void CopyProvenance(const Surface &src, SDL_Rect r, const Surface &dst, Point at
 	}
 }
 
+/** Begin on another thread than the main thread: tracked only into a tracked off-screen buffer, recorded through MarkOffThread. */
+void BeginOffThread(const Surface &out, uint32_t image, int left, int top)
+{
+	OffThreadMutex.lock(); // (EndOffThread unlocks it)
+	OffThreadSaved.push_back(OffThread);
+	OffThread = {};
+	Offscreen *off = out.surface != Target ? FindOffscreen(out.surface) : nullptr;
+	if (off == nullptr) {
+		OffThreadTracking.store(false, std::memory_order_relaxed);
+		return;
+	}
+	OffThread = { off->plane.data(), static_cast<const uint8_t *>(out.surface->pixels), static_cast<size_t>(out.surface->pitch) * out.surface->h, image,
+		static_cast<int16_t>(left), static_cast<int16_t>(top), PixelShading ? ShadePixel : ShadeDraw, ++NextSerial };
+	OffThreadId = std::this_thread::get_id();
+	OffThreadTracking.store(true, std::memory_order_relaxed);
+}
+
+void EndOffThread()
+{
+	if (OffThreadSaved.empty()) return; // (not this thread's: Begin didn't run while the layer was active)
+	OffThread = OffThreadSaved.back();
+	OffThreadSaved.pop_back();
+	OffThreadTracking.store(OffThread.plane != nullptr, std::memory_order_relaxed);
+	OffThreadMutex.unlock();
+}
+
 void Begin(const Surface &out, uint32_t image, int left, int top, bool free = false)
 {
 	if (!Active) return;
-	if (MainThreadId != std::thread::id {} && std::this_thread::get_id() != MainThreadId) return;
+	if (!OnMainThread()) {
+		BeginOffThread(out, image, left, top);
+		return;
+	}
 	Saved = { TrackPlane, TrackBase, TrackBaseSize, TrackImage, TrackLeft, TrackTop, TrackFree, TrackShade, TrackBlend, TrackSerial };
 	TrackShade = PixelShading ? ShadePixel : ShadeDraw;
 	TrackBlend = false;
@@ -1556,7 +1607,10 @@ void CommitBehind()
 void End()
 {
 	if (!Active) return;
-	if (MainThreadId != std::thread::id {} && std::this_thread::get_id() != MainThreadId) return;
+	if (!OnMainThread()) {
+		EndOffThread();
+		return;
+	}
 	if (Free.on) {
 		ExtendFootprint();
 		CommitBehind();
@@ -4135,11 +4189,24 @@ void KeepBehind(const uint8_t *dst, unsigned n)
 	}
 }
 
+void MarkOffThread(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t light, const uint8_t *lights, uint8_t color)
+{
+	const OffThreadDraw &d = OffThread;
+	if (d.plane == nullptr || std::this_thread::get_id() != OffThreadId) return; // (the main thread drawing outside its surface)
+	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(d.base);
+	if (off >= d.baseSize || n > d.baseSize - off) return;
+	PixelProvenance *p = d.plane + off;
+	for (unsigned i = 0; i < n; ++i) {
+		const uint8_t lit = lights != nullptr ? static_cast<uint8_t>(lights[i] & 15) : light;
+		p[i] = { d.image, d.left, d.top, src != nullptr ? src[i] : color, dst[i], 0, 0, d.shade, lit, 0, 0, d.serial };
+	}
+}
+
 void MarkBlend(const uint8_t *dst, const uint8_t *lit, unsigned n)
 {
 	if (!TrackBlend || TrackPlane != Plane.data() || BlendLit.size() != Plane.size()) return;
-	const size_t at = static_cast<size_t>(dst - TrackBase);
-	if (at + n > Plane.size()) return;
+	const size_t at = static_cast<size_t>(reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase));
+	if (at >= Plane.size() || n > Plane.size() - at) return;
 	for (unsigned i = 0; i < n; ++i) {
 		PixelProvenance &p = Plane[at + i];
 		if (p.serial != TrackSerial) continue; // (foliage under a free sprite's extension: not drawn)
@@ -4257,10 +4324,16 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		// per-pixel grade is exact for it, and costs less than a local one. Font glyphs ("sprite/fonts/") are ramp-locked and graded per draw.
 		const bool font = image != 0 && Images[image].font;
 		const bool world = image != 0 && Images[image].world;
-		TrackShade = font ? ShadeDraw : recoloured && !world ? ShadePixel : local || recoloured ? ShadeLocal : ShadeDraw;
+		const uint8_t shade = font ? ShadeDraw : recoloured && !world ? ShadePixel : local || recoloured ? ShadeLocal : ShadeDraw;
+		if (!OnMainThread()) {
+			OffThread.shade = shade; // (this thread holds OffThreadMutex from Begin to End)
+			return;
+		}
+		TrackShade = shade;
 		if (TrackShade == ShadeLocal && recoloured && out.surface == Target && TrackPlane == Plane.data() && image != 0 && TrackImage == image)
 			ChromaticLocalDraws.insert(TrackSerial);
 	}
+	if (!OnMainThread()) return;
 	if (image == 0 || out.surface != Target || TrackPlane != Plane.data() || TrackImage != image) return; // not tracked in the game's own surface
 	if (TrackOutline != 0 && (TrackOutlineColor != 0 || TrackOutlineSkipShadow)) {
 		DrawOutlines[TrackSerial] = { TrackOutlineColor, TrackOutlineSkipShadow };
@@ -4929,6 +5002,8 @@ uint8_t TrackOutline = 0;
 uint8_t LightLevelOf(const uint8_t * /*table*/) { return 0; }
 void KeepBehind(const uint8_t * /*dst*/, unsigned /*n*/) { }
 void MarkBlend(const uint8_t * /*dst*/, const uint8_t * /*lit*/, unsigned /*n*/) { }
+std::atomic<bool> OffThreadTracking { false };
+void MarkOffThread(const uint8_t * /*dst*/, const uint8_t * /*src*/, unsigned /*n*/, uint8_t /*light*/, const uint8_t * /*lights*/, uint8_t /*color*/) { }
 bool Enabled() { return false; }
 void Init() { }
 int PackScale() { return 1; }
