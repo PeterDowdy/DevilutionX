@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -211,17 +212,28 @@ void WriteArtLeftClear(const fs::path &pack, const std::string &file, SDL_Color 
 	index << "image " << file << " palettes/test.pal\n";
 }
 
+/**
+ * The newest HD frame in ``dump``: the highest numbered "hd-NNNNN.png" (or, with none, the last "hd-" file by name).
+ * Directory order is unspecified (ext4 hashes names), so a test that presents more than once must not take the first entry.
+ */
 SDL_Surface *LoadFrame(const fs::path &dump)
 {
+	fs::path numbered;
+	fs::path named;
 	for (const fs::directory_entry &entry : fs::directory_iterator(dump)) {
-		if (entry.path().filename().string().rfind("hd-", 0) != 0) continue;
-		SDL_Surface *loaded = IMG_LoadPNG(entry.path().string().c_str());
-		if (loaded == nullptr) return nullptr;
-		SDL_Surface *argb = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_ARGB8888, 0);
-		SDL_FreeSurface(loaded);
-		return argb;
+		const std::string file = entry.path().filename().string();
+		if (file.rfind("hd-", 0) != 0) continue;
+		const bool isNumbered = file.size() > 3 && std::isdigit(static_cast<unsigned char>(file[3])) != 0;
+		fs::path &best = isNumbered ? numbered : named;
+		if (best.empty() || best.filename().string() < file) best = entry.path();
 	}
-	return nullptr;
+	const fs::path &newest = numbered.empty() ? named : numbered;
+	if (newest.empty()) return nullptr;
+	SDL_Surface *loaded = IMG_LoadPNG(newest.string().c_str());
+	if (loaded == nullptr) return nullptr;
+	SDL_Surface *argb = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_ARGB8888, 0);
+	SDL_FreeSurface(loaded);
+	return argb;
 }
 
 constexpr SDL_Color Background = { 100, 100, 100, 255 };
