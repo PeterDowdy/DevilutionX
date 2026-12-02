@@ -325,6 +325,27 @@ TEST(HdTest, WithoutFreeSilhouetteArtStaysInsideTheFootprint)
 	SDL_FreeSurface(pal);
 }
 
+TEST(HdTest, ASeeThroughDrawOverAFreeSilhouetteKeepsWhatWasBehindTheSilhouette)
+{
+	// The front sprite's hole (lo (17, 5)) shows the back sprite's art. A see-through draw over the front sprite then takes the front sprite
+	// as what is behind it; the second behind layer keeps the back sprite under the front sprite's hole, so the hole still shows the back
+	// art through the see-through draw instead of the front sprite's own 1x colour
+	SDL_Surface *pal = nullptr;
+	static std::vector<uint8_t> over;
+	over = Sprite();
+	SDL_Surface *frame = DrawFreeScenario("behind2", true, 56, &pal, [](SDL_Surface *s) {
+		hd::RegisterSpriteList("behind2\\Back.CL2", 0, ClxSpriteList { over.data() }); // the back art (BackArt, whole)
+		ClxDrawBlended(Surface(s), { 16, 7 }, ClxSpriteList { over.data() }[0]);
+	});
+	ASSERT_NE(frame, nullptr);
+	ExpectColor(At(frame, 34, 10), BackArt.r, BackArt.g, BackArt.b, "the hole: half the back art over the back art behind the front sprite");
+	ExpectColor(At(frame, 35, 11), BackArt.r, BackArt.g, BackArt.b, "the hole, its last pixel");
+	ExpectColor(At(frame, 32, 10), (BackArt.r + FrontArt.r) / 2, (BackArt.g + FrontArt.g) / 2, (BackArt.b + FrontArt.b) / 2,
+	    "beside the hole: half the back art over the front art");
+	SDL_FreeSurface(frame);
+	SDL_FreeSurface(pal);
+}
+
 TEST(HdTest, FreeSilhouetteGivesWayToLaterDraws)
 {
 	SDL_Surface *pal = nullptr;
@@ -4206,6 +4227,71 @@ TEST(HdTest, DrawPackIconCompositesCrisplyAndFallsBackWhenMissing)
 
 	SDL_FreeSurface(pal);
 	fs::remove_all(pack);
+}
+
+/** A pack with a monster's art (sprite/monsters/<name>/a, frame 0.0) and pillar 7 of tileset <name>; DEVILUTIONX_HD_PRELOAD ``preload``. */
+struct PreloadPack {
+	fs::path pack;
+	std::string monster, tile;
+	PreloadPack(const std::string &name, const char *preload)
+	    : monster("sprite/monsters/" + name + "/a/0.0.png")
+	    , tile("tile/" + name + "/7.png")
+	{
+		pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
+		fs::remove_all(pack);
+		fs::create_directories(pack / "palettes");
+		const std::array<SDL_Color, 256> colors = Palette();
+		{
+			std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+			for (const SDL_Color &c : colors)
+				pal << c.r << c.g << c.b;
+			std::ofstream index(pack / "hd.txt");
+			index << "scale 2\n";
+			WriteArt(pack, monster, FrontArt, index);
+			WriteTileArt(pack, tile, FrontArt, 128, 64, index);
+		}
+		setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+		unsetenv("DEVILUTIONX_HD_DUMP");
+		if (preload != nullptr)
+			setenv("DEVILUTIONX_HD_PRELOAD", preload, 1);
+		else
+			unsetenv("DEVILUTIONX_HD_PRELOAD");
+		hd::Init();
+	}
+	~PreloadPack()
+	{
+		hd::SetTileset("");
+		unsetenv("DEVILUTIONX_HD_PRELOAD");
+		fs::remove_all(pack);
+	}
+};
+
+TEST(HdTest, AMonstersArtAndALevelsTilesAreLoadedBeforeTheyAreDrawn)
+{
+	const PreloadPack pack("preload", nullptr);
+	ASSERT_TRUE(hd::Enabled());
+	EXPECT_FALSE(hd::Loaded(pack.monster)) << "nothing is loaded before the game loads the sprites";
+	static std::vector<uint8_t> sprite;
+	sprite = Sprite();
+	hd::RegisterSprites("Monsters\\Preload\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
+	EXPECT_TRUE(hd::Loaded(pack.monster)) << "a monster's frames load with its sprites";
+	EXPECT_FALSE(hd::Loaded(pack.tile));
+	hd::SetTileset("preload", 2);
+	EXPECT_TRUE(hd::Loaded(pack.tile)) << "a tileset's pillars load with the level";
+	hd::ForgetSprites(sprite.data());
+}
+
+TEST(HdTest, WithoutPreloadArtIsLoadedWhenFirstDrawn)
+{
+	const PreloadPack pack("preload_off", "0");
+	ASSERT_TRUE(hd::Enabled());
+	static std::vector<uint8_t> sprite;
+	sprite = Sprite();
+	hd::RegisterSprites("Monsters\\Preload_off\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
+	hd::SetTileset("preload_off", 2);
+	EXPECT_FALSE(hd::Loaded(pack.monster));
+	EXPECT_FALSE(hd::Loaded(pack.tile));
+	hd::ForgetSprites(sprite.data());
 }
 
 } // namespace
