@@ -4365,6 +4365,7 @@ TEST(HdTest, AMonstersArtAndALevelsTilesAreLoadedBeforeTheyAreDrawn)
 	static std::vector<uint8_t> sprite;
 	sprite = Sprite();
 	hd::RegisterSprites("Monsters\\Preload\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
+	hd::WaitForPreloads(); // (registered by the main thread: preloaded in the background)
 	EXPECT_TRUE(hd::Loaded(pack.monster)) << "a monster's frames load with its sprites";
 	EXPECT_FALSE(hd::Loaded(pack.tile));
 	hd::SetTileset("preload", 2);
@@ -4383,6 +4384,228 @@ TEST(HdTest, WithoutPreloadArtIsLoadedWhenFirstDrawn)
 	EXPECT_FALSE(hd::Loaded(pack.monster));
 	EXPECT_FALSE(hd::Loaded(pack.tile));
 	hd::ForgetSprites(sprite.data());
+}
+
+TEST(HdTest, APreloadTakesTheFilesOfItsSpriteAndItsSwapsAlone)
+{
+	// The preload looks the sprite's files up by name (ForManifestPrefix) instead of going through the whole manifest: its frames and its
+	// palette swaps' frames, not those of a file whose name merely starts the same
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_preload_index";
+	fs::remove_all(pack);
+	fs::create_directories(pack / "palettes");
+	{
+		const std::array<SDL_Color, 256> colors = Palette();
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		for (const char *file : { "sprite/monsters/pidx/a/0.0.png", "sprite/monsters/pidx/a@red/0.0.png", "sprite/monsters/pidx/ab/0.0.png",
+		         "sprite/monsters/pidx/a/0.1.png" })
+			WriteArt(pack, file, FrontArt, index);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	unsetenv("DEVILUTIONX_HD_DUMP");
+	unsetenv("DEVILUTIONX_HD_PRELOAD");
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+	static std::vector<uint8_t> sprite;
+	sprite = Sprite(); // (one frame: 0.0)
+	hd::RegisterSprites("Monsters\\Pidx\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
+	hd::WaitForPreloads();
+	EXPECT_TRUE(hd::Loaded("sprite/monsters/pidx/a/0.0.png")) << "its frame";
+	EXPECT_TRUE(hd::Loaded("sprite/monsters/pidx/a@red/0.0.png")) << "its frame in a palette swap";
+	EXPECT_FALSE(hd::Loaded("sprite/monsters/pidx/ab/0.0.png")) << "another file's frame";
+	EXPECT_FALSE(hd::Loaded("sprite/monsters/pidx/a/0.1.png")) << "a frame the sprite file doesn't have";
+	hd::ForgetSprites(sprite.data());
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, TheBudgetBoundsPreloadedArtThatIsNeverDrawn)
+{
+	// Preloaded images were held and counted as just used, so the budget never let go of them (perf-1201: 6-7 GB under a 1 GB budget).
+	// Above the budget, art preloaded and not drawn since goes first; drawn again, it is loaded again.
+	setenv("DEVILUTIONX_HD_MEMORY_MB", "0.00001", 1); // (10 bytes: less than the one image)
+	setenv("DEVILUTIONX_HD_COLLECT_EVERY", "1", 1);
+	setenv("DEVILUTIONX_HD_PRELOAD_ASYNC", "0", 1);
+	{
+		const PreloadPack pack("preload_budget", nullptr);
+		ASSERT_TRUE(hd::Enabled());
+		static std::vector<uint8_t> sprite;
+		sprite = Sprite();
+		hd::RegisterSprites("Monsters\\Preload_budget\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
+		EXPECT_TRUE(hd::Loaded(pack.monster)) << "preloaded";
+		SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 20, 13, 8, SDL_PIXELFORMAT_INDEX8);
+		const std::array<SDL_Color, 256> colors = Palette();
+		SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+		SDL_FillRect(pal, nullptr, BackgroundIndex);
+		hd::SetTarget(pal);
+		for (int i = 0; i < 64; ++i)
+			hd::Present(nullptr, pal);
+		EXPECT_FALSE(hd::Loaded(pack.monster)) << "let go of above the budget, though held and loaded a moment ago";
+		const Surface out(pal);
+		hd::ForgetView(out);
+		ClxDraw(out, { 4, 7 }, ClxSpriteList { sprite.data() }[0]);
+		EXPECT_TRUE(hd::Loaded(pack.monster)) << "loaded again when drawn";
+		hd::ForgetSprites(sprite.data());
+		SDL_FreeSurface(pal);
+	}
+	unsetenv("DEVILUTIONX_HD_MEMORY_MB");
+	unsetenv("DEVILUTIONX_HD_COLLECT_EVERY");
+	unsetenv("DEVILUTIONX_HD_PRELOAD_ASYNC");
+}
+
+/**
+ * A 4x4 sprite at scale 8 whose 32x32 art is clear in its top and bottom 8 rows, with 512 colours between (full colour) or 4 (``indexed``),
+ * drawn at lo (2, 6) on a ``width`` x 13 PalSurface with DEVILUTIONX_HD_CROP ``crop``. Returns the HD frame's first 21 x 13 lo pixels' blocks;
+ * ``bytes``: what the image takes.
+ */
+std::vector<uint32_t> DrawCropScenario(const std::string &name, bool indexed, const char *crop, int width, size_t &bytes)
+{
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	const std::string file = "sprite/" + name + "/a/0.0.png";
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 8\n";
+		fs::create_directories((pack / file).parent_path());
+		SDL_Surface *art = SDL_CreateRGBSurfaceWithFormat(0, 32, 32, 32, SDL_PIXELFORMAT_ARGB8888);
+		for (int y = 0; y < 32; ++y) {
+			for (int x = 0; x < 32; ++x) {
+				uint32_t c = 0;
+				if (y >= 8 && y < 24) {
+					const uint32_t k = static_cast<uint32_t>((y - 8) * 32 + x);
+					c = indexed ? 0xFF000000U | ((k & 3) * 0x402010U + 0x204060U) : 0xFF000000U | (k * 0x10307U & 0xFFFFFFU);
+					if (x == 5) c = 0x80000000U | (c & 0xFFFFFFU); // half see-through
+				}
+				static_cast<uint32_t *>(art->pixels)[y * (art->pitch / 4) + x] = c;
+			}
+		}
+		IMG_SavePNG(art, (pack / file).string().c_str());
+		SDL_FreeSurface(art);
+		index << "image " << file << " palettes/test.pal\n";
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	setenv("DEVILUTIONX_HD_CROP", crop, 1);
+	hd::Init();
+	EXPECT_TRUE(hd::Enabled());
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, width, 13, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, BackgroundIndex);
+	hd::SetTarget(pal);
+	hd::NewScene();
+	static std::vector<uint8_t> sprite;
+	sprite = Sprite();
+	hd::RegisterSpriteList(name + "\\A.CL2", 0, ClxSpriteList { sprite.data() });
+	ClxDraw(Surface(pal), { 2, 6 }, ClxSpriteList { sprite.data() }[0]);
+	bytes = hd::Memory(file).bytes;
+	hd::Present(nullptr, pal);
+	std::vector<uint32_t> frame;
+	if (SDL_Surface *hd = LoadFrame(dump); hd != nullptr) {
+		for (int y = 0; y < 13 * 8; ++y)
+			for (int x = 0; x < 21 * 8; ++x)
+				frame.push_back(static_cast<uint32_t *>(hd->pixels)[y * (hd->pitch / 4) + x]);
+		SDL_FreeSurface(hd);
+	}
+	unsetenv("DEVILUTIONX_HD_CROP");
+	hd::ForgetSprites(sprite.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+	return frame;
+}
+
+TEST(HdTest, ArtWithoutItsClearRowsDrawsExactlyAsWithThem)
+{
+	// An image keeps only the rows between its first and last that aren't wholly clear (a town pillar's picture is mostly clear above its
+	// floor: 3.4 GB of town's pillars were clear rows), and draws exactly as with all of them
+	for (const bool indexed : { true, false }) {
+		size_t whole = 0, cropped = 0;
+		const auto all = DrawCropScenario(indexed ? "crop_all8" : "crop_all32", indexed, "0", 21, whole);
+		const auto some = DrawCropScenario(indexed ? "crop_some8" : "crop_some32", indexed, "1", 25, cropped);
+		ASSERT_EQ(all.size(), static_cast<size_t>(21 * 8 * 13 * 8)) << indexed;
+		EXPECT_EQ(all, some) << (indexed ? "indexed" : "full colour");
+		EXPECT_GT(whole, 0U) << indexed;
+		EXPECT_LT(cropped, whole) << (indexed ? "indexed" : "full colour") << ": the clear rows take nothing";
+		const SDL_Color own = Palette()[Own];
+		const uint32_t original = 0xFF000000U | (own.r << 16) | (own.g << 8) | own.b;
+		EXPECT_EQ(all[(3 * 8 + 1) * 21 * 8 + 2 * 8 + 1], original) << "a clear row shows the sprite's own pixel";
+		EXPECT_NE(all[(4 * 8 + 1) * 21 * 8 + 2 * 8 + 1], original) << "the art";
+	}
+}
+
+TEST(HdTest, LowSystemMemoryLetsGoOfArtThatIsLoadedAgainWhenDrawn)
+{
+	// Below DEVILUTIONX_HD_LOW_MEMORY_MB of available system memory (here: more than any machine has), art not drawn in the frame and not on
+	// screen is let go of, preloaded art first; drawn again, it is loaded again and the game goes on
+	setenv("DEVILUTIONX_HD_LOW_MEMORY_MB", "100000000", 1);
+	setenv("DEVILUTIONX_HD_PRELOAD_ASYNC", "0", 1);
+	{
+		const PreloadPack pack("preload_lowmem", nullptr);
+		ASSERT_TRUE(hd::Enabled());
+		static std::vector<uint8_t> sprite;
+		sprite = Sprite();
+		hd::RegisterSprites("Monsters\\Preload_lowmem\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
+		EXPECT_TRUE(hd::Loaded(pack.monster)) << "preloaded";
+		SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 22, 13, 8, SDL_PIXELFORMAT_INDEX8);
+		const std::array<SDL_Color, 256> colors = Palette();
+		SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+		SDL_FillRect(pal, nullptr, BackgroundIndex);
+		hd::SetTarget(pal);
+		for (int i = 0; i < 64; ++i)
+			hd::Present(nullptr, pal);
+		EXPECT_FALSE(hd::Loaded(pack.monster)) << "let go of while memory is low";
+		const Surface out(pal);
+		hd::ForgetView(out);
+		ClxDraw(out, { 4, 7 }, ClxSpriteList { sprite.data() }[0]);
+		EXPECT_TRUE(hd::Loaded(pack.monster)) << "loaded again when drawn";
+		for (int i = 0; i < 64; ++i)
+			hd::Present(nullptr, pal);
+		EXPECT_TRUE(hd::Loaded(pack.monster)) << "kept while it is on screen";
+		hd::ForgetSprites(sprite.data());
+		SDL_FreeSurface(pal);
+	}
+	unsetenv("DEVILUTIONX_HD_LOW_MEMORY_MB");
+	unsetenv("DEVILUTIONX_HD_PRELOAD_ASYNC");
+}
+
+TEST(HdTest, ALevelLoadLetsGoOfTheLastLevelsArtAtOnce)
+{
+	// The loading screen swaps the art: the last level's art nothing holds any more goes at the next present, its grace not waited out
+	setenv("DEVILUTIONX_HD_PRELOAD_ASYNC", "0", 1);
+	setenv("DEVILUTIONX_HD_COLLECT_EVERY", "1000", 1); // (only the level load lets go of it here)
+	{
+		const PreloadPack pack("preload_switch", nullptr);
+		ASSERT_TRUE(hd::Enabled());
+		static std::vector<uint8_t> sprite;
+		sprite = Sprite();
+		hd::RegisterSprites("Monsters\\Preload_switch\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
+		ASSERT_TRUE(hd::Loaded(pack.monster));
+		SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 23, 13, 8, SDL_PIXELFORMAT_INDEX8);
+		const std::array<SDL_Color, 256> colors = Palette();
+		SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+		SDL_FillRect(pal, nullptr, BackgroundIndex);
+		hd::SetTarget(pal);
+		hd::Present(nullptr, pal);
+		hd::ForgetSprites(sprite.data()); // the game frees the level's monsters
+		hd::Present(nullptr, pal);
+		EXPECT_TRUE(hd::Loaded(pack.monster)) << "without a level load, it waits out its grace";
+		hd::SetTileset("preload_switch", 2); // the next level loads
+		hd::Present(nullptr, pal);
+		EXPECT_FALSE(hd::Loaded(pack.monster)) << "the loading screen lets go of it";
+		EXPECT_TRUE(hd::Loaded(pack.tile)) << "and the new level's pillars are loaded";
+		SDL_FreeSurface(pal);
+	}
+	unsetenv("DEVILUTIONX_HD_PRELOAD_ASYNC");
+	unsetenv("DEVILUTIONX_HD_COLLECT_EVERY");
 }
 
 TEST(HdTest, WorldArtIsDrawnWholeFarFromItsSprite)

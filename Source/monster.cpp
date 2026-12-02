@@ -3673,7 +3673,7 @@ std::expected<void, std::string> InitMonsterGFX(CMonster &monsterType, MonsterSp
 		if (hd::Enabled()) { // the files were read together, so the loader couldn't say which file each sprite is
 			char path[64];
 			*BufCopy(path, "monsters\\", monsterData.spritePath(), std::string_view(&Animletter[i], 1)) = '\0';
-			hd::RegisterSprites(path, *monsterType.anims[i].sprites, monsterType.animData.get());
+			hd::RegisterMonsterSprites(path, *monsterType.anims[i].sprites, monsterType.animData.get(), monsterData.trnFile);
 		}
 		++j;
 	}

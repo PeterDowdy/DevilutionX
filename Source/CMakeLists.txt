@@ -243,6 +243,7 @@ else()
     engine/render/hd.cpp
     engine/render/hd_archive.cpp
     engine/render/hd_perf.cpp
+    engine/render/hd_sysmem.cpp
   )
   target_link_dependencies(libdevilutionx_hd PUBLIC
     DevilutionX::SDL
