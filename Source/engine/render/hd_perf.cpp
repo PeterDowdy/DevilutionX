@@ -26,9 +26,13 @@ double LastCpuMs = 0;
 /** CPU time the whole process has used (all threads), ms: under a loaded machine a frame's wall time says little, its CPU time more. */
 double ProcessCpuMs()
 {
+#ifdef CLOCK_PROCESS_CPUTIME_ID
 	timespec ts {};
 	clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
 	return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+#else
+	return std::clock() * 1000.0 / CLOCKS_PER_SEC;
+#endif
 }
 
 constexpr const char *Names[PhaseCount] = { "drawview", "drawui", "drawmain", "collect", "spawn", "prepare", "merge", "rows", "overlays", "icons", "dump",
