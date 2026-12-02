@@ -31,8 +31,13 @@
 #include <SDL.h>
 #endif
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include "engine/render/hd_archive.hpp"
 #include "engine/render/hd_perf.hpp"
+#include "engine/render/hd_sysmem.hpp"
 #include "utils/file_util.h"
 #include "utils/log.hpp"
 #include "utils/png.h"
@@ -71,7 +76,10 @@ struct HdImage {
 	std::vector<uint32_t> px;      ///< 0xAARRGGBB, for art of more than 256 colours (empty otherwise: see idx)
 	std::vector<uint8_t> idx;      ///< art of 256 colours or fewer: per pixel, where its colour is in ``colours`` (StorePixels; read with Pixel)
 	std::vector<uint32_t> colours; ///< 0xAARRGGBB
-	std::array<uint8_t, 768> ref;  ///< the palette the art was authored against
+	int storedTop = 0;             ///< the HD rows ``px`` / ``idx`` hold: storedTop .. storedTop + storedRows; every other row is clear (CropRows)
+	int storedRows = 0;
+	bool cropped = false;         ///< storedTop, storedRows aren't 0, h
+	std::array<uint8_t, 768> ref; ///< the palette the art was authored against
 	bool hasRef = false;
 	uint32_t palette = 0;              ///< which reference palette (PaletteKeys): pillars are graded by light level and palette
 	bool world = false;                ///< art of the game world (monsters, heroes, towners, items, objects, missiles, levels), not of the panels and menus
@@ -98,6 +106,7 @@ struct HdImage {
 	bool pending = false;   ///< in PendingRelease
 	uint32_t refs = 0;      ///< what holds it: registered sprite frames that drew it (SpriteEntry::images), the tileset (TileHeld), the art whose effect layer it is
 	uint32_t lastUse = 0;   ///< UseClock when it was last drawn
+	bool untouched = false; ///< preloaded and not drawn since: the budget may let go of it however recently it was loaded (Collect)
 	uint32_t letGoView = 0; ///< ViewClock and UseClock when the last holder let go of it (Collect waits a little: GraceViews)
 	uint32_t letGoPresent = 0;
 	size_t bytes = 0; ///< what its pixels and reach take (ResidentBytes)
@@ -143,9 +152,22 @@ std::vector<std::unique_ptr<Archive>> Archives;
 std::string ArchivesOf; ///< the pack the archives were opened for (OpenPack keeps them while they are unchanged)
 int Scale = 4;
 std::unordered_map<std::string, std::string> Manifest; ///< image file -> palette file
-std::unordered_map<std::string, int> MonsterLights;    ///< "monsters/<path>[@<trn>]" -> light radius ("light" lines of hd.txt)
-std::vector<HdImage> Images(1);                        ///< id 0: none; reserved for the whole manifest when the pack loads, so it never
-                                                       ///< reallocates while Compose reads it (the level loader thread adds images)
+using ManifestEntry = std::pair<const std::string, std::string>;
+/** The manifest's entries in name order (Init), for the files under a path (ForManifestPrefix) without going through all of them. */
+std::vector<const ManifestEntry *> ManifestOrder;
+
+/** Calls ``f`` with each entry of the manifest whose file starts with ``prefix``, in name order. */
+template <typename F>
+void ForManifestPrefix(std::string_view prefix, const F &f)
+{
+	auto it = std::lower_bound(ManifestOrder.begin(), ManifestOrder.end(), prefix,
+	    [](const ManifestEntry *e, std::string_view p) { return std::string_view(e->first) < p; });
+	for (; it != ManifestOrder.end() && std::string_view((*it)->first).substr(0, prefix.size()) == prefix; ++it)
+		f(**it);
+}
+std::unordered_map<std::string, int> MonsterLights; ///< "monsters/<path>[@<trn>]" -> light radius ("light" lines of hd.txt)
+std::vector<HdImage> Images(1);                     ///< id 0: none; reserved for the whole manifest when the pack loads, so it never
+                                                    ///< reallocates while Compose reads it (the level loader thread adds images)
 /**
  * The main and the level loader thread look up, add and load images, register, recolour and forget sprites: Images (but the pixels of the
  * images the PalSurface shows, which only the main thread composes, draws into and lets go of: Collect), ImageIds, Sprites, Owners, TrnNames,
@@ -160,8 +182,20 @@ std::vector<uint32_t> PendingRelease;                                  ///< imag
 bool UnloadArt = true;                                                 ///< DEVILUTIONX_HD_UNLOAD=0: images are kept once loaded, as before
 uint32_t CollectEvery = 30;                                            ///< DEVILUTIONX_HD_COLLECT_EVERY: Collect looks for images to let go of every Nth present (1: each)
 bool PreloadTiles = true;                                              ///< DEVILUTIONX_HD_PRELOAD=0: load level tiles/props lazily on first draw instead of up front
-bool IndexedArt = true;                                                ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
-size_t BudgetBytes = 0;                                                ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
+bool PreloadInBackground = true;                                       ///< DEVILUTIONX_HD_PRELOAD_ASYNC=0: the main thread's preloads (spawns) run before RegisterSprites returns, as before
+size_t PreloadThreads = 4;                                             ///< DEVILUTIONX_HD_PRELOAD_THREADS: threads loading a preload in the background (Preloader)
+bool TrimHeap = true;                                                  ///< DEVILUTIONX_HD_TRIM=0: the C library keeps the memory images let go of (glibc's malloc_trim)
+size_t UntrimmedBytes = 0;                                             ///< what images let go of since the heap was last trimmed (Collect)
+uint64_t LowMemoryBytes = uint64_t { 1536 } << 20;                     ///< DEVILUTIONX_HD_LOW_MEMORY_MB: below this much system memory available, Collect lets go of art (0: never)
+constexpr uint32_t LowMemoryEvery = 30;                                ///< presents between looks at the system's memory
+uint32_t LastMemoryCheck = 0;
+uint32_t LowMemoryEvents = 0; ///< times memory was found low (MemLog)
+/** A level is loading (SetTileset) and its game view not drawn yet (ViewClock != LevelSwitchView): Collect swaps the art (see Collect). */
+std::atomic<bool> LevelSwitch { false };
+std::atomic<uint32_t> LevelSwitchView { 0 };
+bool CropArt = true;    ///< DEVILUTIONX_HD_CROP=0: every row of an image kept, the clear ones too (CropRows)
+bool IndexedArt = true; ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
+size_t BudgetBytes = 0; ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
 constexpr size_t DefaultBudgetMb = 4096;
 constexpr uint32_t IdlePresents = 600; ///< how long an image must go undrawn before the budget lets go of it
 std::atomic<uint32_t> UseClock { 0 };  ///< counts presents: HdImage::lastUse
@@ -458,10 +492,102 @@ std::string NormalizePath(std::string_view path)
 	return out;
 }
 
+/**
+ * The widest art whose clear rows are left out (CropRows), and a clear row of either kind for the rows left out: index 0 of cropped indexed
+ * art is its clear colour (0).
+ */
+constexpr int MaxCropWidth = 4096;
+const std::array<uint8_t, MaxCropWidth> ClearIndices {};
+const std::array<uint32_t, MaxCropWidth> ClearPixels {};
+
+/** The HD row ``v`` of the art's indices (indexed art), whether kept or left out. */
+inline const uint8_t *Row8(const HdImage &img, int v)
+{
+	const auto r = static_cast<unsigned>(v - img.storedTop);
+	return r < static_cast<unsigned>(img.storedRows) ? &img.idx[static_cast<size_t>(r) * img.w] : ClearIndices.data();
+}
+
+/** The HD row ``v`` of the art's pixels (full-colour art), whether kept or left out. */
+inline const uint32_t *Row32(const HdImage &img, int v)
+{
+	const auto r = static_cast<unsigned>(v - img.storedTop);
+	return r < static_cast<unsigned>(img.storedRows) ? &img.px[static_cast<size_t>(r) * img.w] : ClearPixels.data();
+}
+
+/** Where the art's pixel ``i`` (of the whole picture, row by row) is kept; SIZE_MAX when its row was left out (it is clear). */
+inline size_t StoredAt(const HdImage &img, size_t i)
+{
+	if (!img.cropped) return i;
+	const auto r = static_cast<unsigned>(static_cast<int>(i / img.w) - img.storedTop);
+	return r < static_cast<unsigned>(img.storedRows) ? static_cast<size_t>(r) * img.w + i % img.w : SIZE_MAX;
+}
+
+/** The art's pixel (``u``, ``v``) (0xAARRGGBB), however it is kept. */
+inline uint32_t PixelAt(const HdImage &img, int v, int u)
+{
+	const auto r = static_cast<unsigned>(v - img.storedTop);
+	if (r >= static_cast<unsigned>(img.storedRows)) return 0;
+	const size_t at = static_cast<size_t>(r) * img.w + u;
+	return img.idx.empty() ? img.px[at] : img.colours[img.idx[at]];
+}
+
 /** The art's pixel ``i`` (0xAARRGGBB), however it is kept. */
 uint32_t Pixel(const HdImage &img, size_t i)
 {
-	return img.idx.empty() ? img.px[i] : img.colours[img.idx[i]];
+	const size_t at = StoredAt(img, i);
+	if (at == SIZE_MAX) return 0;
+	return img.idx.empty() ? img.px[at] : img.colours[img.idx[at]];
+}
+
+/**
+ * Leaves out the art's clear rows above and below what it draws (perf-fixes-1202: a town pillar's picture is 256 x 1024 HD pixels, mostly
+ * clear above its floor; 2,922 of town's 4,960 pillars have more than 256 colours and took 1 MB each in full colour: 3.4 GB for the town's
+ * pillars, 0.7 GB without the clear rows). Every pixel draws exactly as before (Row8, Row32, Pixel). Not for effect layers, whose clear
+ * pixels keep their colour.
+ */
+void CropRows(HdImage &img, bool keepClear)
+{
+	img.storedTop = 0;
+	img.storedRows = img.h;
+	img.cropped = false;
+	if (!CropArt || keepClear || img.w <= 0 || img.w > MaxCropWidth || img.h <= 1) return;
+	const auto w = static_cast<size_t>(img.w);
+	const bool indexed = !img.idx.empty();
+	int clearIndex = -1;
+	if (indexed) {
+		const auto found = std::find(img.colours.begin(), img.colours.end(), 0U);
+		if (found == img.colours.end()) return; // (nothing clear)
+		clearIndex = static_cast<int>(found - img.colours.begin());
+	}
+	const auto rowClear = [&](int y) {
+		if (indexed) {
+			const uint8_t *row = &img.idx[static_cast<size_t>(y) * w];
+			return std::all_of(row, row + w, [clearIndex](uint8_t i) { return i == clearIndex; });
+		}
+		const uint32_t *row = &img.px[static_cast<size_t>(y) * w];
+		return std::all_of(row, row + w, [](uint32_t c) { return c == 0; });
+	};
+	int top = 0, bottom = img.h;
+	while (top < img.h - 1 && rowClear(top))
+		++top;
+	while (bottom > top + 1 && rowClear(bottom - 1))
+		--bottom;
+	if (top == 0 && bottom == img.h) return;
+	if (indexed && clearIndex != 0) { // the clear colour to index 0, which the rows left out read (ClearIndices)
+		std::swap(img.colours[0], img.colours[clearIndex]);
+		for (uint8_t &i : img.idx)
+			i = i == 0 ? static_cast<uint8_t>(clearIndex) : i == clearIndex ? 0
+			                                                                : i;
+	}
+	const size_t from = static_cast<size_t>(top) * w, to = static_cast<size_t>(bottom) * w;
+	// (copied out, not erased and shrunk: built without exceptions, libstdc++'s shrink_to_fit keeps the memory)
+	if (indexed)
+		std::vector<uint8_t>(img.idx.begin() + from, img.idx.begin() + to).swap(img.idx);
+	else
+		std::vector<uint32_t>(img.px.begin() + from, img.px.begin() + to).swap(img.px);
+	img.storedTop = top;
+	img.storedRows = bottom - top;
+	img.cropped = true;
 }
 
 /**
@@ -745,7 +871,9 @@ void MarkedShadow(const std::string &file, HdImage &img)
 /** Whether the pixel ``i`` of marked art (MarkedShadow) is its shadow's. */
 bool IsMarkedShadow(const HdImage &img, size_t i)
 {
-	return img.shadowIndex >= 0 ? img.idx[i] == static_cast<uint8_t>(img.shadowIndex) : !img.shadowMask.empty() && img.shadowMask[i] != 0;
+	const size_t at = StoredAt(img, i);
+	if (at == SIZE_MAX) return false; // (a clear row)
+	return img.shadowIndex >= 0 ? img.idx[at] == static_cast<uint8_t>(img.shadowIndex) : !img.shadowMask.empty() && img.shadowMask[at] != 0;
 }
 
 /** Loads the pixels of the pack image ``file``: its loose file when there is one, else its archive entry. */
@@ -799,6 +927,7 @@ bool LoadImage(const std::string &file, const std::string &palette, HdImage &img
 		img.hasRef = ReadPackFile(palette, pal) && pal.size() >= img.ref.size();
 		if (img.hasRef) std::copy_n(pal.begin(), img.ref.size(), img.ref.begin());
 	}
+	CropRows(img, keepClear);
 	MarkedShadow(file, img);
 	img.reach.clear();
 	img.outlineAlpha.clear();
@@ -902,7 +1031,10 @@ uint32_t ImageId(const std::string &file, int loW, int loH)
 	if (found != ImageIds.end()) {
 		const uint32_t known = found->second;
 		if (known != 0 && !Images[known].resident && !Reload(known)) return 0;
-		if (known != 0) Images[known].lastUse = UseClock.load(std::memory_order_relaxed);
+		if (known != 0) {
+			Images[known].lastUse = UseClock.load(std::memory_order_relaxed);
+			Images[known].untouched = false;
+		}
 		return known;
 	}
 	uint32_t id = 0;
@@ -978,6 +1110,7 @@ uint32_t FxOf(uint32_t image, const SpriteEntry &entry)
 		if (fx == 0) return 0;
 		if (!Images[fx].resident && !Reload(fx)) return 0; // let go of by the budget while its art was held
 		Images[fx].lastUse = UseClock.load(std::memory_order_relaxed);
+		Images[fx].untouched = false;
 		return fx;
 	}
 	Images[image].fxLooked = true;
@@ -1280,7 +1413,7 @@ void ComputeReach(HdImage &img)
 				bool hit = false;
 				if (!indexed) {
 					for (int j = 0; j < n && !hit; ++j) {
-						const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+						const uint32_t *src = Row32(img, v0 + j) + u0;
 						for (int i = 0; i < n; ++i) {
 							if ((src[i] >> 24) >= 32) {
 								hit = true;
@@ -1290,7 +1423,7 @@ void ComputeReach(HdImage &img)
 					}
 				} else {
 					for (int j = 0; j < n && !hit; ++j) {
-						const uint8_t *src = &img.idx[static_cast<size_t>(v0 + j) * img.w + u0];
+						const uint8_t *src = Row8(img, v0 + j) + u0;
 						for (int i = 0; i < n; ++i) {
 							if ((cols[src[i]] >> 24) >= 32) {
 								hit = true;
@@ -1310,7 +1443,7 @@ void ComputeReach(HdImage &img)
 					const int v = std::min(img.h - 1, (ly * n + j) * img.h / (img.loH * n));
 					for (int i = 0; i < n; ++i) {
 						const int u = std::min(img.w - 1, (lx * n + i) * img.w / (img.loW * n));
-						best = std::max(best, Pixel(img, static_cast<size_t>(v) * img.w + u) >> 24);
+						best = std::max(best, PixelAt(img, v, u) >> 24);
 					}
 				}
 				img.reach[static_cast<size_t>(ly) * img.loW + lx] = best >= 32 ? 1 : 0;
@@ -1418,8 +1551,12 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 	if (img.reach.empty()) ComputeReach(img);
 	const int n = Scale;
 	std::vector<uint32_t> argb(static_cast<size_t>(img.w) * img.h);
-	for (size_t i = 0; i < argb.size(); ++i)
-		argb[i] = img.shadowMarked && IsMarkedShadow(img, i) ? static_cast<uint32_t>(ShadowMarkAlpha) << 24 : Pixel(img, i);
+	for (int y = 0; y < img.h; ++y) {
+		for (int x = 0; x < img.w; ++x) {
+			const size_t i = static_cast<size_t>(y) * img.w + x;
+			argb[i] = img.shadowMarked && IsMarkedShadow(img, i) ? static_cast<uint32_t>(ShadowMarkAlpha) << 24 : PixelAt(img, y, x);
+		}
+	}
 	img.outlineAlpha = OutlineMask(argb.data(), img.w, img.h, n, skipShadow, img.shadowMarked ? ShadowMarkAlpha : 0);
 	const int ow = img.w + 2 * n;
 	const int rw = img.loW + 2;
@@ -2274,14 +2411,14 @@ inline bool BlockAllOpaque(const HdImage &img, const PixelProvenance &p, int x, 
 	uint32_t mask = 0xFF000000U;
 	if (img.idx.empty()) {
 		for (int j = 0; j < n; ++j) {
-			const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+			const uint32_t *src = Row32(img, v0 + j) + u0;
 			for (int i = 0; i < n; ++i)
 				mask &= src[i];
 		}
 	} else {
 		const uint32_t *cols = img.colours.data();
 		for (int j = 0; j < n; ++j) {
-			const uint8_t *src = &img.idx[static_cast<size_t>(v0 + j) * img.w + u0];
+			const uint8_t *src = Row8(img, v0 + j) + u0;
 			for (int i = 0; i < n; ++i)
 				mask &= cols[src[i]];
 		}
@@ -2356,7 +2493,7 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 			const ChannelGrade gr = grade->r, gg = grade->g, gb = grade->b;
 			const bool hasFloor = floorFactor > 0;
 			for (int j = 0; j < n; ++j) {
-				const uint8_t *src = &img.idx[static_cast<size_t>(v0 + j) * img.w + u0];
+				const uint8_t *src = Row8(img, v0 + j) + u0;
 				uint32_t *out = dst + static_cast<size_t>(j) * outW;
 				for (int i = 0; i < n; ++i) {
 					const uint32_t s = colours[src[i]];
@@ -2390,7 +2527,7 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 			const uint32_t *lut = (grade != nullptr && palCache != nullptr) ? palCache->Get(p.image, img, *grade, floorFactor) : colours;
 			if (grade == nullptr || palCache != nullptr) {
 				for (int j = 0; j < n; ++j) {
-					const uint8_t *src = &img.idx[static_cast<size_t>(v0 + j) * img.w + u0];
+					const uint8_t *src = Row8(img, v0 + j) + u0;
 					uint32_t *out = dst + static_cast<size_t>(j) * outW;
 					if (n == 4) {
 						const uint32_t s0 = lut[src[0]], s1 = lut[src[1]], s2 = lut[src[2]], s3 = lut[src[3]];
@@ -2430,7 +2567,7 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 		}
 		if (grade == nullptr) {
 			for (int j = 0; j < n; ++j) {
-				const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+				const uint32_t *src = Row32(img, v0 + j) + u0;
 				uint32_t *out = dst + static_cast<size_t>(j) * outW;
 				if (n == 4 && ((src[0] & src[1] & src[2] & src[3]) >= 0xFF000000U)) {
 					out[0] = src[0];
@@ -2468,7 +2605,7 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 		const ChannelGrade gr = grade->r, gg = grade->g, gb = grade->b;
 		const bool hasFloor = floorFactor > 0;
 		for (int j = 0; j < n; ++j) {
-			const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+			const uint32_t *src = Row32(img, v0 + j) + u0;
 			uint32_t *out = dst + static_cast<size_t>(j) * outW;
 			for (int i = 0; i < n; ++i) {
 				const uint32_t s = src[i];
@@ -2543,8 +2680,8 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	for (int j = 0; j < n; ++j) {
 		const int v = inArt ? (exactScale ? (sy * n + j) : std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n))) : 0;
 		const size_t rowAt = static_cast<size_t>(v) * img.w;
-		const uint32_t *row = inArt && !indexed ? &img.px[rowAt] : nullptr;
-		const uint8_t *indices = inArt && indexed ? &img.idx[rowAt] : nullptr;
+		const uint32_t *row = inArt && !indexed ? Row32(img, v) : nullptr;
+		const uint8_t *indices = inArt && indexed ? Row8(img, v) : nullptr;
 		const int ov = outlined ? (sy < 0 ? j : sy >= img.loH ? img.h + n + j
 		                                                      : n + v)
 		                        : 0;
@@ -2767,21 +2904,91 @@ void ComposeOverlays(SDL_Surface *pal, uint32_t *frameBuf, int frameStride, int 
 	}
 }
 
+/** Whether a malloc_trim runs (TrimAfterUnloads), and whether another was asked for meanwhile. */
+std::atomic<bool> Trimming { false };
+std::atomic<bool> TrimAgain { false };
+
+/**
+ * The C library's heap gives the memory of the images let go of back to the system (glibc: malloc_trim) once they took 256 MB or more since it
+ * last did: freed, the pixels of thousands of images (a level's tiles, a monster type's frames) stayed with the process (perf-1201: RSS 9 GB
+ * where the images took 2.3 GB). On a thread of its own: trimming a heap of several GB takes a quarter of a second. ``now``: whatever was let go
+ * of (after a level load, whose decoding left memory too, or with memory low).
+ */
+void TrimAfterUnloads(size_t freed, bool now = false)
+{
+	UntrimmedBytes += freed;
+#if defined(__GLIBC__)
+	if (!TrimHeap || (!now && UntrimmedBytes < (size_t { 256 } << 20))) return;
+	UntrimmedBytes = 0;
+	bool idle = false;
+	if (!Trimming.compare_exchange_strong(idle, true)) {
+		TrimAgain = true; // (the running trim goes on with it)
+		return;
+	}
+	std::thread([]() {
+		for (;;) {
+			TrimAgain = false;
+			malloc_trim(0);
+			if (!TrimAgain.load()) break;
+		}
+		Trimming = false;
+	}).detach();
+#endif
+}
+
+/** Whether ``img`` is a hero's art (the weapon set's, held or pair art): the game frees a hero's sprites and loads them again at every level. */
+bool HeroArtImage(const HdImage &img)
+{
+	return img.file.compare(0, 14, "sprite/plrgfx/") == 0 || HeroArtFile(img.file);
+}
+
+/**
+ * Low system memory (best effort): how many bytes Collect should let go of now, 0 when memory isn't low (or wasn't looked at: every
+ * LowMemoryEvery presents). Below LowMemoryBytes available (DEVILUTIONX_HD_LOW_MEMORY_MB), what brings it back above them, and 256 MB more.
+ */
+size_t LowMemoryWant(uint32_t now)
+{
+	if (LowMemoryBytes == 0 || now - LastMemoryCheck < LowMemoryEvery) return 0;
+	LastMemoryCheck = now;
+	const uint64_t available = AvailableSystemMemory();
+	if (available == 0 || available >= LowMemoryBytes) return 0;
+	++LowMemoryEvents;
+	return static_cast<size_t>(LowMemoryBytes - available) + (size_t { 256 } << 20);
+}
+
 /**
  * Before a frame is composed (main thread): lets go of the pixels of the images nothing holds any more (PendingRelease), and, above the
  * budget, of the images held but not drawn for longest. Neither while a pixel of the PalSurface, of what free silhouettes keep behind, of a
- * tracked off-screen buffer or an effect layer still shows it: those are kept for a later frame.
+ * tracked off-screen buffer or an effect layer still shows it: those are kept for a later frame. Above the budget, images nothing holds go
+ * without waiting out their grace, and images preloaded but never drawn (untouched) count as unused however recently they were loaded: the
+ * budget bounds preloads too.
+ *
+ * A level loading (SetTileset, until the game view is drawn again): every present, the last level's art nothing holds goes without waiting
+ * out its grace (but the heroes', which the new level holds again), and the heap is trimmed: the loading screen swaps the art. Memory low
+ * (LowMemoryWant): images nothing holds, then held images not drawn in this frame, untouched ones first, then the longest undrawn, until
+ * enough is let go of; then the heap is trimmed. They are loaded again when drawn.
  */
 void Collect()
 {
 	if (!UnloadArt) return;
 	const uint32_t now = UseClock.load(std::memory_order_relaxed);
-	if (CollectEvery > 1 && now % CollectEvery != 0) return;
+	const bool switching = LevelSwitch.load(std::memory_order_relaxed);
+	const size_t lowWant = LowMemoryWant(now);
+	if (!switching && lowWant == 0 && CollectEvery > 1 && now % CollectEvery != 0) return;
 	const std::lock_guard<std::mutex> lock(ImagesMutex);
+	size_t freed = 0;
 	const uint32_t view = ViewClock.load(std::memory_order_relaxed);
-	const auto due = [now, view](const HdImage &img) { return view - img.letGoView >= GraceViews || now - img.letGoPresent >= GracePresents; };
 	const bool over = BudgetBytes != 0 && ResidentBytes > BudgetBytes && now - LastBudgetScan >= 30;
-	if (!over && std::none_of(PendingRelease.begin(), PendingRelease.end(), [&due](uint32_t id) { return Images[id].refs == 0 && due(Images[id]); })) return;
+	const bool low = lowWant != 0;
+	const auto due = [now, view, over, low, switching](const HdImage &img) {
+		return over || low || (switching && !HeroArtImage(img)) || view - img.letGoView >= GraceViews || now - img.letGoPresent >= GracePresents;
+	};
+	const bool switched = switching && view != LevelSwitchView; // (the new level's view is drawn: this is the last sweep)
+	if (switched) LevelSwitch = false;
+	if (!over && !low && std::none_of(PendingRelease.begin(), PendingRelease.end(), [&due](uint32_t id) { return Images[id].refs == 0 && due(Images[id]); })) {
+		if (switched) TrimAfterUnloads(0, true);
+		return;
+	}
 	std::vector<uint8_t> shown(Images.size(), 0);
 	const auto mark = [&shown](const std::vector<PixelProvenance> &plane) {
 		for (const PixelProvenance &p : plane)
@@ -2815,24 +3022,37 @@ void Collect()
 			continue;
 		}
 		img.pending = false;
+		freed += img.bytes;
 		Unload(img);
 		if (img.fx != 0) LetGo(img.fx);
 		img.fx = 0;
 		img.fxLooked = false;
 	}
 	PendingRelease = std::move(keep);
-	if (!over) return;
-	LastBudgetScan = now;
-	std::vector<uint32_t> idle;
-	for (uint32_t id = 1; id < Images.size(); ++id) {
-		const HdImage &img = Images[id];
-		if (img.resident && shown[id] == 0 && now - img.lastUse >= IdlePresents) idle.push_back(id);
+	if (over || low) {
+		if (over) LastBudgetScan = now;
+		std::vector<uint32_t> idle;
+		for (uint32_t id = 1; id < Images.size(); ++id) {
+			const HdImage &img = Images[id];
+			if (!img.resident || shown[id] != 0) continue;
+			if (img.untouched || now - img.lastUse >= IdlePresents || (low && img.lastUse != now)) idle.push_back(id);
+		}
+		// what was preloaded and never drawn first, then the longest undrawn
+		std::sort(idle.begin(), idle.end(), [](uint32_t a, uint32_t b) {
+			return Images[a].untouched != Images[b].untouched ? Images[a].untouched : Images[a].lastUse < Images[b].lastUse;
+		});
+		for (const uint32_t id : idle) {
+			const bool overNow = over && ResidentBytes > BudgetBytes;
+			const bool lowNow = low && freed < lowWant;
+			if (!overNow && !lowNow) break;
+			HdImage &img = Images[id];
+			if (!lowNow && !img.untouched && now - img.lastUse < IdlePresents) continue; // (the budget takes idle art alone)
+			freed += img.bytes;
+			Unload(img); // still held: drawn again, it is loaded again
+		}
 	}
-	std::sort(idle.begin(), idle.end(), [](uint32_t a, uint32_t b) { return Images[a].lastUse < Images[b].lastUse; });
-	for (const uint32_t id : idle) {
-		if (ResidentBytes <= BudgetBytes) break;
-		Unload(Images[id]); // still held: drawn again, it is loaded again
-	}
+	if (low && freed != 0) LogInfo("HD: system memory low: let go of {} MB of art", freed >> 20);
+	if (freed != 0 || switched) TrimAfterUnloads(freed, low || switching);
 }
 
 /** Loads an RGBA PNG icon from the active HD pack (loose file or .hdpk archive) and caches it by packPath. */
@@ -3471,10 +3691,14 @@ void LoadHeroArt(HeroArtFolder &folder, std::string line, const char *override)
 } // namespace
 
 void PreloadTileset(std::string_view name, int rows);
-void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet sprites);
+void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet sprites, const std::string *swap = nullptr);
+namespace {
+void CancelPreloads();
+} // namespace
 
 void Init()
 {
+	CancelPreloads(); // (they read what loading a pack replaces)
 	const std::string dir = PackPath();
 	if (!Supported || dir.empty()) return;
 	const auto initStart = std::chrono::steady_clock::now();
@@ -3558,6 +3782,11 @@ void Init()
 		}
 	}
 	Scale = std::clamp(Scale, 1, 8);
+	ManifestOrder.clear();
+	ManifestOrder.reserve(Manifest.size());
+	for (const ManifestEntry &entry : Manifest)
+		ManifestOrder.push_back(&entry);
+	std::sort(ManifestOrder.begin(), ManifestOrder.end(), [](const ManifestEntry *a, const ManifestEntry *b) { return a->first < b->first; });
 	Images.reserve(Manifest.size() + 1 + HeldImageCount);
 	ItemUniqueNames.clear();
 	ItemUniqueArts.clear();
@@ -3607,6 +3836,17 @@ void Init()
 	if (const char *every = std::getenv("DEVILUTIONX_HD_COLLECT_EVERY"); every != nullptr && *every != '\0') CollectEvery = static_cast<uint32_t>(std::max(1, std::atoi(every)));
 	PreloadTiles = true;
 	if (const char *preload = std::getenv("DEVILUTIONX_HD_PRELOAD"); preload != nullptr && *preload != '\0') PreloadTiles = std::atoi(preload) != 0;
+	PreloadInBackground = true;
+	if (const char *async = std::getenv("DEVILUTIONX_HD_PRELOAD_ASYNC"); async != nullptr && *async != '\0') PreloadInBackground = std::atoi(async) != 0;
+	PreloadThreads = std::clamp<size_t>(std::thread::hardware_concurrency() / 2, 1, 8);
+	if (const char *threads = std::getenv("DEVILUTIONX_HD_PRELOAD_THREADS"); threads != nullptr && *threads != '\0') PreloadThreads = static_cast<size_t>(std::clamp(std::atoi(threads), 1, 64));
+	LevelSwitch = false;
+	LowMemoryBytes = uint64_t { 1536 } << 20;
+	if (const char *low = std::getenv("DEVILUTIONX_HD_LOW_MEMORY_MB"); low != nullptr && *low != '\0') LowMemoryBytes = static_cast<uint64_t>(std::max(0.0, std::atof(low)) * (1 << 20));
+	TrimHeap = true;
+	if (const char *trim = std::getenv("DEVILUTIONX_HD_TRIM"); trim != nullptr && *trim != '\0') TrimHeap = std::atoi(trim) != 0;
+	CropArt = true;
+	if (const char *crop = std::getenv("DEVILUTIONX_HD_CROP"); crop != nullptr && *crop != '\0') CropArt = std::atoi(crop) != 0;
 	if (const char *indexed = std::getenv("DEVILUTIONX_HD_INDEXED"); indexed != nullptr && *indexed != '\0') IndexedArt = std::atoi(indexed) != 0;
 	if (const char *budget = std::getenv("DEVILUTIONX_HD_MEMORY_MB"); budget != nullptr && *budget != '\0') BudgetBytes = static_cast<size_t>(std::max(0.0, std::atof(budget)) * (1 << 20));
 	if (const char *log = std::getenv("DEVILUTIONX_HD_MEMLOG"); log != nullptr) MemLog = log;
@@ -3629,7 +3869,10 @@ void Init()
 	    IndexedArt ? "8-bit where 256 colours do" : "all in full colour");
 }
 
-void RegisterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner)
+namespace {
+
+/** RegisterSprites; a monster type's sprites (``swap``: its TRN's name, "" for none) preload only the art of its own swap. */
+void RegisterAndPreload(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner, const std::string *swap)
 {
 	if (!Active) return;
 	if (sprites.isSheet()) {
@@ -3645,9 +3888,22 @@ void RegisterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const 
 		    || stem.compare(0, 15, "sprite/towners/") == 0
 		    || stem.compare(0, 15, "sprite/objects/") == 0
 		    || stem.compare(0, 16, "sprite/missiles/") == 0) {
-			PreloadRegisteredSprites(stem, sprites);
+			PreloadRegisteredSprites(stem, sprites, swap);
 		}
 	}
+}
+
+} // namespace
+
+void RegisterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner)
+{
+	RegisterAndPreload(path, sprites, owner, nullptr);
+}
+
+void RegisterMonsterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner, std::string_view trnFile)
+{
+	const std::string swap = trnFile.empty() ? std::string() : TrnStem(trnFile);
+	RegisterAndPreload(path, sprites, owner, &swap);
 }
 
 void RegisterSpriteList(std::string_view path, uint16_t group, ClxSpriteList list, const void *owner)
@@ -3974,8 +4230,10 @@ void ReadProps(std::string_view name, int rows)
 		if (pillar >= PropFlags.size()) PropFlags.resize(pillar + 1, 0);
 		PropFlags[pillar] |= bits;
 	};
-	for (const auto &[file, palette] : Manifest) {
-		if (file.compare(0, prefix.size(), prefix) != 0) continue;
+	std::vector<const ManifestEntry *> entries;
+	ForManifestPrefix(prefix, [&entries](const ManifestEntry &entry) { entries.push_back(&entry); });
+	for (const ManifestEntry *entry : entries) {
+		const std::string &file = entry->first;
 		const char *stem = file.c_str() + prefix.size();
 		char *end = nullptr;
 		const unsigned long pillar = std::strtoul(stem, &end, 10);
@@ -4009,34 +4267,46 @@ void ReadProps(std::string_view name, int rows)
 
 } // namespace
 
-void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet sprites)
-{
-	if (!PreloadTiles || !Active || ArtStems.count(stem) == 0) return;
-	struct FrameRef {
-		const uint8_t *px = nullptr;
-		int w = 0;
-		int h = 0;
-	};
-	std::unordered_map<std::string, FrameRef> frames;
-	auto addList = [&](uint16_t g, ClxSpriteList list) {
-		for (uint32_t f = 0; f < list.numSprites(); ++f) {
-			const ClxSprite sp = list[f];
-			if (sp.width() == 0 || sp.height() == 0) continue;
-			frames.emplace("/" + std::to_string(g) + "." + std::to_string(f) + ".png", FrameRef { sp.pixelData(), sp.width(), sp.height() });
-		}
-	};
-	if (sprites.isSheet()) {
-		const ClxSpriteSheet sheet = sprites.sheet();
-		for (uint16_t g = 0; g < sheet.numLists(); ++g)
-			addList(g, sheet[g]);
-	} else {
-		addList(0, sprites.list());
-	}
-	if (frames.empty()) return;
+namespace {
 
+/** A frame of sprites the game registered (RegisterSprites): its sprite's pixel data (the Sprites key) and size. */
+struct PreloadFrame {
+	const uint8_t *px = nullptr;
+	int w = 0;
+	int h = 0;
+};
+
+/** The frames of one sprite file to preload: "sprite/<path>" and "/<group>.<frame>.png" -> the frame. */
+struct PreloadJob {
+	std::string stem;
+	std::unordered_map<std::string, PreloadFrame> frames;
+	bool ownSwap = false; ///< a monster type's: only the art of its own swap (``swap``), and of the uniques on top of it
+	std::string swap;
+};
+
+/** Whether ``file`` (under the job's stem) is art the job preloads: its frames, and its palette swaps' (with ownSwap, only its own). */
+bool PreloadsFile(const PreloadJob &job, const std::string &file)
+{
+	if (!job.ownSwap || file[job.stem.size()] != '@') return true;
+	const size_t at = job.stem.size() + 1;
+	const size_t end = file.find('/', at);
+	const std::string_view swap = std::string_view(file).substr(at, end == std::string::npos ? std::string::npos : end - at);
+	if (swap == job.swap) return true;
+	// a unique monster's art on top of the type's swap ("bluered+rcrn", "+eth" for a type without one)
+	return swap.size() > job.swap.size() && swap.compare(0, job.swap.size(), job.swap) == 0 && swap[job.swap.size()] == '+';
+}
+
+/**
+ * Loads the frames of ``job`` that the pack has art for (and their palette swaps' art) and are not loaded yet, on up to ``threads`` threads,
+ * and has each frame's sprite hold its art (as a draw would). With ``budgeted`` it stops once the images take more than the budget
+ * (BudgetBytes; what isn't loaded is loaded when first drawn). ``cancel``: stop as soon as it is set.
+ */
+void RunSpritePreload(const PreloadJob &job, size_t threads, bool budgeted, const std::atomic<bool> *cancel)
+{
 	struct PreloadItem {
 		std::string file;
 		std::string palette;
+		std::string frame;
 		const uint8_t *spritePx = nullptr;
 		int loW = 0;
 		int loH = 0;
@@ -4044,12 +4314,12 @@ void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet spri
 		bool ok = false;
 	};
 	std::vector<PreloadItem> work;
-	const std::string slashPrefix = stem + "/";
-	const std::string atPrefix = stem + "@";
+	const std::string &stem = job.stem;
 	const uint32_t now = UseClock.load(std::memory_order_relaxed);
-	auto holdOnEntry = [&](const uint8_t *spritePx, uint32_t id) {
+	// (the sprite may have been freed since, and its data's address reused: only a frame of this very file holds the art)
+	auto holdOnEntry = [&](const uint8_t *spritePx, const std::string &frame, uint32_t id) {
 		const auto it = Sprites.find(spritePx);
-		if (it == Sprites.end()) return;
+		if (it == Sprites.end() || it->second.stem != stem || it->second.frame != frame) return;
 		auto &imgs = it->second.images;
 		if (std::find(imgs.begin(), imgs.end(), id) == imgs.end()) {
 			imgs.push_back(id);
@@ -4058,34 +4328,39 @@ void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet spri
 	};
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
-		for (const auto &[file, palette] : Manifest) {
-			if (file.compare(0, slashPrefix.size(), slashPrefix) != 0 && file.compare(0, atPrefix.size(), atPrefix) != 0)
-				continue;
+		const auto consider = [&](const ManifestEntry &entry) {
+			const std::string &file = entry.first;
+			if (!PreloadsFile(job, file)) return;
 			const size_t slash = file.rfind('/');
-			if (slash == std::string::npos) continue;
-			const auto fr = frames.find(file.substr(slash));
-			if (fr == frames.end()) continue;
+			if (slash == std::string::npos) return;
+			const std::string frame = file.substr(slash);
+			const auto fr = job.frames.find(frame);
+			if (fr == job.frames.end()) return;
 			const auto found = ImageIds.find(file);
 			if (found != ImageIds.end()) {
 				const uint32_t known = found->second;
-				if (known == 0) continue;
+				if (known == 0) return;
 				if (Images[known].resident) {
 					Images[known].lastUse = now;
-					holdOnEntry(fr->second.px, known);
-					continue;
+					holdOnEntry(fr->second.px, frame, known);
+					return;
 				}
 			}
-			work.push_back(PreloadItem { file, palette, fr->second.px, fr->second.w, fr->second.h, HdImage {}, false });
-		}
+			work.push_back(PreloadItem { file, entry.second, frame, fr->second.px, fr->second.w, fr->second.h, HdImage {}, false });
+		};
+		ForManifestPrefix(stem + "/", consider);
+		ForManifestPrefix(stem + "@", consider);
 	}
 	if (work.empty()) return;
 
 	const bool isMonster = stem.compare(0, 16, "sprite/monsters/") == 0;
 	const bool isFigure = isMonster || stem.compare(0, 15, "sprite/towners/") == 0;
-	const size_t nThreads = std::min<size_t>({ work.size(), std::max<size_t>(1, std::thread::hardware_concurrency()), 16 });
+	const size_t nThreads = std::min<size_t>(work.size(), std::max<size_t>(1, threads));
 	std::atomic<size_t> next { 0 };
 	auto worker = [&]() {
 		for (;;) {
+			if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) break;
+			if (budgeted && BudgetBytes != 0 && ResidentBytes.load(std::memory_order_relaxed) > BudgetBytes) break;
 			const size_t i = next.fetch_add(1, std::memory_order_relaxed);
 			if (i >= work.size()) break;
 			if (LoadImage(work[i].file, work[i].palette, work[i].img)) {
@@ -4099,12 +4374,12 @@ void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet spri
 	if (nThreads <= 1) {
 		worker();
 	} else {
-		std::vector<std::thread> threads;
-		threads.reserve(nThreads - 1);
+		std::vector<std::thread> pool;
+		pool.reserve(nThreads - 1);
 		for (size_t t = 1; t < nThreads; ++t)
-			threads.emplace_back(worker);
+			pool.emplace_back(worker);
 		worker();
-		for (auto &t : threads)
+		for (auto &t : pool)
 			t.join();
 	}
 	{
@@ -4119,7 +4394,7 @@ void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet spri
 					Unload(item.img);
 					if (known != 0) {
 						Images[known].lastUse = finishNow;
-						holdOnEntry(item.spritePx, known);
+						holdOnEntry(item.spritePx, item.frame, known);
 					}
 					continue;
 				}
@@ -4129,6 +4404,12 @@ void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet spri
 				dst.px = std::move(item.img.px);
 				dst.idx = std::move(item.img.idx);
 				dst.colours = std::move(item.img.colours);
+				dst.storedTop = item.img.storedTop;
+				dst.storedRows = item.img.storedRows;
+				dst.cropped = item.img.cropped;
+				dst.shadowMarked = item.img.shadowMarked;
+				dst.shadowIndex = item.img.shadowIndex;
+				dst.shadowMask = std::move(item.img.shadowMask);
 				dst.hasRef = item.img.hasRef;
 				dst.ref = item.img.ref;
 				dst.reach.clear();
@@ -4138,7 +4419,8 @@ void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet spri
 				dst.bytes = item.img.bytes;
 				dst.resident = true;
 				dst.lastUse = finishNow;
-				holdOnEntry(item.spritePx, known);
+				dst.untouched = true;
+				holdOnEntry(item.spritePx, item.frame, known);
 				continue;
 			}
 			item.img.file = item.file;
@@ -4149,13 +4431,150 @@ void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet spri
 			item.img.figure = isFigure;
 			item.img.monster = isMonster;
 			item.img.lastUse = finishNow;
+			item.img.untouched = true;
 			Images.push_back(std::move(item.img));
 			const uint32_t id = static_cast<uint32_t>(Images.size() - 1);
 			ImageIds.emplace(item.file, id);
-			holdOnEntry(item.spritePx, id);
+			holdOnEntry(item.spritePx, item.frame, id);
 			if (DumpIds) std::ofstream(DumpDir + "/ids.txt", std::ios::app) << id << ' ' << item.file << '\n';
 		}
 	}
+}
+
+/**
+ * Preloads that the main thread asked for (a monster type spawned in the game: RegisterSprites), one after the other on a thread of their own,
+ * so that the frame the game loads the sprites in isn't held up by loading thousands of images (perf-1201: 1.2 s); its first frames load
+ * what they draw and the preload hasn't reached yet, as without preloading.
+ */
+struct Preloader {
+	std::mutex mtx;
+	std::condition_variable cv;
+	std::deque<PreloadJob> jobs;
+	bool busy = false;
+	bool stop = false;
+	std::atomic<bool> cancel { false };
+	std::thread thread;
+
+	Preloader()
+	    : thread([this]() { Loop(); })
+	{
+	}
+
+	void Loop()
+	{
+		for (;;) {
+			PreloadJob job;
+			{
+				std::unique_lock<std::mutex> lk(mtx);
+				cv.wait(lk, [&]() { return stop || !jobs.empty(); });
+				if (stop) return;
+				job = std::move(jobs.front());
+				jobs.pop_front();
+				busy = true;
+			}
+			RunSpritePreload(job, PreloadThreads, true, &cancel);
+			{
+				const std::lock_guard<std::mutex> lk(mtx);
+				busy = false;
+			}
+			cv.notify_all();
+		}
+	}
+
+	void Add(PreloadJob &&job)
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			jobs.push_back(std::move(job));
+		}
+		cv.notify_all();
+	}
+
+	void WaitIdle()
+	{
+		std::unique_lock<std::mutex> lk(mtx);
+		cv.wait(lk, [&]() { return jobs.empty() && !busy; });
+	}
+
+	/** Drops the preloads not started, stops the one running and waits for it. */
+	void Cancel()
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			jobs.clear();
+			cancel = true;
+		}
+		WaitIdle();
+		cancel = false;
+	}
+
+	~Preloader()
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			jobs.clear();
+			stop = true;
+			cancel = true;
+		}
+		cv.notify_all();
+		thread.join();
+	}
+};
+
+Preloader *ThePreloader = nullptr; ///< made at the first preload in the background
+
+Preloader &GetPreloader()
+{
+	static Preloader preloader;
+	ThePreloader = &preloader;
+	return preloader;
+}
+
+/** Drops the preloads in the background not started, and stops the one running (Init). */
+void CancelPreloads()
+{
+	if (ThePreloader != nullptr) ThePreloader->Cancel();
+}
+
+} // namespace
+
+/**
+ * Preloads the frames of a sprite file the game registered (RegisterSprites): in the background when the main thread registered them (see
+ * Preloader), right away on any other thread (the level loader: the level then starts with its monsters' art loaded).
+ */
+void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet sprites, const std::string *swap)
+{
+	if (!PreloadTiles || !Active || ArtStems.count(stem) == 0) return;
+	PreloadJob job;
+	job.stem = stem;
+	job.ownSwap = swap != nullptr;
+	if (swap != nullptr) job.swap = *swap;
+	auto addList = [&](uint16_t g, ClxSpriteList list) {
+		for (uint32_t f = 0; f < list.numSprites(); ++f) {
+			const ClxSprite sp = list[f];
+			if (sp.width() == 0 || sp.height() == 0) continue;
+			job.frames.emplace("/" + std::to_string(g) + "." + std::to_string(f) + ".png", PreloadFrame { sp.pixelData(), sp.width(), sp.height() });
+		}
+	};
+	if (sprites.isSheet()) {
+		const ClxSpriteSheet sheet = sprites.sheet();
+		for (uint16_t g = 0; g < sheet.numLists(); ++g)
+			addList(g, sheet[g]);
+	} else {
+		addList(0, sprites.list());
+	}
+	if (job.frames.empty()) return;
+	const bool mainThread = MainThreadId != std::thread::id {} && std::this_thread::get_id() == MainThreadId;
+	if (mainThread && PreloadInBackground) {
+		GetPreloader().Add(std::move(job));
+		return;
+	}
+	RunSpritePreload(job, std::min<size_t>(std::max<size_t>(1, std::thread::hardware_concurrency()), 16), false, nullptr);
+}
+
+void WaitForPreloads()
+{
+	if (ThePreloader != nullptr) ThePreloader->WaitIdle();
 }
 
 void PreloadTileset(std::string_view name, int rows)
@@ -4188,10 +4607,7 @@ void PreloadTileset(std::string_view name, int rows)
 			}
 			work.push_back(PreloadItem { file, palette, loW, loH, HdImage {}, false });
 		};
-		for (const auto &[file, palette] : Manifest) {
-			if (file.compare(0, tilePrefix.size(), tilePrefix) == 0)
-				enqueue(file, palette, 64, rows * 32);
-		}
+		ForManifestPrefix(tilePrefix, [&](const ManifestEntry &entry) { enqueue(entry.first, entry.second, 64, rows * 32); });
 		for (const auto &[file, prop] : Props) {
 			const auto it = Manifest.find(file);
 			enqueue(file, it != Manifest.end() ? it->second : std::string(), prop.w, prop.h);
@@ -4247,6 +4663,12 @@ void PreloadTileset(std::string_view name, int rows)
 				dst.px = std::move(item.img.px);
 				dst.idx = std::move(item.img.idx);
 				dst.colours = std::move(item.img.colours);
+				dst.storedTop = item.img.storedTop;
+				dst.storedRows = item.img.storedRows;
+				dst.cropped = item.img.cropped;
+				dst.shadowMarked = item.img.shadowMarked;
+				dst.shadowIndex = item.img.shadowIndex;
+				dst.shadowMask = std::move(item.img.shadowMask);
 				dst.hasRef = item.img.hasRef;
 				dst.ref = item.img.ref;
 				dst.reach.clear();
@@ -4256,6 +4678,7 @@ void PreloadTileset(std::string_view name, int rows)
 				dst.bytes = item.img.bytes;
 				dst.resident = true;
 				dst.lastUse = finishNow;
+				dst.untouched = true;
 				if (TileHeld.insert(known).second) Hold(known);
 				++loaded;
 				continue;
@@ -4268,6 +4691,7 @@ void PreloadTileset(std::string_view name, int rows)
 			PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
 			item.img.world = true;
 			item.img.lastUse = finishNow;
+			item.img.untouched = true;
 			Images.push_back(std::move(item.img));
 			const uint32_t id = static_cast<uint32_t>(Images.size() - 1);
 			ImageIds.emplace(item.file, id);
@@ -4282,6 +4706,8 @@ void PreloadTileset(std::string_view name, int rows)
 
 void SetTileset(std::string_view name, int rows)
 {
+	LevelSwitchView = ViewClock.load();
+	LevelSwitch = Active && UnloadArt && !name.empty();
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		if (name != Tileset) { // the pillars of the last tileset are no longer drawn
@@ -4463,7 +4889,10 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 				}
 			}
 			if (image != 0 && !Images[image].resident && !Reload(image)) image = 0; // (a unique item's art is kept by the entry, not looked up)
-			if (image != 0) Images[image].lastUse = UseClock.load(std::memory_order_relaxed);
+			if (image != 0) {
+				Images[image].lastUse = UseClock.load(std::memory_order_relaxed);
+				Images[image].untouched = false;
+			}
 			if (!held) HoldFor(entry, image);
 		}
 	}
@@ -4868,7 +5297,7 @@ void PropSource(HdImage &img)
 				const int v = std::min(img.h - 1, (ly * n + j) * img.h / (img.loH * n));
 				for (int i = 0; i < n; ++i) {
 					const int u = std::min(img.w - 1, (lx * n + i) * img.w / (img.loW * n));
-					const uint32_t c = Pixel(img, static_cast<size_t>(v) * img.w + u);
+					const uint32_t c = PixelAt(img, v, u);
 					const uint32_t a = c >> 24;
 					most = std::max(most, a);
 					sumA += a;
@@ -5195,6 +5624,7 @@ void MarkBlend(const uint8_t * /*dst*/, const uint8_t * /*lit*/, unsigned /*n*/)
 std::atomic<bool> OffThreadTracking { false };
 void MarkOffThread(const uint8_t * /*dst*/, const uint8_t * /*src*/, unsigned /*n*/, uint8_t /*light*/, const uint8_t * /*lights*/, uint8_t /*color*/) { }
 bool Enabled() { return false; }
+void WaitForPreloads() { }
 void Init() { }
 int PackScale() { return 1; }
 void SetPackPath(std::string_view /*path*/, std::string_view /*base*/) { }
@@ -5202,6 +5632,7 @@ std::string PackPath() { return {}; }
 int MonsterLight(std::string_view /*spritePath*/, std::string_view /*trnFile*/) { return 0; }
 int UniqueMonsterLight(std::string_view /*spritePath*/, std::string_view /*trnFile*/, std::string_view /*uniqueTrn*/, std::string_view /*uniqueName*/) { return 0; }
 void RegisterSprites(std::string_view /*path*/, ClxSpriteListOrSheet /*sprites*/, const void * /*owner*/) { }
+void RegisterMonsterSprites(std::string_view /*path*/, ClxSpriteListOrSheet /*sprites*/, const void * /*owner*/, std::string_view /*trnFile*/) { }
 void RegisterSpriteList(std::string_view /*path*/, uint16_t /*group*/, ClxSpriteList /*list*/, const void * /*owner*/) { }
 void ForgetSprites(const void * /*owner*/) { }
 MemoryUse Memory() { return {}; }

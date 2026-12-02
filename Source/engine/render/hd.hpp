@@ -180,6 +180,20 @@
  * through the light table. See-through: a prop is drawn half over what is behind it while its pillar would be (a wall near the hero), else
  * opaque. A tileset without any "prop/" file or "propfloor" line draws exactly as before.
  *
+ * Preloading: a level's pillars and props (SetTileset) and every frame of a monster type, towner, object or missile the game loads
+ * (RegisterSprites; a monster type's own palette swap alone: RegisterMonsterSprites) are loaded up front, so that their first draws don't
+ * load them (DEVILUTIONX_HD_PRELOAD=0: not). The level loader's preloads are done before its loading screen ends, and while it shows the last
+ * level's art nothing holds any more is let go of at once (the heroes' aside) and the heap trimmed: the loading screen swaps the art. A
+ * monster type the game loads while a level runs (a spawn) is preloaded in the background, on its own threads (DEVILUTIONX_HD_PRELOAD_THREADS,
+ * default half the cores, at most 8; DEVILUTIONX_HD_PRELOAD_ASYNC=0: before RegisterSprites returns, as before), and its frames drawn before
+ * that load as they are drawn. Preloaded images count against the budget: above it, images preloaded and not drawn since go first, images
+ * nothing holds go without waiting out their grace, and a preload in the background stops. On glibc the memory of images let go of is given
+ * back to the system (malloc_trim, on a thread of its own; DEVILUTIONX_HD_TRIM=0: not). An image keeps only the rows between its first and
+ * its last that aren't wholly clear (a pillar's picture is mostly clear above its floor; DEVILUTIONX_HD_CROP=0: all rows).
+ * Low memory: every 30 presents the system's available memory is looked at (Linux MemAvailable, Windows ullAvailPhys); below
+ * DEVILUTIONX_HD_LOW_MEMORY_MB (default 1536; 0: never) the art not drawn in this frame and not on screen is let go of, what was preloaded and
+ * never drawn first, then the longest undrawn, until that much is back (and 256 MB more), and the heap trimmed. It is loaded again when drawn.
+ *
  * Memory: an image is loaded when a sprite frame (or pillar) is first drawn with it, and belongs to the sprite data it was registered for
  * (RegisterSprites): when the game frees that data (a hero's graphics swapped for another weapon or armour, a level's monsters, missiles),
  * the images only it held are let go, as soon as no pixel of the screen (or of a tracked off-screen buffer, or an effect layer) still shows
@@ -413,12 +427,20 @@ int UniqueMonsterLight(std::string_view spritePath, std::string_view trnFile, st
  */
 void RegisterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner = nullptr);
 void RegisterSpriteList(std::string_view path, uint16_t group, ClxSpriteList list, const void *owner = nullptr);
+/**
+ * RegisterSprites for a monster type's sprites, drawn through its TRN ``trnFile`` (monstdat's, "" for none): its preload takes the art of
+ * that palette swap alone (and of the unique monsters on top of it), not every swap the pack has for the sprite file.
+ */
+void RegisterMonsterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner, std::string_view trnFile);
 
 /**
  * The game frees the sprite data registered with ``owner``: forgets its sprites, and lets go of the HD images only they held (see "Memory" at
  * the top of this file). Owned CLX lists and sheets call it as they are freed (ClxFreeHook); other buffers (monster.cpp) call it themselves.
  */
 void ForgetSprites(const void *owner);
+
+/** Waits until the preloads in the background (see "Preloading" at the top of this file) are done. */
+void WaitForPreloads();
 
 /** What the HD images take (see "Memory" at the top of this file). */
 struct MemoryUse {
