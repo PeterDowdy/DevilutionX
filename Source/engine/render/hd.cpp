@@ -153,6 +153,7 @@ std::unordered_map<const void *, std::vector<const uint8_t *>> Owners; ///< Regi
 std::unordered_set<uint32_t> TileHeld;     ///< the pillars' images of the tileset in use, which it holds (SetTileset lets go of them)
 std::vector<uint32_t> PendingRelease;      ///< images nothing holds any more: Collect lets go of their pixels once nothing on screen shows them
 bool UnloadArt = true;                     ///< DEVILUTIONX_HD_UNLOAD=0: images are kept once loaded, as before
+bool PreloadTiles = true;                  ///< DEVILUTIONX_HD_PRELOAD=0: load level tiles/props lazily on first draw instead of up front
 bool IndexedArt = true;                    ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
 size_t BudgetBytes = 0;                    ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
 constexpr size_t DefaultBudgetMb = 4096;
@@ -3256,6 +3257,9 @@ void LoadHeroArt(HeroArtFolder &folder, std::string line, const char *override)
 }
 } // namespace
 
+void PreloadTileset(std::string_view name, int rows);
+void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet sprites);
+
 void Init()
 {
 	const std::string dir = PackPath();
@@ -3386,6 +3390,7 @@ void Init()
 	if (MinBright > 0)
 		LogInfo("HD: minimum brightness for monsters, {}", MinBright);
 	if (const char *unload = std::getenv("DEVILUTIONX_HD_UNLOAD"); unload != nullptr && *unload != '\0') UnloadArt = std::atoi(unload) != 0;
+	if (const char *preload = std::getenv("DEVILUTIONX_HD_PRELOAD"); preload != nullptr && *preload != '\0') PreloadTiles = std::atoi(preload) != 0;
 	if (const char *indexed = std::getenv("DEVILUTIONX_HD_INDEXED"); indexed != nullptr && *indexed != '\0') IndexedArt = std::atoi(indexed) != 0;
 	if (const char *budget = std::getenv("DEVILUTIONX_HD_MEMORY_MB"); budget != nullptr && *budget != '\0') BudgetBytes = static_cast<size_t>(std::max(0.0, std::atof(budget)) * (1 << 20));
 	if (const char *log = std::getenv("DEVILUTIONX_HD_MEMLOG"); log != nullptr) MemLog = log;
@@ -3396,6 +3401,7 @@ void Init()
 		PropsTileset = Tileset + "/" + std::to_string(TilesetRows);
 		ReadProps(Tileset, TilesetRows);
 	}
+	PreloadTileset(Tileset, TilesetRows);
 	SurfaceBlitHook = &CopyProvenance;
 	if (ClxFreeHook == nullptr) {
 		ClxFreeHook = [](const uint8_t *data) { ForgetSprites(data); };
@@ -3416,6 +3422,15 @@ void RegisterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const 
 			RegisterSpriteList(path, g, sheet[g], owner != nullptr ? owner : sheet.data());
 	} else {
 		RegisterSpriteList(path, 0, sprites.list(), owner);
+	}
+	if (PreloadTiles) {
+		const std::string stem = "sprite/" + NormalizePath(path);
+		if (stem.compare(0, 16, "sprite/monsters/") == 0
+		    || stem.compare(0, 15, "sprite/towners/") == 0
+		    || stem.compare(0, 15, "sprite/objects/") == 0
+		    || stem.compare(0, 16, "sprite/missiles/") == 0) {
+			PreloadRegisteredSprites(stem, sprites);
+		}
 	}
 }
 
@@ -3778,21 +3793,295 @@ void ReadProps(std::string_view name, int rows)
 
 } // namespace
 
+void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet sprites)
+{
+	if (!PreloadTiles || !Active || ArtStems.count(stem) == 0) return;
+	struct FrameRef {
+		const uint8_t *px = nullptr;
+		int w = 0;
+		int h = 0;
+	};
+	std::unordered_map<std::string, FrameRef> frames;
+	auto addList = [&](uint16_t g, ClxSpriteList list) {
+		for (uint32_t f = 0; f < list.numSprites(); ++f) {
+			const ClxSprite sp = list[f];
+			if (sp.width() == 0 || sp.height() == 0) continue;
+			frames.emplace("/" + std::to_string(g) + "." + std::to_string(f) + ".png", FrameRef { sp.pixelData(), sp.width(), sp.height() });
+		}
+	};
+	if (sprites.isSheet()) {
+		const ClxSpriteSheet sheet = sprites.sheet();
+		for (uint16_t g = 0; g < sheet.numLists(); ++g)
+			addList(g, sheet[g]);
+	} else {
+		addList(0, sprites.list());
+	}
+	if (frames.empty()) return;
+
+	struct PreloadItem {
+		std::string file;
+		std::string palette;
+		const uint8_t *spritePx = nullptr;
+		int loW = 0;
+		int loH = 0;
+		HdImage img;
+		bool ok = false;
+	};
+	std::vector<PreloadItem> work;
+	const std::string slashPrefix = stem + "/";
+	const std::string atPrefix = stem + "@";
+	const uint32_t now = UseClock.load(std::memory_order_relaxed);
+	auto holdOnEntry = [&](const uint8_t *spritePx, uint32_t id) {
+		const auto it = Sprites.find(spritePx);
+		if (it == Sprites.end()) return;
+		auto &imgs = it->second.images;
+		if (std::find(imgs.begin(), imgs.end(), id) == imgs.end()) {
+			imgs.push_back(id);
+			Hold(id);
+		}
+	};
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		for (const auto &[file, palette] : Manifest) {
+			if (file.compare(0, slashPrefix.size(), slashPrefix) != 0 && file.compare(0, atPrefix.size(), atPrefix) != 0)
+				continue;
+			const size_t slash = file.rfind('/');
+			if (slash == std::string::npos) continue;
+			const auto fr = frames.find(file.substr(slash));
+			if (fr == frames.end()) continue;
+			const auto found = ImageIds.find(file);
+			if (found != ImageIds.end()) {
+				const uint32_t known = found->second;
+				if (known == 0) continue;
+				if (Images[known].resident) {
+					Images[known].lastUse = now;
+					holdOnEntry(fr->second.px, known);
+					continue;
+				}
+			}
+			work.push_back(PreloadItem { file, palette, fr->second.px, fr->second.w, fr->second.h, HdImage {}, false });
+		}
+	}
+	if (work.empty()) return;
+
+	const bool isMonster = stem.compare(0, 16, "sprite/monsters/") == 0;
+	const bool isFigure = isMonster || stem.compare(0, 15, "sprite/towners/") == 0;
+	const size_t nThreads = std::min<size_t>({ work.size(), std::max<size_t>(1, std::thread::hardware_concurrency()), 16 });
+	std::atomic<size_t> next { 0 };
+	auto worker = [&]() {
+		for (;;) {
+			const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+			if (i >= work.size()) break;
+			if (LoadImage(work[i].file, work[i].palette, work[i].img)) {
+				work[i].img.loW = work[i].loW;
+				work[i].img.loH = work[i].loH;
+				ReadBox(work[i].file, work[i].img);
+				work[i].ok = true;
+			}
+		}
+	};
+	if (nThreads <= 1) {
+		worker();
+	} else {
+		std::vector<std::thread> threads;
+		threads.reserve(nThreads - 1);
+		for (size_t t = 1; t < nThreads; ++t)
+			threads.emplace_back(worker);
+		worker();
+		for (auto &t : threads)
+			t.join();
+	}
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		const uint32_t finishNow = UseClock.load(std::memory_order_relaxed);
+		for (auto &item : work) {
+			if (!item.ok) continue;
+			const auto found = ImageIds.find(item.file);
+			if (found != ImageIds.end()) {
+				const uint32_t known = found->second;
+				if (known == 0 || Images[known].resident) {
+					Unload(item.img);
+					if (known != 0) {
+						Images[known].lastUse = finishNow;
+						holdOnEntry(item.spritePx, known);
+					}
+					continue;
+				}
+				HdImage &dst = Images[known];
+				dst.w = item.img.w;
+				dst.h = item.img.h;
+				dst.px = std::move(item.img.px);
+				dst.idx = std::move(item.img.idx);
+				dst.colours = std::move(item.img.colours);
+				dst.hasRef = item.img.hasRef;
+				dst.ref = item.img.ref;
+				dst.reach.clear();
+				dst.outlineAlpha.clear();
+				dst.outlineReach.clear();
+				dst.propSource.clear();
+				dst.bytes = item.img.bytes;
+				dst.resident = true;
+				dst.lastUse = finishNow;
+				holdOnEntry(item.spritePx, known);
+				continue;
+			}
+			item.img.file = item.file;
+			const auto key = PaletteKeys.emplace(item.palette, static_cast<uint32_t>(PaletteKeys.size()));
+			item.img.palette = key.first->second;
+			PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
+			item.img.world = true;
+			item.img.figure = isFigure;
+			item.img.monster = isMonster;
+			item.img.lastUse = finishNow;
+			Images.push_back(std::move(item.img));
+			const uint32_t id = static_cast<uint32_t>(Images.size() - 1);
+			ImageIds.emplace(item.file, id);
+			holdOnEntry(item.spritePx, id);
+			if (DumpIds) std::ofstream(DumpDir + "/ids.txt", std::ios::app) << id << ' ' << item.file << '\n';
+		}
+	}
+}
+
+void PreloadTileset(std::string_view name, int rows)
+{
+	if (!PreloadTiles || !Active || name.empty() || rows <= 0) return;
+	struct PreloadItem {
+		std::string file;
+		std::string palette;
+		int loW = 0;
+		int loH = 0;
+		HdImage img;
+		bool ok = false;
+	};
+	std::vector<PreloadItem> work;
+	const std::string tilePrefix = "tile/" + std::string(name) + "/";
+	const uint32_t now = UseClock.load(std::memory_order_relaxed);
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		if (name != Tileset) return;
+		auto enqueue = [&](const std::string &file, const std::string &palette, int loW, int loH) {
+			const auto found = ImageIds.find(file);
+			if (found != ImageIds.end()) {
+				const uint32_t known = found->second;
+				if (known == 0) return;
+				if (Images[known].resident) {
+					Images[known].lastUse = now;
+					if (TileHeld.insert(known).second) Hold(known);
+					return;
+				}
+			}
+			work.push_back(PreloadItem { file, palette, loW, loH, HdImage {}, false });
+		};
+		for (const auto &[file, palette] : Manifest) {
+			if (file.compare(0, tilePrefix.size(), tilePrefix) == 0)
+				enqueue(file, palette, 64, rows * 32);
+		}
+		for (const auto &[file, prop] : Props) {
+			const auto it = Manifest.find(file);
+			enqueue(file, it != Manifest.end() ? it->second : std::string(), prop.w, prop.h);
+		}
+	}
+	if (work.empty()) return;
+	const auto t0 = std::chrono::steady_clock::now();
+	const size_t nThreads = std::min<size_t>({ work.size(), std::max<size_t>(1, std::thread::hardware_concurrency()), 16 });
+	std::atomic<size_t> next { 0 };
+	auto worker = [&]() {
+		for (;;) {
+			const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+			if (i >= work.size()) break;
+			work[i].ok = LoadImage(work[i].file, work[i].palette, work[i].img);
+		}
+	};
+	if (nThreads <= 1) {
+		worker();
+	} else {
+		std::vector<std::thread> threads;
+		threads.reserve(nThreads - 1);
+		for (size_t t = 1; t < nThreads; ++t)
+			threads.emplace_back(worker);
+		worker();
+		for (auto &t : threads)
+			t.join();
+	}
+	size_t loaded = 0;
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		const bool sameTileset = (name == Tileset);
+		const uint32_t finishNow = UseClock.load(std::memory_order_relaxed);
+		for (auto &item : work) {
+			if (!item.ok) continue;
+			if (!sameTileset) {
+				Unload(item.img);
+				continue;
+			}
+			const auto found = ImageIds.find(item.file);
+			if (found != ImageIds.end()) {
+				const uint32_t known = found->second;
+				if (known == 0 || Images[known].resident) {
+					Unload(item.img);
+					if (known != 0) {
+						Images[known].lastUse = finishNow;
+						if (TileHeld.insert(known).second) Hold(known);
+					}
+					continue;
+				}
+				HdImage &dst = Images[known];
+				dst.w = item.img.w;
+				dst.h = item.img.h;
+				dst.px = std::move(item.img.px);
+				dst.idx = std::move(item.img.idx);
+				dst.colours = std::move(item.img.colours);
+				dst.hasRef = item.img.hasRef;
+				dst.ref = item.img.ref;
+				dst.reach.clear();
+				dst.outlineAlpha.clear();
+				dst.outlineReach.clear();
+				dst.propSource.clear();
+				dst.bytes = item.img.bytes;
+				dst.resident = true;
+				dst.lastUse = finishNow;
+				if (TileHeld.insert(known).second) Hold(known);
+				++loaded;
+				continue;
+			}
+			item.img.loW = item.loW;
+			item.img.loH = item.loH;
+			item.img.file = item.file;
+			const auto key = PaletteKeys.emplace(item.palette, static_cast<uint32_t>(PaletteKeys.size()));
+			item.img.palette = key.first->second;
+			PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
+			item.img.world = true;
+			item.img.lastUse = finishNow;
+			Images.push_back(std::move(item.img));
+			const uint32_t id = static_cast<uint32_t>(Images.size() - 1);
+			ImageIds.emplace(item.file, id);
+			if (TileHeld.insert(id).second) Hold(id);
+			if (DumpIds) std::ofstream(DumpDir + "/ids.txt", std::ios::app) << id << ' ' << item.file << '\n';
+			++loaded;
+		}
+	}
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	LogInfo("HD: preloaded {} tiles/props for {} in {:.0f} ms ({} threads)", loaded, name, ms, nThreads);
+}
+
 void SetTileset(std::string_view name, int rows)
 {
-	const std::lock_guard<std::mutex> lock(ImagesMutex);
-	if (name != Tileset) { // the pillars of the last tileset are no longer drawn
-		for (const uint32_t id : TileHeld)
-			LetGo(id);
-		TileHeld.clear();
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		if (name != Tileset) { // the pillars of the last tileset are no longer drawn
+			for (const uint32_t id : TileHeld)
+				LetGo(id);
+			TileHeld.clear();
+		}
+		Tileset = name;
+		TilesetRows = rows;
+		const std::string key = std::string(name) + "/" + std::to_string(rows);
+		if (key != PropsTileset) {
+			PropsTileset = key;
+			ReadProps(name, rows);
+		}
 	}
-	Tileset = name;
-	TilesetRows = rows;
-	const std::string key = std::string(name) + "/" + std::to_string(rows);
-	if (key != PropsTileset) {
-		PropsTileset = key;
-		ReadProps(name, rows);
-	}
+	PreloadTileset(name, rows);
 }
 
 uint8_t LightLevelOf(const uint8_t *table)
