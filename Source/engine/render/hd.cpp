@@ -19,8 +19,8 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
-#include <thread>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -49,8 +49,8 @@ uint32_t TrackSerial = 0;
 uint8_t TrackUnder = 0;
 uint8_t TrackShade = 0;
 bool TrackBlend = false;
-uint8_t TrackOutline = 0;       ///< 0 none, 1 HD-alpha outline active (OutlineScope)
-uint8_t TrackOutlineColor = 0;  ///< palette index of the HD-alpha outline colour (OutlineScope)
+uint8_t TrackOutline = 0;            ///< 0 none, 1 HD-alpha outline active (OutlineScope)
+uint8_t TrackOutlineColor = 0;       ///< palette index of the HD-alpha outline colour (OutlineScope)
 bool TrackOutlineSkipShadow = false; ///< exclude pure-black baked shadow pixels from outline mask
 std::atomic<bool> OffThreadTracking { false };
 
@@ -67,39 +67,39 @@ struct HdImage {
 	int h = 0;
 	int loW = 0; ///< the original's size, which the HD art covers
 	int loH = 0;
-	std::vector<uint32_t> px;     ///< 0xAARRGGBB, for art of more than 256 colours (empty otherwise: see idx)
-	std::vector<uint8_t> idx;     ///< art of 256 colours or fewer: per pixel, where its colour is in ``colours`` (StorePixels; read with Pixel)
+	std::vector<uint32_t> px;      ///< 0xAARRGGBB, for art of more than 256 colours (empty otherwise: see idx)
+	std::vector<uint8_t> idx;      ///< art of 256 colours or fewer: per pixel, where its colour is in ``colours`` (StorePixels; read with Pixel)
 	std::vector<uint32_t> colours; ///< 0xAARRGGBB
-	std::array<uint8_t, 768> ref; ///< the palette the art was authored against
+	std::array<uint8_t, 768> ref;  ///< the palette the art was authored against
 	bool hasRef = false;
-	uint32_t palette = 0; ///< which reference palette (PaletteKeys): pillars are graded by light level and palette
-	bool world = false;   ///< art of the game world (monsters, heroes, towners, items, objects, missiles, levels), not of the panels and menus
-	bool figure = false;  ///< a monster's, hero's or towner's art (OverEarlierFigure)
-	bool monster = false; ///< a monster's art (MinBright)
-	bool font = false;    ///< a font glyph's art ("sprite/fonts/"): graded per draw even through a text-colour TRN
-	std::vector<uint8_t> reach; ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
+	uint32_t palette = 0;              ///< which reference palette (PaletteKeys): pillars are graded by light level and palette
+	bool world = false;                ///< art of the game world (monsters, heroes, towners, items, objects, missiles, levels), not of the panels and menus
+	bool figure = false;               ///< a monster's, hero's or towner's art (OverEarlierFigure)
+	bool monster = false;              ///< a monster's art (MinBright)
+	bool font = false;                 ///< a font glyph's art ("sprite/fonts/"): graded per draw even through a text-colour TRN
+	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
 	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: the art (reach) or outlineAlpha is in its block
 	bool outlineSkipShadow = false;    ///< whether outlineAlpha excluded pure-black baked shadow pixels
 	bool shadowMarked = false;         ///< its baked shadow is marked (MarkedShadow): drawn opaque, told apart by shadowIndex / shadowMask
 	int16_t shadowIndex = -1;          ///< marked indexed art: the entry of ``colours`` the shadow's pixels use (now opaque black)
 	std::vector<uint8_t> shadowMask;   ///< marked art of more than 256 colours: per pixel, 1 where it is the shadow (now opaque black)
-	std::vector<uint8_t> propSource; ///< a prop's: per original pixel, the reference palette's colour nearest its art there, 0 where it has none (PropSource)
-	uint32_t fx = 0;            ///< a sprite frame's effect layer ("fx/..."), an image of its own; looked up when the frame is first drawn into the game view
+	std::vector<uint8_t> propSource;   ///< a prop's: per original pixel, the reference palette's colour nearest its art there, 0 where it has none (PropSource)
+	uint32_t fx = 0;                   ///< a sprite frame's effect layer ("fx/..."), an image of its own; looked up when the frame is first drawn into the game view
 	bool fxLooked = false;
 	int fxDx = 0; ///< an effect layer: where its rectangle (loW x loH original pixels) starts, relative to its sprite's top-left
 	int fxDy = 0;
 	bool boxed = false; ///< a sprite frame whose art covers more than the sprite ("hdbox"): loW x loH is then the art's rectangle
 	int boxDx = 0;      ///< where that rectangle starts, relative to the sprite's top-left
 	int boxDy = 0;
-	std::string file;   ///< the pack file the picture was loaded from: a palette swap's art finds its own effect layer by it (FxOf)
-	bool resident = false; ///< its pixels are loaded: ImageId loads them, Collect lets go of them (the rest stays, so the id stays the file's)
-	bool pending = false;  ///< in PendingRelease
-	uint32_t refs = 0;     ///< what holds it: registered sprite frames that drew it (SpriteEntry::images), the tileset (TileHeld), the art whose effect layer it is
-	uint32_t lastUse = 0;  ///< UseClock when it was last drawn
-	uint32_t letGoView = 0;    ///< ViewClock and UseClock when the last holder let go of it (Collect waits a little: GraceViews)
+	std::string file;       ///< the pack file the picture was loaded from: a palette swap's art finds its own effect layer by it (FxOf)
+	bool resident = false;  ///< its pixels are loaded: ImageId loads them, Collect lets go of them (the rest stays, so the id stays the file's)
+	bool pending = false;   ///< in PendingRelease
+	uint32_t refs = 0;      ///< what holds it: registered sprite frames that drew it (SpriteEntry::images), the tileset (TileHeld), the art whose effect layer it is
+	uint32_t lastUse = 0;   ///< UseClock when it was last drawn
+	uint32_t letGoView = 0; ///< ViewClock and UseClock when the last holder let go of it (Collect waits a little: GraceViews)
 	uint32_t letGoPresent = 0;
-	size_t bytes = 0;      ///< what its pixels and reach take (ResidentBytes)
+	size_t bytes = 0; ///< what its pixels and reach take (ResidentBytes)
 };
 
 struct SpriteEntry {
@@ -114,8 +114,8 @@ struct SpriteEntry {
 	mutable const void *uniqueFor = nullptr; ///< the last unique item's art (UniqueItemArt) looked for, and what it found (ItemGraphic scopes)
 	mutable uint32_t uniqueGeneration = 0;
 	mutable uint32_t uniqueImage = 0;
-	const void *owner = nullptr;  ///< the data the game frees the sprite with (RegisterSpriteList, ForgetSprites)
-	std::vector<uint32_t> images; ///< the images its draws used, which it holds (HdImage::refs)
+	const void *owner = nullptr;   ///< the data the game frees the sprite with (RegisterSpriteList, ForgetSprites)
+	std::vector<uint32_t> images;  ///< the images its draws used, which it holds (HdImage::refs)
 	const void *heldFor = nullptr; ///< the held item (HeldChoice) last looked for while a HeldItem lived, for the hero heldWho
 	const void *heldWho = nullptr;
 	uint32_t heldGeneration = 0;
@@ -135,35 +135,35 @@ struct NamedTrn {
 };
 
 bool Active = false;
-std::string PackDir;   ///< DEVILUTIONX_HD_PACK: a folder, or one archive (OpenPack)
+std::string PackDir;    ///< DEVILUTIONX_HD_PACK: a folder, or one archive (OpenPack)
 bool LooseFiles = true; ///< the pack is a folder: its loose files are read, and win over its archives
 /** The pack's archives (*.hdpk in its folder, in name order, or the one it is): a later one's entries replace an earlier one's. */
 std::vector<std::unique_ptr<Archive>> Archives;
 std::string ArchivesOf; ///< the pack the archives were opened for (OpenPack keeps them while they are unchanged)
 int Scale = 4;
 std::unordered_map<std::string, std::string> Manifest; ///< image file -> palette file
-std::unordered_map<std::string, int> MonsterLights;   ///< "monsters/<path>[@<trn>]" -> light radius ("light" lines of hd.txt)
-std::vector<HdImage> Images(1);                         ///< id 0: none; reserved for the whole manifest when the pack loads, so it never
-                                                        ///< reallocates while Compose reads it (the level loader thread adds images)
+std::unordered_map<std::string, int> MonsterLights;    ///< "monsters/<path>[@<trn>]" -> light radius ("light" lines of hd.txt)
+std::vector<HdImage> Images(1);                        ///< id 0: none; reserved for the whole manifest when the pack loads, so it never
+                                                       ///< reallocates while Compose reads it (the level loader thread adds images)
 /**
  * The main and the level loader thread look up, add and load images, register, recolour and forget sprites: Images (but the pixels of the
  * images the PalSurface shows, which only the main thread composes, draws into and lets go of: Collect), ImageIds, Sprites, Owners, TrnNames,
  * TileHeld and PendingRelease are used under it.
  */
 std::mutex ImagesMutex;
-std::unordered_map<std::string, uint32_t> ImageIds;     ///< image file -> id (0: no image)
+std::unordered_map<std::string, uint32_t> ImageIds; ///< image file -> id (0: no image)
 std::unordered_map<const uint8_t *, SpriteEntry> Sprites;
 std::unordered_map<const void *, std::vector<const uint8_t *>> Owners; ///< RegisterSpriteList's owner -> its sprites with art (ForgetSprites)
-std::unordered_set<uint32_t> TileHeld;     ///< the pillars' images of the tileset in use, which it holds (SetTileset lets go of them)
-std::vector<uint32_t> PendingRelease;      ///< images nothing holds any more: Collect lets go of their pixels once nothing on screen shows them
-bool UnloadArt = true;                     ///< DEVILUTIONX_HD_UNLOAD=0: images are kept once loaded, as before
-uint32_t CollectEvery = 30;                ///< DEVILUTIONX_HD_COLLECT_EVERY: Collect looks for images to let go of every Nth present (1: each)
-bool PreloadTiles = true;                  ///< DEVILUTIONX_HD_PRELOAD=0: load level tiles/props lazily on first draw instead of up front
-bool IndexedArt = true;                    ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
-size_t BudgetBytes = 0;                    ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
+std::unordered_set<uint32_t> TileHeld;                                 ///< the pillars' images of the tileset in use, which it holds (SetTileset lets go of them)
+std::vector<uint32_t> PendingRelease;                                  ///< images nothing holds any more: Collect lets go of their pixels once nothing on screen shows them
+bool UnloadArt = true;                                                 ///< DEVILUTIONX_HD_UNLOAD=0: images are kept once loaded, as before
+uint32_t CollectEvery = 30;                                            ///< DEVILUTIONX_HD_COLLECT_EVERY: Collect looks for images to let go of every Nth present (1: each)
+bool PreloadTiles = true;                                              ///< DEVILUTIONX_HD_PRELOAD=0: load level tiles/props lazily on first draw instead of up front
+bool IndexedArt = true;                                                ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
+size_t BudgetBytes = 0;                                                ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
 constexpr size_t DefaultBudgetMb = 4096;
-constexpr uint32_t IdlePresents = 600;     ///< how long an image must go undrawn before the budget lets go of it
-std::atomic<uint32_t> UseClock { 0 };      ///< counts presents: HdImage::lastUse
+constexpr uint32_t IdlePresents = 600; ///< how long an image must go undrawn before the budget lets go of it
+std::atomic<uint32_t> UseClock { 0 };  ///< counts presents: HdImage::lastUse
 /**
  * Counts the game view's draws (ForgetView). An image nothing holds is let go of only once the view has been drawn GraceViews times since (or,
  * without a game view, after GracePresents presents): the game frees sprites and loads the same ones again (a hero's graphics on every level
@@ -178,14 +178,14 @@ std::atomic<size_t> ResidentBytes { 0 };
 std::atomic<size_t> PeakBytes { 0 };
 std::atomic<uint32_t> LoadCount { 0 };
 std::atomic<uint32_t> UnloadCount { 0 };
-std::string MemLog;                        ///< DEVILUTIONX_HD_MEMLOG
-double ComposeMs = 0;                      ///< time spent composing, for MemLog
+std::string MemLog;   ///< DEVILUTIONX_HD_MEMLOG
+double ComposeMs = 0; ///< time spent composing, for MemLog
 double CollectMs = 0, LockMs = 0, UnlockMs = 0, BetweenMs = 0;
 std::chrono::steady_clock::time_point LastPresentEnd {};
 std::atomic<uint64_t> LoadMicros { 0 };    ///< time spent loading images (LoadImage), for MemLog
 std::atomic<uint32_t> LoadMaxMicros { 0 }; ///< the longest single image load, for MemLog
-std::unordered_set<std::string> ArtStems; ///< "sprite/<path>" with art for any frame, its own or a swap's
-std::string RecolourName;                 ///< the TRN ClxApplyTrans is applying, while a NamedRecolour lives
+std::unordered_set<std::string> ArtStems;  ///< "sprite/<path>" with art for any frame, its own or a swap's
+std::string RecolourName;                  ///< the TRN ClxApplyTrans is applying, while a NamedRecolour lives
 std::unordered_map<const uint8_t *, NamedTrn> TrnNames;
 std::string Tileset;
 std::unordered_map<std::string, int> TilePeriods; ///< hd.txt "tileperiod <tileset> <P>": pillars may have art per position modulo P
@@ -209,13 +209,13 @@ std::string ItemArt; ///< "c057" while an ItemGraphic lives: the dropped item's 
 /** One unique item's art: the pack file name it is under, worked out when the item is first drawn (and again if its table entry changed). */
 struct UniqueItemArt {
 	int cursor = -1;
-	std::string source;  ///< the table name it was worked out from
-	std::string name;    ///< "c057~the-butcher-s-cleaver"; empty when the pack has no art of this unique's own
+	std::string source; ///< the table name it was worked out from
+	std::string name;   ///< "c057~the-butcher-s-cleaver"; empty when the pack has no art of this unique's own
 };
 std::unordered_set<std::string> ItemUniqueNames; ///< the "c<NNN>~<slug>" names the pack has art under
 std::deque<UniqueItemArt> ItemUniqueArts;        ///< by unique item index (stable addresses)
 uint32_t ItemUniqueGeneration = 1;               ///< changes whenever one of them is worked out again
-const UniqueItemArt *ItemUnique = nullptr; ///< the unique item's art while an ItemGraphic for it lives
+const UniqueItemArt *ItemUnique = nullptr;       ///< the unique item's art while an ItemGraphic for it lives
 
 /** One sprite file's frames drawn holding one item ("plrgfx/warrior/wls/wlsas" in a held folder's render.json). */
 struct HeldKit {
@@ -224,17 +224,17 @@ struct HeldKit {
 };
 /** A folder of hero renders: "held <dir>" (one weapon each) or "pairs <dir>" (a weapon and a shield each, or a shield alone). */
 struct HeroArtFolder {
-	std::string prefix; ///< what the pack files of its frames start with: "held/", "pairs/"
-	std::string dir;    ///< <dir>/<key>/render.json and its frames; empty: none
-	std::string rel;    ///< the same folder in the pack's archives ("held"); empty when the hd.txt line (or variable) gave an absolute path
+	std::string prefix;                                                             ///< what the pack files of its frames start with: "held/", "pairs/"
+	std::string dir;                                                                ///< <dir>/<key>/render.json and its frames; empty: none
+	std::string rel;                                                                ///< the same folder in the pack's archives ("held"); empty when the hd.txt line (or variable) gave an absolute path
 	std::unordered_map<std::string, std::unordered_map<std::string, HeldKit>> kits; ///< "c057", "c057~doombringer", "c057+c083" -> sprite path -> its kit
 	uint32_t kitCount = 0;
 };
 HeroArtFolder HeldFolder { "held/", {}, {}, {}, 0 };  ///< DEVILUTIONX_HD_HELD
 HeroArtFolder PairFolder { "pairs/", {}, {}, {}, 0 }; ///< DEVILUTIONX_HD_PAIRS
-std::string HeldPalette;     ///< the reference palette of held art whose weapon set's frame the pack lacks: that of the pack's hero art
-uint32_t HeldGeneration = 1; ///< changes whenever a pack is loaded
-size_t HeldImageCount = 0;   ///< images of held art: not in the manifest, so Images is kept that much larger than the manifest (ImageId)
+std::string HeldPalette;                              ///< the reference palette of held art whose weapon set's frame the pack lacks: that of the pack's hero art
+uint32_t HeldGeneration = 1;                          ///< changes whenever a pack is loaded
+size_t HeldImageCount = 0;                            ///< images of held art: not in the manifest, so Images is kept that much larger than the manifest (ImageId)
 /** What one hero holds: the folders its art may be in, most specific first ("pairs/c057+c083", "held/c057~doombringer", "held/c057"). */
 struct HeldChoice {
 	std::vector<std::string> folders;
@@ -349,9 +349,9 @@ bool Stale(const PixelProvenance &p, int x, int y)
 /** The effect layer of a sprite drawn into the game view since NewScene: composed over the frame (ComposeOverlays). */
 struct Overlay {
 	uint32_t fx;
-	int left, top;      ///< where the layer's rectangle starts, in PalSurface coordinates
-	int x0, y0, x1, y1; ///< the part of it inside the surface the sprite was drawn into
-	uint32_t serial;    ///< the sprite's draw: pixels drawn later cover the layer
+	int left, top;             ///< where the layer's rectangle starts, in PalSurface coordinates
+	int x0, y0, x1, y1;        ///< the part of it inside the surface the sprite was drawn into
+	uint32_t serial;           ///< the sprite's draw: pixels drawn later cover the layer
 	std::vector<uint8_t> seen; ///< the PalSurface in x0..x1, y0..y1 as the sprite's draw left it: art without HD leaves no other trace of drawing later
 };
 std::vector<Overlay> Overlays;
@@ -848,7 +848,6 @@ void LetGo(uint32_t id)
 	}
 }
 
-
 std::string ReadPngText(const std::string &path, std::string_view keyword);
 
 /** The tEXt chunk ``keyword`` of the pack image ``file``: its loose file's, else its archive entry's (kept in the archive's index). */
@@ -1113,7 +1112,7 @@ struct FreeDraw {
 	uint32_t image = 0;
 	int left = 0, top = 0;
 	int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-	bool whole = false; ///< no limit on how far from the sprite's own pixels its art is drawn (art with an effect layer, or a box of its own)
+	bool whole = false;  ///< no limit on how far from the sprite's own pixels its art is drawn (art with an effect layer, or a box of its own)
 	uint32_t serial = 0; ///< the draw's serial: the pixels it wrote carry it
 };
 FreeDraw Free;
@@ -1429,9 +1428,11 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 		for (int lx = -1; lx <= img.loW; ++lx) {
 			uint8_t best = 0;
 			for (int j = 0; j < n; ++j) {
-				const int ov = ly < 0 ? j : ly >= img.loH ? img.h + n + j : n + std::min(img.h - 1, (ly * n + j) * img.h / (img.loH * n));
+				const int ov = ly < 0 ? j : ly >= img.loH ? img.h + n + j
+				                                          : n + std::min(img.h - 1, (ly * n + j) * img.h / (img.loH * n));
 				for (int i = 0; i < n; ++i) {
-					const int ou = lx < 0 ? i : lx >= img.loW ? img.w + n + i : n + std::min(img.w - 1, (lx * n + i) * img.w / (img.loW * n));
+					const int ou = lx < 0 ? i : lx >= img.loW ? img.w + n + i
+					                                          : n + std::min(img.w - 1, (lx * n + i) * img.w / (img.loW * n));
 					best = std::max(best, img.outlineAlpha[static_cast<size_t>(ov) * ow + ou]);
 				}
 			}
@@ -1809,10 +1810,10 @@ void MatchBrightness(ChannelGrade &c, uint64_t live, uint32_t n, uint64_t aboveB
  * art's, so counting is all a pixel costs; the grade is made from the 256 counts (ToGrade), not from every pixel.
  */
 struct GradeSums {
-	const uint8_t *palette = nullptr;     ///< the reference palette of the art (the first's: a draw's art shares one)
-	bool chromatic = false;               ///< font TRN tinting: keep per-channel grade; false: achromatic luma dimming (no colour pops)
-	std::array<uint32_t, 256> count {};   ///< how many pixels have each reference index
-	std::array<uint8_t, 256> written {};  ///< the index the game drew them as (the last one seen)
+	const uint8_t *palette = nullptr;    ///< the reference palette of the art (the first's: a draw's art shares one)
+	bool chromatic = false;              ///< font TRN tinting: keep per-channel grade; false: achromatic luma dimming (no colour pops)
+	std::array<uint32_t, 256> count {};  ///< how many pixels have each reference index
+	std::array<uint8_t, 256> written {}; ///< the index the game drew them as (the last one seen)
 
 	void Add(const uint8_t *refPalette, uint8_t source, uint8_t index, bool isChromatic = false)
 	{
@@ -1891,9 +1892,7 @@ struct GradeSums {
 					const uint32_t c = count[s];
 					if (c == 0) continue;
 					const uint8_t *ref3 = &palette[s * 3];
-					total += c * (std::clamp(ref3[0] * sc + add, 0.0, 255.0)
-					    + std::clamp(ref3[1] * sc + add, 0.0, 255.0)
-					    + std::clamp(ref3[2] * sc + add, 0.0, 255.0));
+					total += c * (std::clamp(ref3[0] * sc + add, 0.0, 255.0) + std::clamp(ref3[1] * sc + add, 0.0, 255.0) + std::clamp(ref3[2] * sc + add, 0.0, 255.0));
 				}
 				return total;
 			};
@@ -2464,7 +2463,9 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 		const size_t rowAt = static_cast<size_t>(v) * img.w;
 		const uint32_t *row = inArt && !indexed ? &img.px[rowAt] : nullptr;
 		const uint8_t *indices = inArt && indexed ? &img.idx[rowAt] : nullptr;
-		const int ov = outlined ? (sy < 0 ? j : sy >= img.loH ? img.h + n + j : n + v) : 0;
+		const int ov = outlined ? (sy < 0 ? j : sy >= img.loH ? img.h + n + j
+		                                                      : n + v)
+		                        : 0;
 		const uint8_t *outRow = outlined ? &img.outlineAlpha[static_cast<size_t>(ov) * ow] : nullptr;
 		uint32_t *out = dst + static_cast<size_t>(j) * outW;
 		for (int i = 0; i < n; ++i) {
@@ -2499,7 +2500,8 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 					bb = u & 0xFF;
 				}
 				if (outlined) {
-					const int ou = sx < 0 ? i : sx >= img.loW ? img.w + n + i : n + us[i];
+					const int ou = sx < 0 ? i : sx >= img.loW ? img.w + n + i
+					                                          : n + us[i];
 					const uint32_t outA = outRow[ou];
 					const uint32_t fgA = isShadow ? 0 : a;
 					const uint32_t outW2 = Div255Round((255 - fgA) * outA);
@@ -3456,7 +3458,7 @@ void Init()
 		const size_t swap = stem.find('@', stem.rfind('/'));
 		if (swap != std::string::npos) {
 			if (stem.size() > swap + 6 && stem[swap + 1] == 'c' && stem[swap + 5] == '~') ItemUniqueNames.insert(stem.substr(swap + 1)); // "@c057~<slug>"
-			ArtStems.insert(stem); // files registered under an "@" name of their own: Hellfire's menu files ("ui_art/heros@hf", load_pcx.cpp)
+			ArtStems.insert(stem);                                                                                                       // files registered under an "@" name of their own: Hellfire's menu files ("ui_art/heros@hf", load_pcx.cpp)
 			stem.resize(swap);
 		}
 		ArtStems.insert(std::move(stem));
@@ -4369,7 +4371,9 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		// per-pixel grade is exact for it, and costs less than a local one. Font glyphs ("sprite/fonts/") are ramp-locked and graded per draw.
 		const bool font = image != 0 && Images[image].font;
 		const bool world = image != 0 && Images[image].world;
-		const uint8_t shade = font ? ShadeDraw : recoloured && !world ? ShadePixel : local || recoloured ? ShadeLocal : ShadeDraw;
+		const uint8_t shade = font ? ShadeDraw : recoloured && !world ? ShadePixel
+		    : local || recoloured                                     ? ShadeLocal
+		                                                              : ShadeDraw;
 		if (!OnMainThread()) {
 			OffThread.shade = shade; // (this thread holds OffThreadMutex from Begin to End)
 			return;
@@ -4387,7 +4391,8 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		// the light the game lit this monster draw with (a light table's level), for the floor's fade; a TRN that isn't a light table
 		// (Infravision, Stone Curse, a unique's colours) is a recolour and not dim light, so the floor leaves it alone
 		const bool lit = drawTrn != nullptr && drawTrn >= LightTablesBegin && drawTrn < LightTablesEnd;
-		DrawLights[TrackSerial] = drawTrn == nullptr ? 255 : lit ? FloorWeightOfLevel(LightLevelOf(drawTrn)) : 0;
+		DrawLights[TrackSerial] = drawTrn == nullptr ? 255 : lit ? FloorWeightOfLevel(LightLevelOf(drawTrn))
+		                                                         : 0;
 	}
 	// The art of the game world is drawn wherever it is opaque within its rectangle: a monster's raised sword, wings or tail may be far from
 	// the 1997 sprite's pixels (the 6 px of ExtendFootprint cut them off). The panels' and menus' art stays close to its sprite's pixels.
@@ -4426,8 +4431,8 @@ std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, 
 		}
 	}
 	if (bx1 < 0) return result;
-	const int bridgeBlack = skipShadow ? 4 * n : 0; // pure black this close to the coloured figure (closing) is the figure's own
-	const int bridgeGap = skipShadow ? 2 * n : 0;   // gaps this narrow (closing radius) are the figure's
+	const int bridgeBlack = skipShadow ? 4 * n : 0;  // pure black this close to the coloured figure (closing) is the figure's own
+	const int bridgeGap = skipShadow ? 2 * n : 0;    // gaps this narrow (closing radius) are the figure's
 	const int minHole = skipShadow ? 64 * n * n : 1; // enclosed holes this large are outlined like the outside
 	const int pad = std::max(bridgeBlack, bridgeGap) + n + 2;
 	const int gx0 = bx0 - pad, gy0 = by0 - pad; // grid cell (0, 0) in picture coordinates

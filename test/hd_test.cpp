@@ -454,7 +454,7 @@ TEST(HdTest, OffscreenBuffersCarryTheirArtToTheScreen)
 	const Surface out(pal);
 	ClxDraw(Surface(buffer), { 2, 5 }, ClxSpriteList { sprite.data() }[0]); // buffer x 2..5, y 2..5
 	out.BlitFrom(Surface(buffer), MakeSdlRect(0, 0, 8, 8), { 10, 1 });      // screen x 12..15, y 3..6
-	ClxDraw(out, { 24, 6 }, ClxSpriteList { sprite.data() }[0]);             // screen x 24..27, y 3..6
+	ClxDraw(out, { 24, 6 }, ClxSpriteList { sprite.data() }[0]);            // screen x 24..27, y 3..6
 	out.BlitFrom(Surface(plain), MakeSdlRect(0, 0, 4, 4), { 24, 3 });       // ... then covered by a copy from an untracked buffer
 	hd::Present(nullptr, pal);
 	SDL_Surface *frame = LoadFrame(dump);
@@ -1162,9 +1162,9 @@ std::array<SDL_Color, 256> ShadingPalette()
 	std::array<SDL_Color, 256> colors = Palette();
 	colors[Black] = { 0, 0, 0, 255 };
 	colors[Other] = { 100, 150, 100, 255 };
-	colors[OwnLit] = { 100, 25, 25, 255 };    // Own at half light
-	colors[OtherLit] = { 25, 37, 25, 255 };   // Other at a quarter
-	colors[OwnDim] = { 160, 10, 10, 255 };    // Own and Other 40 darker, as a light table steps a colour down its ramp
+	colors[OwnLit] = { 100, 25, 25, 255 };  // Own at half light
+	colors[OtherLit] = { 25, 37, 25, 255 }; // Other at a quarter
+	colors[OwnDim] = { 160, 10, 10, 255 };  // Own and Other 40 darker, as a light table steps a colour down its ramp
 	colors[OtherDim] = { 60, 110, 60, 255 };
 	return colors;
 }
@@ -1197,7 +1197,8 @@ SDL_Surface *DrawShadingScenario(const std::string &name, const std::string &ext
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\n" << extra;
+		index << "scale 2\n"
+		      << extra;
 		// A monster's art: the game world's (the panels' recoloured art keeps the per-pixel grade)
 		fs::create_directories(pack / "sprite/monsters" / name / "two");
 		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 16, 8, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -1491,9 +1492,9 @@ TEST(HdTest, AUniqueItemCanHaveArtOfItsOwn)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
 		index << "scale 2\n";
-		WriteArt(pack, "sprite/items/uniqflip@c057/0.0.png", { 60, 120, 60 }, index);                               // the Bastard Sword's
-		WriteArt(pack, "sprite/items/uniqflip@c057~the-butcher-s-cleaver/0.0.png", { 60, 60, 120 }, index);        // one unique's with that picture
-		WriteArt(pack, "sprite/data/inv/objcurs@c057~the-butcher-s-cleaver/0.0.png", { 120, 120, 60 }, index);     // the same unique's inventory picture
+		WriteArt(pack, "sprite/items/uniqflip@c057/0.0.png", { 60, 120, 60 }, index);                          // the Bastard Sword's
+		WriteArt(pack, "sprite/items/uniqflip@c057~the-butcher-s-cleaver/0.0.png", { 60, 60, 120 }, index);    // one unique's with that picture
+		WriteArt(pack, "sprite/data/inv/objcurs@c057~the-butcher-s-cleaver/0.0.png", { 120, 120, 60 }, index); // the same unique's inventory picture
 	}
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
@@ -1801,7 +1802,6 @@ TEST(HdTest, ArtOfMoreColoursIsKeptInFullColourAndDrawsExactly)
 	EXPECT_TRUE(shown == expected);
 }
 
-
 /** One picture, 8 x 8 of one colour, that hd.txt doesn't list (held art is found through its folder's render.json). */
 void WritePicture(const fs::path &file, SDL_Color c)
 {
@@ -1839,15 +1839,15 @@ TEST(HdTest, HeroesDrawTheArtOfTheWeaponTheyHold)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
 		index << "scale 2\nheld held\n";
-		WriteArt(pack, "sprite/plrgfx/warrior/wls/wlsas/0.0.png", { 120, 60, 60 }, index);     // what every sword shares
+		WriteArt(pack, "sprite/plrgfx/warrior/wls/wlsas/0.0.png", { 120, 60, 60 }, index); // what every sword shares
 		WriteArt(pack, "sprite/monsters/zombie/zombiea/0.0.png", { 90, 90, 90 }, index);
 	}
 	WriteHeldJson(pack / "held/c057", { { "plrgfx/warrior/wls/wlsas", 1 }, { "plrgfx/rogue/rls/rlsas", 1 } });
-	WritePicture(pack / "held/c057/plrgfx/warrior/wls/wlsas/0.0.png", { 60, 120, 60 });         // the Bastard Sword's
-	WritePicture(pack / "held/c057/plrgfx/rogue/rls/rlsas/0.0.png", { 60, 60, 120 });           // a rogue's, whose set has no art
+	WritePicture(pack / "held/c057/plrgfx/warrior/wls/wlsas/0.0.png", { 60, 120, 60 }); // the Bastard Sword's
+	WritePicture(pack / "held/c057/plrgfx/rogue/rls/rlsas/0.0.png", { 60, 60, 120 });   // a rogue's, whose set has no art
 	WriteHeldJson(pack / "held/c057~doombringer", { { "plrgfx/warrior/wls/wlsas", 1 } });
 	WritePicture(pack / "held/c057~doombringer/plrgfx/warrior/wls/wlsas/0.0.png", { 200, 200, 60 }); // a unique's own
-	WritePicture(pack / "held/c058/plrgfx/warrior/wls/wlsas/0.0.png", { 30, 30, 30 });          // unfinished: no render.json yet
+	WritePicture(pack / "held/c058/plrgfx/warrior/wls/wlsas/0.0.png", { 30, 30, 30 });               // unfinished: no render.json yet
 	unsetenv("DEVILUTIONX_HD_HELD");
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
@@ -1866,7 +1866,8 @@ TEST(HdTest, HeroesDrawTheArtOfTheWeaponTheyHold)
 	// Every hero has its own copy of its sprite files, as in the game
 	std::vector<std::vector<uint8_t>> heroes(11, Sprite());
 	for (size_t i = 0; i < heroes.size(); ++i) {
-		const char *file = i == 5 || i == 6 ? "PlrGFX\\Rogue\\RLS\\RLSAS.CL2" : i == 7 ? "Monsters\\Zombie\\ZombieA.CL2" : "PlrGFX\\Warrior\\WLS\\WLSAS.CL2";
+		const char *file = i == 5 || i == 6 ? "PlrGFX\\Rogue\\RLS\\RLSAS.CL2" : i == 7 ? "Monsters\\Zombie\\ZombieA.CL2"
+		                                                                               : "PlrGFX\\Warrior\\WLS\\WLSAS.CL2";
 		hd::RegisterSpriteList(file, 0, ClxSpriteList { heroes[i].data() });
 	}
 	const auto draw = [&](size_t i) { ClxDraw(out, { static_cast<int>(i) * 8, 3 }, ClxSpriteList { heroes[i].data() }[0]); };
@@ -2171,10 +2172,10 @@ TEST(HdTest, EachHeroArtLevelDrawsItsArtAndFallsBackOnTheOnesBelow)
 		WriteHeldJson(pack / "pairs" / key, { { "plrgfx/warrior/" + kit, 1 } });
 		WritePicture(pack / "pairs" / key / "plrgfx/warrior" / kit / "0.0.png", c);
 	};
-	pair("c057+c083", "wld/wldqm", { 60, 200, 200 });                // the Bastard Sword with a Buckler
-	pair("c057~doombringer+c083", "wld/wldqm", { 200, 200, 60 });     // Doombringer with a Buckler
-	pair("c057+c083~the-deflector", "wld/wldqm", { 60, 60, 200 });    // the Bastard Sword with The Deflector
-	pair("c083", "wlu/wluqm", { 200, 120, 60 });                     // a Buckler alone
+	pair("c057+c083", "wld/wldqm", { 60, 200, 200 });              // the Bastard Sword with a Buckler
+	pair("c057~doombringer+c083", "wld/wldqm", { 200, 200, 60 });  // Doombringer with a Buckler
+	pair("c057+c083~the-deflector", "wld/wldqm", { 60, 60, 200 }); // the Bastard Sword with The Deflector
+	pair("c083", "wlu/wluqm", { 200, 120, 60 });                   // a Buckler alone
 	unsetenv("DEVILUTIONX_HD_HELD");
 	unsetenv("DEVILUTIONX_HD_PAIRS");
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
@@ -2448,7 +2449,8 @@ SDL_Surface *DrawPillarAt(const std::string &name, const std::string &periodLine
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\n" << periodLine;
+		index << "scale 2\n"
+		      << periodLine;
 		WriteTileArt(pack, "tile/t/7.png", FrontArt, 128, 64, index);
 		WriteTileArt(pack, "tile/t/7@1-0.png", BackArt, 128, 64, index);
 	}
@@ -2495,7 +2497,8 @@ SDL_Surface *DrawCycledPillar(const std::string &name, const std::string &extra,
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\n" << extra;
+		index << "scale 2\n"
+		      << extra;
 		WriteTileArt(pack, "tile/t/7.png", FrontArt, 128, 64, index);
 	}
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
@@ -2839,7 +2842,8 @@ SDL_Surface *DrawPropScene(const std::string &name, bool spritesFirst, bool inde
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\n" << extra;
+		index << "scale 2\n"
+		      << extra;
 		WriteArt(pack, "sprite/test/a/0.0.png", FrontArt, index);
 		WritePropArt(pack, "prop/" + name + "/7.png", "8 8 16 16", indexed, index); // (a tileset of its own: images are known by their file name)
 	}
@@ -3312,7 +3316,7 @@ TEST(HdTest, DroppedItemOutlineUsesSwapArtColorAndSkipsShadow)
 	fs::remove_all(pack);
 	fs::create_directories(dump);
 	std::array<SDL_Color, 256> colors = Palette();
-	colors[1] = { 80, 80, 80, 255 };   // floor background
+	colors[1] = { 80, 80, 80, 255 };    // floor background
 	colors[40] = { 255, 220, 60, 255 }; // gold hover outline color
 	{
 		fs::create_directories(pack / "palettes");
@@ -3504,10 +3508,10 @@ TEST(HdTest, OutlineBridgesNarrowGapsAndRingsOnlyLargeHoles)
 	constexpr int Scale = 4;
 	Picture p(120, 90);
 	p.Fill(10, 10, 110, 80, PicGrey);
-	p.Fill(20, 20, 26, 26, 0);    // a small hole (36 px)
-	p.Fill(50, 20, 95, 70, 0);    // a large hole (2250 px)
-	p.Fill(30, 74, 34, 80, 0);    // a notch, 4 px wide, from the bottom edge
-	p.Fill(10, 40, 16, 44, 0);    // a notch from the left edge
+	p.Fill(20, 20, 26, 26, 0); // a small hole (36 px)
+	p.Fill(50, 20, 95, 70, 0); // a large hole (2250 px)
+	p.Fill(30, 74, 34, 80, 0); // a notch, 4 px wide, from the bottom edge
+	p.Fill(10, 40, 16, 44, 0); // a notch from the left edge
 	const std::vector<uint8_t> mask = hd::OutlineMask(p.px.data(), p.w, p.h, Scale, /*skipShadow=*/true);
 	EXPECT_EQ(Picture::At(mask, p, Scale, 22, 22), 0) << "small hole: no outline in it";
 	EXPECT_EQ(Picture::At(mask, p, Scale, 31, 77), 0) << "notch: no outline in it";
@@ -3672,7 +3676,7 @@ TEST(HdTest, OriginalModeDisablesAllHdArtAndTogglesBackCleanly)
 	fs::remove_all(pack);
 	fs::create_directories(dump);
 	std::array<SDL_Color, 256> colors = Palette();
-	colors[1] = { 60, 60, 60, 255 };   // background
+	colors[1] = { 60, 60, 60, 255 };    // background
 	colors[40] = { 255, 220, 60, 255 }; // gold outline
 	{
 		fs::create_directories(pack / "palettes");
@@ -4395,7 +4399,7 @@ TEST(HdTest, MarkedShadowLeavesAllOfTheBlackToTheFigure)
 	// death, the succubus' skirt) could not be told from it. Marked art says which pixels are the shadow.
 	constexpr int Scale = 4;
 	Picture p(64, 64);
-	p.Fill(16, 8, 48, 48, PicBlack);         // an all-black figure
+	p.Fill(16, 8, 48, 48, PicBlack);        // an all-black figure
 	p.Fill(2, 48, 48, 60, PicMarkedShadow); // its marked shadow, touching the feet
 	const std::vector<uint8_t> marked = hd::OutlineMask(p.px.data(), p.w, p.h, Scale, /*skipShadow=*/true, hd::ShadowMarkAlpha);
 	EXPECT_EQ(Picture::At(marked, p, Scale, 32, 30), 0) << "no outline on the black figure";

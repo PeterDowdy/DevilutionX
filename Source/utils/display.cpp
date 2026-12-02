@@ -34,10 +34,10 @@
 #endif
 
 #include "DiabloUI/diabloui.h"
-#include "engine/render/hd.hpp"
 #include "config.h"
 #include "control/control.hpp"
 #include "controls/controller.h"
+#include "engine/render/hd.hpp"
 #ifndef USE_SDL1
 #include "controls/devices/game_controller.h"
 #endif

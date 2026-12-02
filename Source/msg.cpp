@@ -290,9 +290,9 @@ uint32_t sgdwRecvOffset;
  * data") instead of waiting forever when the request or its answer is lost (the sender's connection gone, a stale request).
  */
 constexpr uint32_t LevelDataTimeoutMs = 30000;
-uint32_t LevelDataMessages;      ///< level data messages received (OnLevelData), from anyone
-uint32_t LevelDataMessagesSeen;  ///< LevelDataMessages when WaitForTurns last saw it change
-uint32_t LevelDataLastProgress;  ///< SDL_GetTicks() then (or when the wait began)
+uint32_t LevelDataMessages;     ///< level data messages received (OnLevelData), from anyone
+uint32_t LevelDataMessagesSeen; ///< LevelDataMessages when WaitForTurns last saw it change
+uint32_t LevelDataLastProgress; ///< SDL_GetTicks() then (or when the wait began)
 int sgnCurrMegaPlayer;
 ankerl::unordered_dense::map<uint8_t, DLevel> DeltaLevels;
 uint8_t sbLastCmd;
