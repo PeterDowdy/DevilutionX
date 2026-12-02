@@ -1507,6 +1507,7 @@ struct MemoryPack {
 		setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 		setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
 		setenv("DEVILUTIONX_HD_DUMP_EVERY", "0", 1);
+		setenv("DEVILUTIONX_HD_COLLECT_EVERY", "1", 1); // let go of as soon as due, as the frame counts below expect
 		if (budgetMb != nullptr)
 			setenv("DEVILUTIONX_HD_MEMORY_MB", budgetMb, 1);
 		else
@@ -1915,6 +1916,7 @@ struct HeldPack {
 		setenv("DEVILUTIONX_HD_HELD", (pack / "elsewhere").string().c_str(), 1);
 		setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
 		setenv("DEVILUTIONX_HD_DUMP_EVERY", "0", 1);
+		setenv("DEVILUTIONX_HD_COLLECT_EVERY", "1", 1); // let go of as soon as due, as the frame counts below expect
 		unsetenv("DEVILUTIONX_HD_MEMORY_MB");
 		hd::Init();
 		pal = SDL_CreateRGBSurfaceWithFormat(0, 16, 8, 8, SDL_PIXELFORMAT_INDEX8);
