@@ -2210,8 +2210,9 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	const bool indexed = !img.idx.empty();
 	const uint32_t *colours = img.colours.data();
 
-	// Fast path: inside art, un-outlined, exact 1:n scale (handles monsters with floorFactor > 0 too!)
-	if (inArt && !outlined && exactScale) {
+	// Fast path: inside art, un-outlined, exact 1:n scale (handles monsters with floorFactor > 0 too!). Graded indexed art needs the
+	// palette cache (without one it takes the general path below, which reads the indices)
+	if (inArt && !outlined && exactScale && (!indexed || grade == nullptr || palCache != nullptr)) {
 		const int u0 = sx * n;
 		const int v0 = sy * n;
 		const uint32_t flat = 0xFF000000U | (c.r << 16) | (c.g << 8) | c.b;
@@ -3393,6 +3394,7 @@ void Init()
 	if (const char *unload = std::getenv("DEVILUTIONX_HD_UNLOAD"); unload != nullptr && *unload != '\0') UnloadArt = std::atoi(unload) != 0;
 	CollectEvery = 30;
 	if (const char *every = std::getenv("DEVILUTIONX_HD_COLLECT_EVERY"); every != nullptr && *every != '\0') CollectEvery = static_cast<uint32_t>(std::max(1, std::atoi(every)));
+	PreloadTiles = true;
 	if (const char *preload = std::getenv("DEVILUTIONX_HD_PRELOAD"); preload != nullptr && *preload != '\0') PreloadTiles = std::atoi(preload) != 0;
 	if (const char *indexed = std::getenv("DEVILUTIONX_HD_INDEXED"); indexed != nullptr && *indexed != '\0') IndexedArt = std::atoi(indexed) != 0;
 	if (const char *budget = std::getenv("DEVILUTIONX_HD_MEMORY_MB"); budget != nullptr && *budget != '\0') BudgetBytes = static_cast<size_t>(std::max(0.0, std::atof(budget)) * (1 << 20));
@@ -4895,10 +4897,11 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		if (renderer != nullptr) SDL_GetRendererInfo(renderer, &rinfo);
 		std::ofstream(MemLog, std::ios::app) << "present " << PresentCount << " pal " << palSurface->w << "x" << palSurface->h
 		                                     << " drv " << (rinfo.name ? rinfo.name : "none")
-		                                     << " bytes " << use.bytes << " images " << use.images
+		                                     << " bytes " << use.bytes << " peak " << use.peak << " images " << use.images << " indexed " << use.indexed
+		                                     << " loads " << use.loads << " unloads " << use.unloads
 		                                     << " composeMs " << ComposeMs << " collectMs " << CollectMs
 		                                     << " lockMs " << LockMs << " unlockMs " << UnlockMs
-		                                     << " betweenMs " << BetweenMs << " loadMs " << LoadMicros / 1000.0 << '\n';
+		                                     << " betweenMs " << BetweenMs << " loadMs " << LoadMicros / 1000.0 << " loadMaxMs " << LoadMaxMicros / 1000.0 << '\n';
 	}
 	LastPresentEnd = std::chrono::steady_clock::now();
 	return renderer != nullptr;
