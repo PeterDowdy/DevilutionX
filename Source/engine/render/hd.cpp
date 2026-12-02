@@ -320,6 +320,9 @@ int PlaneHeight = 0;
 bool FreeSilhouette = false;
 std::vector<PixelProvenance> BehindProv;
 std::vector<uint8_t> BehindIdx;
+/** Second behind layer: preserves the floor/ground behind a free-silhouette sprite (hero, monster, item) when a tree or transparent wall draws over it. */
+std::vector<PixelProvenance> Behind2Prov;
+std::vector<uint8_t> Behind2Idx;
 /**
  * See-through draws (hd.hpp, "See-through"): for each pixel drawn blended (PixelProvenance::blend), the index its art was lit to, what the same
  * draw would have written opaque. What was behind it is in BehindProv / BehindIdx, as for free silhouettes. Made at the first blended draw.
@@ -1004,6 +1007,8 @@ bool EnsurePlane()
 		if (FreeSilhouette || !BehindProv.empty()) {
 			BehindProv.assign(Plane.size(), PixelProvenance {});
 			BehindIdx.assign(Plane.size(), 0);
+			Behind2Prov.assign(Plane.size(), PixelProvenance {});
+			Behind2Idx.assign(Plane.size(), 0);
 		}
 		if (!BlendLit.empty()) BlendLit.assign(Plane.size(), 0);
 	}
@@ -1537,6 +1542,10 @@ void CommitBehind()
 				if (behind.image != 0 && behind.written == index && at < BlendLit.size()) index = behind.written = BlendLit[at];
 				behind.blend = 0;
 			}
+			if (behind.free != 0 && Behind2Prov.size() == Plane.size()) {
+				Behind2Idx[at] = BehindIdx[at];
+				Behind2Prov[at] = BehindProv[at];
+			}
 			BehindIdx[at] = index;
 			BehindProv[at] = behind;
 		}
@@ -1926,6 +1935,7 @@ void PrepareRows(SDL_Surface *pal, int y0, int y1, BandSums *sums)
 	if (sums == nullptr) return;
 	const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
 	const bool haveBehind = BehindProv.size() == Plane.size();
+	const bool haveBehind2 = Behind2Prov.size() == Plane.size();
 	uint32_t lastSerial = 0;
 	GradeSums *last = nullptr;
 	// ``shown``: the index the art is graded by, the pixel's own but for a blended one (its lit index: the pair its draw would have made opaque)
@@ -1951,7 +1961,11 @@ void PrepareRows(SDL_Surface *pal, int y0, int y1, BandSums *sums)
 			const bool blended = p.blend != 0 && Blended(p, at);
 			add(p, pixels[at], blended ? BlendLit[at] : pixels[at]);
 			// what shows behind a free silhouette, or half behind a blended pixel that still shows, is graded as its own draw
-			if (haveBehind && (p.free != 0 || (blended && p.written == pixels[at])) && !Stale(BehindProv[at], x, y)) add(BehindProv[at], BehindIdx[at], BehindIdx[at]);
+			if (haveBehind && (p.free != 0 || (blended && p.written == pixels[at])) && !Stale(BehindProv[at], x, y)) {
+				add(BehindProv[at], BehindIdx[at], BehindIdx[at]);
+				if (haveBehind2 && BehindProv[at].free != 0 && !Stale(Behind2Prov[at], x, y))
+					add(Behind2Prov[at], Behind2Idx[at], Behind2Idx[at]);
+			}
 		}
 	}
 }
@@ -2413,19 +2427,35 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
 	const bool havePlane = PlanePitch == pal->pitch && PlaneHeight == pal->h;
 	const bool haveBehind = havePlane && BehindProv.size() == Plane.size();
-	Grade scratch, behindScratch;
-	GradeCache cache, behindCache;
-	FloorCache floorCache, behindFloorCache;
-	OutlineCache outlineCache, behindOutlineCache;
-	GradedPaletteCache palCache, behindPalCache;
+	const bool haveBehind2 = haveBehind && Behind2Prov.size() == Plane.size();
+	Grade scratch, behindScratch, behind2Scratch;
+	GradeCache cache, behindCache, behind2Cache;
+	FloorCache floorCache, behindFloorCache, behind2FloorCache;
+	OutlineCache outlineCache, behindOutlineCache, behind2OutlineCache;
+	GradedPaletteCache palCache, behindPalCache, behind2PalCache;
 	// The HD block of what was behind the pixel at ``at`` (BehindProv / BehindIdx), graded as its own draw, or its plain colour, into ``under``
 	const auto behindBlock = [&](size_t at, int x, int y, uint32_t *under) {
 		const uint8_t behind = BehindIdx[at];
 		const SDL_Color bc = live[behind];
 		const PixelProvenance &bp = BehindProv[at];
 		const HdImage *behindImg = bp.image != 0 && bp.written == behind && !Stale(bp, x, y) ? &Images[bp.image] : nullptr;
-		if (behindImg == nullptr || behindImg->w == 0
-		    || !SampleBlock(*behindImg, bp, x, y, bc, GradeOf(bp, BehindProv.data(), BehindIdx.data(), pal->pitch, w, pal->h, x, y, live, behindScratch, behindCache), under, n, nullptr, FloorFactorOf(bp, behindFloorCache), live, &behindOutlineCache, &behindPalCache))
+		if (behindImg == nullptr || behindImg->w == 0) {
+			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
+			return;
+		}
+		const uint32_t *under2Ptr = nullptr;
+		uint32_t under2[64];
+		if (bp.free != 0 && haveBehind2 && !BlockAllOpaque(*behindImg, bp, x, y, n)) {
+			const uint8_t b2 = Behind2Idx[at];
+			const SDL_Color b2c = live[b2];
+			const PixelProvenance &bp2 = Behind2Prov[at];
+			const HdImage *b2Img = bp2.image != 0 && bp2.written == b2 && !Stale(bp2, x, y) ? &Images[bp2.image] : nullptr;
+			if (b2Img == nullptr || b2Img->w == 0
+			    || !SampleBlock(*b2Img, bp2, x, y, b2c, GradeOf(bp2, Behind2Prov.data(), Behind2Idx.data(), pal->pitch, w, pal->h, x, y, live, behind2Scratch, behind2Cache), under2, n, nullptr, FloorFactorOf(bp2, behind2FloorCache), live, &behind2OutlineCache, &behind2PalCache))
+				FillBlock(under2, n, n, 0xFF000000U | (b2c.r << 16) | (b2c.g << 8) | b2c.b);
+			under2Ptr = under2;
+		}
+		if (!SampleBlock(*behindImg, bp, x, y, bc, GradeOf(bp, BehindProv.data(), BehindIdx.data(), pal->pitch, w, pal->h, x, y, live, behindScratch, behindCache), under, n, under2Ptr, FloorFactorOf(bp, behindFloorCache), live, &behindOutlineCache, &behindPalCache))
 			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
 	};
 	for (int y = y0; y < y1; ++y) {
@@ -2565,7 +2595,13 @@ void Collect()
 	mark(Plane);
 	for (size_t i = 0; i < BehindProv.size() && i < Plane.size(); ++i) { // what is behind a pixel shows only behind a free or blended one
 		const PixelProvenance &p = BehindProv[i];
-		if (p.image != 0 && p.image < shown.size() && (Plane[i].free != 0 || Plane[i].blend != 0)) shown[p.image] = 1;
+		if (p.image != 0 && p.image < shown.size() && (Plane[i].free != 0 || Plane[i].blend != 0)) {
+			shown[p.image] = 1;
+			if (p.free != 0 && i < Behind2Prov.size()) {
+				const PixelProvenance &p2 = Behind2Prov[i];
+				if (p2.image != 0 && p2.image < shown.size()) shown[p2.image] = 1;
+			}
+		}
 	}
 	for (const Offscreen &o : Offscreens)
 		mark(o.plane);
@@ -3660,6 +3696,7 @@ void SetHeroArt(HeroArt level)
 	ChromaticLocalDraws.clear();
 	std::fill(Plane.begin(), Plane.end(), PixelProvenance {});
 	std::fill(BehindProv.begin(), BehindProv.end(), PixelProvenance {});
+	std::fill(Behind2Prov.begin(), Behind2Prov.end(), PixelProvenance {});
 }
 
 HeroArt GetHeroArt()
@@ -3781,16 +3818,23 @@ void KeepBehind(const uint8_t *dst, unsigned n)
 	if (BehindProv.size() != Plane.size()) {
 		BehindProv.assign(Plane.size(), PixelProvenance {});
 		BehindIdx.assign(Plane.size(), 0);
+		Behind2Prov.assign(Plane.size(), PixelProvenance {});
+		Behind2Idx.assign(Plane.size(), 0);
 	}
 	if (BlendLit.size() != Plane.size()) BlendLit.assign(Plane.size(), 0);
 	const size_t at = static_cast<size_t>(dst - TrackBase);
 	if (at + n > Plane.size()) return;
+	const bool haveBehind2 = Behind2Prov.size() == Plane.size();
 	for (unsigned i = 0; i < n; ++i) {
 		PixelProvenance p = Plane[at + i];
 		uint8_t index = dst[i];
 		if (p.blend != 0) { // blended itself: kept as its art drawn opaque (one layer deep)
 			if (p.image != 0 && p.written == index) index = p.written = BlendLit[at + i];
 			p.blend = 0;
+		}
+		if (p.free != 0 && haveBehind2) {
+			Behind2Prov[at + i] = BehindProv[at + i];
+			Behind2Idx[at + i] = BehindIdx[at + i];
 		}
 		BehindProv[at + i] = p;
 		BehindIdx[at + i] = index;
@@ -4332,6 +4376,8 @@ void DrawProp(const Surface &out, const Prop &prop, Point pillarTopLeft, const u
 		if (BehindProv.size() != Plane.size()) {
 			BehindProv.assign(Plane.size(), PixelProvenance {});
 			BehindIdx.assign(Plane.size(), 0);
+			Behind2Prov.assign(Plane.size(), PixelProvenance {});
+			Behind2Idx.assign(Plane.size(), 0);
 		}
 		if (blend != nullptr && BlendLit.size() != Plane.size()) BlendLit.assign(Plane.size(), 0);
 	}
@@ -4355,6 +4401,10 @@ void DrawProp(const Surface &out, const Prop &prop, Point pillarTopLeft, const u
 				if (behind.blend != 0) { // a blended pixel behind: its art as drawn opaque (one layer deep), as KeepBehind keeps it
 					if (behind.image != 0 && behind.written == index && at < BlendLit.size()) index = behind.written = BlendLit[at];
 					behind.blend = 0;
+				}
+				if (behind.free != 0 && Behind2Prov.size() == Plane.size()) {
+					Behind2Prov[at] = BehindProv[at];
+					Behind2Idx[at] = BehindIdx[at];
 				}
 				BehindProv[at] = behind;
 				BehindIdx[at] = index;
