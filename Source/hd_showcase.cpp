@@ -14,6 +14,10 @@
 #include "diablo.h"
 #include "effects.h"
 #include "engine/render/hd.hpp"
+#include "engine/render/hd_perf.hpp"
+#include "dead.h"
+#include "levels/tile_properties.hpp"
+#include "score/score.h"
 #include "engine/render/scrollrt.h"
 #include "interfac.h"
 #include "inv.h"
@@ -55,6 +59,7 @@ int StormStopEvery = 0; ///< sfxstorm: every this many ticks, all sounds are sto
 int StormTick = 0;
 bool ScriptRead = false;
 bool LevelLoaded = false;
+bool God = false; ///< "god": the hero's life and mana are refilled every tick (perf runs among many monsters)
 bool ShowHero = false;
 bool KeepLight = false;
 bool KeepMonsters = false; ///< "monster": the script's monster stays (frozen: the game doesn't run it)
@@ -217,6 +222,12 @@ void AfterGameTick()
 	if (!ScriptRead) ReadScript();
 	if (LevelLoaded) Settle();
 	KeepHover();
+	if (God) {
+		MyPlayer->_pHitPoints = MyPlayer->_pMaxHP;
+		MyPlayer->_pHPBase = MyPlayer->_pMaxHPBase;
+		MyPlayer->_pMana = MyPlayer->_pMaxMana;
+		MyPlayer->_pManaBase = MyPlayer->_pMaxManaBase;
+	}
 	if (StormTicks > 0) {
 		// sfxstorm: the same short sounds again and again while they still play (each a duplicate, DuplicateSound) and all of them stopped
 		// every few ticks, so duplicates finish on the audio thread while sound_stop clears them (ClearDuplicateSounds)
@@ -474,6 +485,58 @@ void AfterGameTick()
 		const int delay = command.args.size() > 1 ? Int(command, 1) : 500;
 		SDL_AddTimer(static_cast<uint32_t>(std::max(delay, 1)), PushCloseRequest, nullptr);
 		LogInfo("HD showcase: loadclose {} (window closed after {} ms)", Int(command, 0), delay);
+	} else if (command.verb == "scene") {
+		// scene <name>: the frame timers (DEVILUTIONX_PERF_LOG) file the frames from now on under that name
+		hd::perf::SetScene(command.args.empty() ? "-" : command.args[0]);
+	} else if (command.verb == "level" && !command.args.empty()) {
+		// level <n>: down to dungeon level n as the game makes it (its monsters and objects stay; nothing is cleared away)
+		LevelLoaded = false;
+		ShownMonster = nullptr;
+		if (Int(command, 0) == 0) {
+			MyPlayer->setLevel(0);
+			StartNewLvl(*MyPlayer, WM_DIABRETOWN, 0);
+		} else {
+			StartNewLvl(*MyPlayer, WM_DIABNEXTLVL, Int(command, 0));
+		}
+	} else if (command.verb == "god") {
+		God = true;
+	} else if (command.verb == "spawn" && command.args.size() >= 2) {
+		// spawn <monster type> <count> [radius]: that many monsters of the type on free squares round the hero, the level's own left alone
+		const auto type = static_cast<_monster_id>(Int(command, 0));
+		const int count = Int(command, 1);
+		const int radius = command.args.size() > 2 ? Int(command, 2) : 6;
+		const auto typeIndex = AddMonsterType(type, PLACE_SCATTER);
+		if (!typeIndex.has_value()) {
+			LogError("HD showcase: spawn {}: {}", Int(command, 0), typeIndex.error());
+		} else {
+			CMonster &monsterType = LevelMonsterTypes[*typeIndex];
+			if (monsterType.animData == nullptr) {
+				if (const auto loaded = InitMonsterGFX(monsterType); !loaded.has_value()) LogError("HD showcase: monster graphics: {}", loaded.error());
+			}
+			int placed = 0;
+			const Point hero = MyPlayer->position.tile;
+			for (int r = 2; r <= radius && placed < count; ++r) {
+				for (int dy = -r; dy <= r && placed < count; ++dy) {
+					for (int dx = -r; dx <= r && placed < count; ++dx) {
+						if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
+						const Point at = hero + Displacement { dx, dy };
+						if (!InDungeonBounds(at) || IsTileSolid(at) || dMonster[at.x][at.y] != 0 || dPlayer[at.x][at.y] != 0 || dObject[at.x][at.y] != 0) continue;
+						if (ActiveMonsterCount >= MaxMonsters) break;
+						Monster *added = AddMonster(at, static_cast<Direction>((dx + dy) & 7), *typeIndex, true);
+						if (added == nullptr) continue;
+						if (placed++ == 0) ShownMonster = added; // ("hover monster" outlines the nearest one)
+					}
+				}
+			}
+			InitCorpses(); // (a type new to the level needs its corpse: its deaths would draw corpse -1)
+			LogInfo("HD showcase: spawn {} x{} (placed {})", Int(command, 0), count, placed);
+		}
+	} else if (command.verb == "score") {
+#ifdef DEVILUTIONX_SCORING
+		ScoreBoardFlag = command.args.empty() || command.args[0] != "off";
+#endif
+	} else if (command.verb == "invoff") {
+		invflag = false;
 	} else if (command.verb == "quit") {
 		diablo_quit(0);
 	} else {

@@ -32,6 +32,7 @@
 #endif
 
 #include "engine/render/hd_archive.hpp"
+#include "engine/render/hd_perf.hpp"
 #include "utils/file_util.h"
 #include "utils/log.hpp"
 #include "utils/png.h"
@@ -2989,12 +2990,25 @@ void Compose(SDL_Surface *pal, uint32_t *frameBuf = nullptr, int frameStride = 0
 		}
 	}
 	if (havePlane) {
-		pool.Dispatch(1, pal, frameBuf, frameStride, rows, grading);
+		{
+			const perf::Timer timer(perf::Prepare);
+			pool.Dispatch(1, pal, frameBuf, frameStride, rows, grading);
+		}
+		const perf::Timer timer(perf::Merge);
 		if (grading) PrepareGrades(pool.sums, pal->format->palette->colors);
 	}
-	pool.Dispatch(2, pal, frameBuf, frameStride, rows, grading);
-	if (!Overlays.empty()) ComposeOverlays(pal, frameBuf, frameStride);
-	if (!QueuedIcons.empty()) ComposePackIcons(pal, frameBuf, frameStride);
+	{
+		const perf::Timer timer(perf::Rows);
+		pool.Dispatch(2, pal, frameBuf, frameStride, rows, grading);
+	}
+	if (!Overlays.empty()) {
+		const perf::Timer timer(perf::Overlays);
+		ComposeOverlays(pal, frameBuf, frameStride);
+	}
+	if (!QueuedIcons.empty()) {
+		const perf::Timer timer(perf::Icons);
+		ComposePackIcons(pal, frameBuf, frameStride);
+	}
 }
 
 void WriteDump(SDL_Surface *pal, const std::string &name)
@@ -4899,8 +4913,14 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		return false;
 	}
 	Target = palSurface;
+	perf::Init();
 	const auto collectStart = std::chrono::steady_clock::now();
-	Collect();
+	if (perf::On) {
+		const perf::Timer timer(perf::Collect);
+		Collect();
+	} else {
+		Collect();
+	}
 	CollectMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - collectStart).count();
 	if (!ShowHd()) {
 		if (renderer == nullptr && !DumpDir.empty()) {
@@ -4947,20 +4967,28 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 			}
 		}
 		LockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lockStart).count();
+		if (perf::On) perf::Add(perf::Upload, lockStart);
 	}
 	const auto composeStart = std::chrono::steady_clock::now();
 	Compose(palSurface, directLocked ? lockedBuf : nullptr, directLocked ? lockedStride : 0);
 	QueuedIcons.clear();
 	ComposeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart).count();
-	if (!directLocked) Dump(palSurface, dumpStep);
+	if (!directLocked) {
+		const perf::Timer timer(perf::Dump);
+		Dump(palSurface, dumpStep);
+	}
 	++PresentCount;
 	++UseClock;
 	if (renderer != nullptr) {
 		const auto unlockStart = std::chrono::steady_clock::now();
-		if (directLocked)
-			SDL_UnlockTexture(curTex);
-		else
-			SDL_UpdateTexture(curTex, nullptr, Frame.data(), w * 4);
+		{
+			const perf::Timer timer(perf::Upload);
+			if (directLocked)
+				SDL_UnlockTexture(curTex);
+			else
+				SDL_UpdateTexture(curTex, nullptr, Frame.data(), w * 4);
+		}
+		const perf::Timer timer(perf::Copy);
 		SDL_RenderCopy(renderer, curTex, nullptr, nullptr);
 		UnlockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - unlockStart).count();
 	}
@@ -4978,6 +5006,12 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 	}
 	LastPresentEnd = std::chrono::steady_clock::now();
 	return renderer != nullptr;
+}
+
+void PerfEndFrame()
+{
+	if (!perf::On) return;
+	perf::EndFrame(LoadCount.load(), LoadMicros.load() / 1000.0, ResidentBytes.load(), UnloadCount.load());
 }
 
 } // namespace devilution::hd
@@ -5080,6 +5114,7 @@ FloorOnlyScope::~FloorOnlyScope() = default;
 bool InFloorDiamond(int /*x*/, int /*k*/) { return false; }
 bool DrawPackIcon(const Surface & /*out*/, std::string_view /*packPath*/, Rectangle /*dest*/) { return false; }
 bool Present(SDL_Renderer * /*renderer*/, SDL_Surface * /*palSurface*/, int /*dumpStep*/) { return false; }
+void PerfEndFrame() { }
 
 } // namespace devilution::hd
 

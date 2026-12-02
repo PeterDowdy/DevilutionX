@@ -232,6 +232,7 @@ target_link_dependencies(libdevilutionx_cl2_to_clx
 if(USE_SDL1 OR USE_SDL3)
   add_devilutionx_object_library(libdevilutionx_hd
     engine/render/hd.cpp
+    engine/render/hd_perf.cpp
   )
   target_link_dependencies(libdevilutionx_hd PUBLIC
     DevilutionX::SDL
@@ -241,6 +242,7 @@ else()
   add_devilutionx_object_library(libdevilutionx_hd
     engine/render/hd.cpp
     engine/render/hd_archive.cpp
+    engine/render/hd_perf.cpp
   )
   target_link_dependencies(libdevilutionx_hd PUBLIC
     DevilutionX::SDL

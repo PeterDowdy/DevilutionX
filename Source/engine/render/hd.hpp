@@ -716,4 +716,7 @@ bool DrawPackIcon(const Surface &out, std::string_view packPath, Rectangle dest)
  */
 bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep = -1);
 
+/** After the frame was presented: the frame timers' line (DEVILUTIONX_PERF_LOG, hd_perf.hpp). */
+void PerfEndFrame();
+
 } // namespace devilution::hd
