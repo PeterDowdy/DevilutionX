@@ -63,6 +63,18 @@ constexpr bool Supported = true;
 constexpr bool Supported = false;
 #endif
 
+/**
+ * What ExtendFootprint worked out for the last draw of an image: the part of its rectangle the draw covered (from the art's top-left), how
+ * it reached (whole, outlined, outlined without the shadow: ``mode``), which pixels the sprite drew (1, 2 near black, 0 not) and the pixels
+ * it added, each with the drawn pixel it took after (in pairs, indices into that part).
+ */
+struct ExtendCache {
+	int ox = 0, oy = 0, w = 0, h = 0;
+	uint8_t mode = 0xFF;
+	std::vector<uint8_t> drawn;
+	std::vector<uint32_t> added;
+};
+
 struct HdImage {
 	int w = 0; ///< HD size
 	int h = 0;
@@ -100,7 +112,8 @@ struct HdImage {
 	uint32_t lastUse = 0;   ///< UseClock when it was last drawn
 	uint32_t letGoView = 0; ///< ViewClock and UseClock when the last holder let go of it (Collect waits a little: GraceViews)
 	uint32_t letGoPresent = 0;
-	size_t bytes = 0; ///< what its pixels and reach take (ResidentBytes)
+	size_t bytes = 0;        ///< what its pixels and reach take (ResidentBytes)
+	ExtendCache extendCache; ///< (ExtendFootprint)
 };
 
 struct SpriteEntry {
@@ -582,6 +595,14 @@ void AddBytes(HdImage &img, size_t n)
 	for (size_t peak = PeakBytes; now > peak && !PeakBytes.compare_exchange_weak(peak, now);) { }
 }
 
+/** ``n`` bytes of ``img`` let go of (of what AddBytes counted). */
+void SubBytes(HdImage &img, size_t n)
+{
+	n = std::min(n, img.bytes);
+	img.bytes -= n;
+	ResidentBytes -= n;
+}
+
 /** Where the pack file ``file`` is on disk: held art ("held/<key>/...") and pair art ("pairs/<key>/...") in their folders, the rest in the pack. */
 std::string PathOf(const std::string &file)
 {
@@ -850,6 +871,7 @@ bool LoadImage(const std::string &file, const std::string &palette, HdImage &img
 	img.outlineAlpha.clear();
 	img.outlineReach.clear();
 	img.propSource.clear();
+	img.extendCache = {};
 	img.bytes = 0;
 	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.shadowMask.size());
 	img.resident = true;
@@ -871,6 +893,7 @@ void Unload(HdImage &img)
 	std::vector<uint8_t>().swap(img.outlineReach);
 	std::vector<uint8_t>().swap(img.propSource);
 	std::vector<uint8_t>().swap(img.shadowMask);
+	img.extendCache = {};
 	img.resident = false;
 	++UnloadCount;
 }
@@ -1513,29 +1536,41 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 	AddBytes(img, img.outlineAlpha.size() + img.outlineReach.size());
 }
 
+/** DEVILUTIONX_HD_EXTEND_CACHE=0: ExtendFootprint works every draw out anew (for comparisons). */
+bool ExtendCacheOn = true;
+
+/** The pixel ``i`` of Free's rectangle (``w`` wide): where it is in the plane. */
+inline size_t FreeAt(size_t i, int w)
+{
+	return static_cast<size_t>(Free.y0 + static_cast<int>(i / w)) * PlanePitch + Free.x0 + static_cast<int>(i % w);
+}
+
+/** Whether the art reaches the pixel ``i`` of Free's rectangle (``w`` wide): it is opaque somewhere in its block, or its outline is. */
+inline bool FreeReached(const HdImage &img, size_t i, int w)
+{
+	const int x = Free.x0 + static_cast<int>(i % w), y = Free.y0 + static_cast<int>(i / w);
+	return TrackOutline != 0
+	    ? img.outlineReach[static_cast<size_t>(y - (Free.top - 1)) * (img.loW + 2) + (x - (Free.left - 1))] != 0
+	    : img.reach[static_cast<size_t>(y - Free.top) * img.loW + (x - Free.left)] != 0;
+}
+
 /**
  * ExtendFootprint for the art of the game world, art with an effect layer (a spell cast) or a box of its own ("hdbox"): no limit on how far
  * from the sprite's own pixels the art is drawn, since its pose is not bound to the original's. Two passes over the art's rectangle give each pixel its nearest drawn pixel by chessboard
- * distance (a near-black one counts as 3 further away, as below).
+ * distance (a near-black one counts as 3 further away, as below). ``drawn``: per pixel of Free's rectangle (``w`` x ``h``), 0 not drawn by
+ * the sprite, 1 drawn, 2 drawn near black; ``added`` gets each pixel to add and the drawn pixel it takes after, in pairs (indices into the
+ * rectangle).
  */
-void ExtendWholeArt(const HdImage &img)
+void ExtendWholeArt(const HdImage &img, const std::vector<uint8_t> &drawn, int w, int h, std::vector<uint32_t> &added)
 {
-	const int w = Free.x1 - Free.x0, h = Free.y1 - Free.y0;
-	std::vector<int> dist(static_cast<size_t>(w) * h, 1 << 20);
-	std::vector<int> donor(dist.size(), -1); // the drawn pixel a pixel takes after, as an index into the rectangle
-	bool any = false;
-	for (int y = 0; y < h; ++y) {
-		for (int x = 0; x < w; ++x) {
-			const PixelProvenance &q = Plane[static_cast<size_t>(Free.y0 + y) * PlanePitch + Free.x0 + x];
-			if (q.serial != TrackSerial) continue;
-			const uint8_t *ref = &img.ref[q.source * 3];
-			const size_t i = static_cast<size_t>(y) * w + x;
-			dist[i] = img.hasRef && ref[0] + ref[1] + ref[2] < 90 ? 3 : 0;
-			donor[i] = static_cast<int>(i);
-			any = true;
-		}
+	static std::vector<int> dist, donor; // (main thread only: kept, not made anew for every draw)
+	dist.assign(static_cast<size_t>(w) * h, 1 << 20);
+	donor.assign(dist.size(), -1); // the drawn pixel a pixel takes after, as an index into the rectangle
+	for (size_t i = 0; i < drawn.size(); ++i) {
+		if (drawn[i] == 0) continue;
+		dist[i] = drawn[i] == 2 ? 3 : 0;
+		donor[i] = static_cast<int>(i);
 	}
-	if (!any) return; // the sprite drew nothing here (clipped away)
 	const auto take = [&](size_t i, int qx, int qy) {
 		if (qx < 0 || qx >= w || qy < 0 || qy >= h) return;
 		const size_t q = static_cast<size_t>(qy) * w + qx;
@@ -1562,27 +1597,11 @@ void ExtendWholeArt(const HdImage &img)
 			take(i, x - 1, y + 1);
 		}
 	}
-	struct Extension {
-		size_t at;
-		PixelProvenance donor;
-	};
-	std::vector<Extension> extend; // applied after the scan, as below
-	for (int y = 0; y < h; ++y) {
-		for (int x = 0; x < w; ++x) {
-			const size_t at = static_cast<size_t>(Free.y0 + y) * PlanePitch + Free.x0 + x;
-			const int d = donor[static_cast<size_t>(y) * w + x];
-			if (d < 0 || Plane[at].serial == TrackSerial) continue;
-			const bool reached = TrackOutline != 0
-			    ? img.outlineReach[static_cast<size_t>(Free.y0 + y - (Free.top - 1)) * (img.loW + 2) + (Free.x0 + x - (Free.left - 1))] != 0
-			    : img.reach[static_cast<size_t>(Free.y0 + y - Free.top) * img.loW + (Free.x0 + x - Free.left)] != 0;
-			if (!reached) continue;
-			extend.push_back({ at, Plane[static_cast<size_t>(Free.y0 + d / w) * PlanePitch + Free.x0 + d % w] });
-		}
-	}
-	auto *pixels = static_cast<uint8_t *>(Target->pixels);
-	for (const Extension &e : extend) {
-		pixels[e.at] = e.donor.written;
-		Plane[e.at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), e.donor.source, e.donor.written, 2, 0, TrackShade, e.donor.light, 0, TrackOutline, TrackSerial };
+	for (size_t i = 0; i < drawn.size(); ++i) {
+		const int d = donor[i];
+		if (d < 0 || drawn[i] != 0 || !FreeReached(img, i, w)) continue;
+		added.push_back(static_cast<uint32_t>(i));
+		added.push_back(static_cast<uint32_t>(d));
 	}
 }
 
@@ -1599,38 +1618,20 @@ bool OverEarlierFigure(size_t at)
 }
 
 /**
- * Draws the art's pixels outside the sprite's footprint into the PalSurface: each takes the index, and so the lighting,
- * of the nearest pixel the sprite drew (preferring one that isn't near black), and is recorded as the sprite's own (free == 2: foliage drawn
- * later goes under it, see TrackUnder).
+ * ExtendFootprint for the panels' and menus' art: each pixel the art reaches takes after the nearest pixel the sprite drew within 6 original
+ * pixels (24 over a figure drawn earlier), preferring one that isn't near black. ``drawn``, ``added``: as for ExtendWholeArt.
  */
-void ExtendFootprint()
+void ExtendNearArt(const HdImage &img, const std::vector<uint8_t> &drawn, int w, int h, std::vector<uint32_t> &added)
 {
-	HdImage &img = Images[Free.image];
-	if (img.reach.empty()) ComputeReach(img);
-	if (TrackOutline != 0) ComputeOutline(img, TrackOutlineSkipShadow);
-	if (Free.whole) {
-		ExtendWholeArt(img);
-		return;
-	}
-	auto *pixels = static_cast<uint8_t *>(Target->pixels);
 	constexpr int Radius = 6;
 	constexpr int FigureRadius = 24; // over a figure drawn earlier (OverEarlierFigure)
-	struct Extension {
-		size_t at;
-		const PixelProvenance *donor;
-	};
-	std::vector<Extension> extend;
-	for (int y = Free.y0; y < Free.y1; ++y) {
-		for (int x = Free.x0; x < Free.x1; ++x) {
-			const size_t at = static_cast<size_t>(y) * PlanePitch + x;
-			if (Plane[at].serial == TrackSerial) continue; // the sprite drew it
-			const bool reached = TrackOutline != 0
-			    ? img.outlineReach[static_cast<size_t>(y - (Free.top - 1)) * (img.loW + 2) + (x - (Free.left - 1))] != 0
-			    : img.reach[static_cast<size_t>(y - Free.top) * img.loW + (x - Free.left)] != 0;
-			if (!reached) continue;
-			const PixelProvenance *best = nullptr;
+	for (int y = 0; y < h; ++y) {
+		for (int x = 0; x < w; ++x) {
+			const size_t i = static_cast<size_t>(y) * w + x;
+			if (drawn[i] != 0 || !FreeReached(img, i, w)) continue; // (the sprite drew it)
+			int best = -1;
 			int bestScore = 1000;
-			const int limit = OverEarlierFigure(at) ? FigureRadius : Radius;
+			const int limit = img.figure && OverEarlierFigure(FreeAt(i, w)) ? FigureRadius : Radius;
 			for (int r = 1; r <= limit && r < bestScore; ++r) {
 				for (int dy = -r; dy <= r; ++dy) {
 					// the ring at chessboard distance r alone, in the order the square's scan met it: its top and bottom rows whole, else
@@ -1638,30 +1639,98 @@ void ExtendFootprint()
 					const int step = dy == -r || dy == r ? 1 : 2 * r;
 					for (int dx = -r; dx <= r; dx += step) {
 						const int qx = x + dx, qy = y + dy;
-						if (qx < Free.x0 || qx >= Free.x1 || qy < Free.y0 || qy >= Free.y1) continue;
-						const PixelProvenance &q = Plane[static_cast<size_t>(qy) * PlanePitch + qx];
-						if (q.serial != TrackSerial) continue;
-						const uint8_t *ref = &img.ref[q.source * 3];
-						const bool dark = img.hasRef && ref[0] + ref[1] + ref[2] < 90;
-						const int score = r + (dark ? 3 : 0);
+						if (qx < 0 || qx >= w || qy < 0 || qy >= h) continue;
+						const size_t q = static_cast<size_t>(qy) * w + qx;
+						if (drawn[q] == 0) continue;
+						const int score = r + (drawn[q] == 2 ? 3 : 0);
 						if (score < bestScore) {
-							best = &q;
+							best = static_cast<int>(q);
 							bestScore = score;
 						}
 					}
 				}
 			}
-			if (best != nullptr) extend.push_back({ at, best });
+			if (best < 0) continue;
+			added.push_back(static_cast<uint32_t>(i));
+			added.push_back(static_cast<uint32_t>(best));
 		}
 	}
-	// Applied after the scan, so that pixels added here are not taken as donors in turn
-	std::vector<PixelProvenance> donors;
-	donors.reserve(extend.size());
-	for (const Extension &e : extend)
-		donors.push_back(*e.donor);
-	for (size_t i = 0; i < extend.size(); ++i) {
-		pixels[extend[i].at] = donors[i].written;
-		Plane[extend[i].at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), donors[i].source, donors[i].written, 2, 0, TrackShade, donors[i].light, 0, TrackOutline, TrackSerial };
+}
+
+/**
+ * Draws the art's pixels outside the sprite's footprint into the PalSurface: each takes the index, and so the lighting,
+ * of the nearest pixel the sprite drew (preferring one that isn't near black), and is recorded as the sprite's own (free == 2: foliage drawn
+ * later goes under it, see TrackUnder).
+ *
+ * Which pixels those are, and which drawn pixel each takes after, depends only on which pixels the sprite drew (and which of them are near
+ * black), the part of the art's rectangle the draw covers and how it reaches (its outline or not): each image keeps the last answer
+ * (ExtendCache), and a draw that draws the same pixels in the same rectangle takes it (perf-1201: two chamfer passes over every boxed sprite's
+ * rectangle at every draw were most of hd::End). Only near a figure drawn earlier (OverEarlierFigure, which looks beyond the sprite's own
+ * pixels) is it worked out every time.
+ */
+void ExtendFootprint()
+{
+	HdImage &img = Images[Free.image];
+	if (img.reach.empty()) ComputeReach(img);
+	if (TrackOutline != 0) ComputeOutline(img, TrackOutlineSkipShadow);
+	const int w = Free.x1 - Free.x0, h = Free.y1 - Free.y0;
+	static std::vector<uint8_t> drawn; // (main thread only)
+	drawn.resize(static_cast<size_t>(w) * h);
+	bool any = false;
+	for (int y = 0; y < h; ++y) {
+		const PixelProvenance *row = &Plane[static_cast<size_t>(Free.y0 + y) * PlanePitch + Free.x0];
+		uint8_t *out = &drawn[static_cast<size_t>(y) * w];
+		for (int x = 0; x < w; ++x) {
+			const PixelProvenance &q = row[x];
+			if (q.serial != TrackSerial) {
+				out[x] = 0;
+				continue;
+			}
+			const uint8_t *ref = &img.ref[q.source * 3];
+			out[x] = img.hasRef && ref[0] + ref[1] + ref[2] < 90 ? 2 : 1;
+			any = true;
+		}
+	}
+	if (!any) return; // the sprite drew nothing here (clipped away)
+	const uint8_t mode = (Free.whole ? 1 : 0) | (TrackOutline != 0 ? 2 : 0) | (TrackOutline != 0 && TrackOutlineSkipShadow ? 4 : 0);
+	const int ox = Free.x0 - Free.left, oy = Free.y0 - Free.top;
+	const bool cacheable = ExtendCacheOn && (Free.whole || !img.figure);
+	ExtendCache &cache = img.extendCache;
+	const bool hit = cacheable && cache.mode == mode && cache.ox == ox && cache.oy == oy && cache.w == w && cache.h == h && cache.drawn == drawn;
+	static std::vector<uint32_t> fresh; // (main thread only)
+	const std::vector<uint32_t> *added = &cache.added;
+	if (!hit) {
+		fresh.clear();
+		if (Free.whole)
+			ExtendWholeArt(img, drawn, w, h, fresh);
+		else
+			ExtendNearArt(img, drawn, w, h, fresh);
+		added = &fresh;
+		if (cacheable) {
+			const size_t before = cache.drawn.capacity() + cache.added.capacity() * sizeof(uint32_t);
+			cache.mode = mode;
+			cache.ox = ox;
+			cache.oy = oy;
+			cache.w = w;
+			cache.h = h;
+			cache.drawn = drawn;
+			cache.added = fresh;
+			const size_t after = cache.drawn.capacity() + cache.added.capacity() * sizeof(uint32_t);
+			if (after > before)
+				AddBytes(img, after - before);
+			else
+				SubBytes(img, before - after);
+			added = &cache.added;
+		}
+	}
+	// Applied after the scan (the pixels added are never ones the sprite drew, which alone give)
+	auto *pixels = static_cast<uint8_t *>(Target->pixels);
+	const uint32_t *pairs = added->data();
+	for (size_t k = 0; k + 1 < added->size(); k += 2) {
+		const size_t at = FreeAt(pairs[k], w);
+		const PixelProvenance d = Plane[FreeAt(pairs[k + 1], w)];
+		pixels[at] = d.written;
+		Plane[at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), d.source, d.written, 2, 0, TrackShade, d.light, 0, TrackOutline, TrackSerial };
 	}
 }
 
@@ -1698,24 +1767,30 @@ void CommitBehind()
 {
 	const size_t rowLen = static_cast<size_t>(Free.x1 - Free.x0);
 	if (BehindProv.size() != Plane.size() || SavedIdx.size() != rowLen * (Free.y1 - Free.y0) || SavedProv.size() != SavedIdx.size()) return;
-	for (int y = Free.y0; y < Free.y1; ++y)
+	const bool haveBehind2 = Behind2Prov.size() == Plane.size();
+	const bool haveBlendLit = !BlendLit.empty();
+	for (int y = Free.y0; y < Free.y1; ++y) {
+		const size_t rowAt = static_cast<size_t>(y) * PlanePitch;
+		const PixelProvenance *plane = &Plane[rowAt];
+		const PixelProvenance *savedProv = &SavedProv[(y - Free.y0) * rowLen];
+		const uint8_t *savedIdx = &SavedIdx[(y - Free.y0) * rowLen];
 		for (int x = Free.x0; x < Free.x1; ++x) {
-			const size_t at = static_cast<size_t>(y) * PlanePitch + x;
-			if (Plane[at].serial != Free.serial || Plane[at].blend != 0) continue; // (a blended pixel kept what was behind it as it drew: KeepBehind)
-			const size_t saved = (y - Free.y0) * rowLen + (x - Free.x0);
-			PixelProvenance behind = SavedProv[saved];
-			uint8_t index = SavedIdx[saved];
+			if (plane[x].serial != Free.serial || plane[x].blend != 0) continue; // (a blended pixel kept what was behind it as it drew: KeepBehind)
+			const size_t at = rowAt + x;
+			PixelProvenance behind = savedProv[x - Free.x0];
+			uint8_t index = savedIdx[x - Free.x0];
 			if (behind.blend != 0) { // a blended pixel behind: its art as drawn opaque (one layer deep), as KeepBehind keeps it
-				if (behind.image != 0 && behind.written == index && at < BlendLit.size()) index = behind.written = BlendLit[at];
+				if (behind.image != 0 && behind.written == index && haveBlendLit && at < BlendLit.size()) index = behind.written = BlendLit[at];
 				behind.blend = 0;
 			}
-			if (behind.free != 0 && Behind2Prov.size() == Plane.size()) {
+			if (behind.free != 0 && haveBehind2) {
 				Behind2Idx[at] = BehindIdx[at];
 				Behind2Prov[at] = BehindProv[at];
 			}
 			BehindIdx[at] = index;
 			BehindProv[at] = behind;
 		}
+	}
 }
 
 void End()
@@ -3989,6 +4064,8 @@ void Init()
 	PreloadTiles = true;
 	if (const char *preload = std::getenv("DEVILUTIONX_HD_PRELOAD"); preload != nullptr && *preload != '\0') PreloadTiles = std::atoi(preload) != 0;
 	if (const char *indexed = std::getenv("DEVILUTIONX_HD_INDEXED"); indexed != nullptr && *indexed != '\0') IndexedArt = std::atoi(indexed) != 0;
+	ExtendCacheOn = true;
+	if (const char *cache = std::getenv("DEVILUTIONX_HD_EXTEND_CACHE"); cache != nullptr && *cache != '\0') ExtendCacheOn = std::atoi(cache) != 0;
 	if (const char *budget = std::getenv("DEVILUTIONX_HD_MEMORY_MB"); budget != nullptr && *budget != '\0') BudgetBytes = static_cast<size_t>(std::max(0.0, std::atof(budget)) * (1 << 20));
 	if (const char *log = std::getenv("DEVILUTIONX_HD_MEMLOG"); log != nullptr) MemLog = log;
 	PipelineOn = true;

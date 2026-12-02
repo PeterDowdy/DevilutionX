@@ -4404,6 +4404,90 @@ TEST(HdTest, WorldArtIsDrawnWholeFarFromItsSprite)
 	fs::remove_all(fs::temp_directory_path() / "devilutionx_hd_monsters");
 }
 
+/**
+ * In a free pack, two sprites of different shapes whose frames are the same art (one image, two footprints), drawn one after the other at
+ * several places, the last ones clipped at the surface's edges; DEVILUTIONX_HD_EXTEND_CACHE ``cache``. ``dir``: under "sprite/" (world art
+ * is drawn whole). Returns the HD frame's pixels, then the PalSurface's indices.
+ */
+std::pair<std::vector<uint32_t>, std::vector<uint8_t>> DrawExtendScenario(const std::string &name, const std::string &dir, const char *cache, int width, int height)
+{
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\nsilhouette free\n";
+		WriteArtWithHole(pack, "sprite/" + dir + "/a/0.0.png", FrontArt, true, index);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	setenv("DEVILUTIONX_HD_EXTEND_CACHE", cache, 1);
+	hd::Init();
+	EXPECT_TRUE(hd::Enabled());
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, width, height, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, BackgroundIndex);
+	hd::SetTarget(pal);
+	hd::NewScene();
+	static std::vector<uint8_t> narrow, full;
+	narrow = NarrowSprite();
+	full = Sprite();
+	hd::RegisterSpriteList(dir + "\\A.CL2", 0, ClxSpriteList { narrow.data() });
+	hd::RegisterSpriteList(dir + "\\A.CL2", 0, ClxSpriteList { full.data() });
+	const Surface out(pal);
+	const ClxSprite n = ClxSpriteList { narrow.data() }[0], f = ClxSpriteList { full.data() }[0];
+	ClxDraw(out, { 1, 6 }, n);
+	ClxDraw(out, { 7, 6 }, f);         // the same image, another footprint
+	ClxDraw(out, { 13, 6 }, n);        // the first footprint again
+	ClxDraw(out, { 19, 6 }, n);        // and again
+	ClxDraw(out, { -1, 1 }, n);        // clipped at the left and the top
+	ClxDraw(out, { 25, 1 }, n);        // clipped at the top
+	ClxDraw(out, { width - 2, 6 }, n); // clipped at the right
+	ClxDraw(out, { 31, 6 }, n);
+	ClxDraw(out, { 32, 9 }, f); // over the last one
+	hd::Present(nullptr, pal);
+	std::vector<uint32_t> frame;
+	if (SDL_Surface *hd = LoadFrame(dump); hd != nullptr) {
+		for (int y = 0; y < hd->h; ++y)
+			for (int x = 0; x < hd->w; ++x)
+				frame.push_back(static_cast<uint32_t *>(hd->pixels)[y * (hd->pitch / 4) + x]);
+		SDL_FreeSurface(hd);
+	}
+	std::vector<uint8_t> indices;
+	for (int y = 0; y < pal->h; ++y)
+		indices.insert(indices.end(), static_cast<uint8_t *>(pal->pixels) + y * pal->pitch, static_cast<uint8_t *>(pal->pixels) + y * pal->pitch + width);
+	unsetenv("DEVILUTIONX_HD_EXTEND_CACHE");
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+	return { frame, indices };
+}
+
+TEST(HdTest, ExtendingAFootprintAgainGivesWhatWorkingItOutAnewGives)
+{
+	// ExtendFootprint keeps each image's last answer and gives it to a draw of the same pixels in the same rectangle: the frames are the same
+	// with and without (world art drawn whole, and the panels' art within its few pixels)
+	for (const std::string dir : { "monsters/extendworld", "extendpanel" }) {
+		// (surfaces of their own sizes, so that each starts with a clean provenance plane; the rows past the first's are background)
+		const auto fresh = DrawExtendScenario("extend_fresh", dir, "0", 43, dir == "extendpanel" ? 15 : 13);
+		const auto cached = DrawExtendScenario("extend_cached", dir, "1", 43, dir == "extendpanel" ? 16 : 14);
+		ASSERT_GE(fresh.first.size(), static_cast<size_t>(86 * 26)) << dir;
+		ASSERT_GE(cached.first.size(), static_cast<size_t>(86 * 26)) << dir;
+		EXPECT_TRUE(std::equal(fresh.first.begin(), fresh.first.begin() + 86 * 26, cached.first.begin())) << dir;
+		EXPECT_TRUE(std::equal(fresh.second.begin(), fresh.second.begin() + 43 * 13, cached.second.begin())) << dir;
+		const uint32_t art = 0xFF000000U | (FrontArt.r << 16) | (FrontArt.g << 8) | FrontArt.b;
+		EXPECT_EQ(cached.first[8 * 86 + 26], art) << dir << ": the third draw's transparent column, from the art";
+		EXPECT_EQ(cached.second[3 * 43 + 13], Own) << dir << ": its index, the nearest drawn pixel's";
+	}
+	fs::remove_all(fs::temp_directory_path() / "devilutionx_hd_monsters");
+}
+
 constexpr uint32_t PicMarkedShadow = static_cast<uint32_t>(hd::ShadowMarkAlpha) << 24; // the shadow baker's mark
 
 TEST(HdTest, MarkedShadowLeavesAllOfTheBlackToTheFigure)
