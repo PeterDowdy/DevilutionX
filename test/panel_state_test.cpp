@@ -109,6 +109,7 @@ protected:
 	void SetUp() override
 	{
 		UITest::SetUp();
+		if (IsSkipped()) return; // (no game data: UITest skipped the test, and there is no player to set up)
 
 		// Initialise quests so StartQuestlog() doesn't crash.
 		InitQuests();

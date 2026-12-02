@@ -126,6 +126,7 @@ protected:
 	void SetUp() override
 	{
 		UITest::SetUp();
+		if (IsSkipped()) return; // (no game data: UITest skipped the test, and there is no player to set up)
 
 		// Seed the RNG for deterministic item generation.
 		SetRndSeed(42);
