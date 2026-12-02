@@ -153,6 +153,8 @@ std::vector<HdImage> Images(1);                        ///< id 0: none; reserved
  */
 std::mutex ImagesMutex;
 std::unordered_map<std::string, uint32_t> ImageIds; ///< image file -> id (0: no image)
+/** Waits until the frame being composed on the pipeline's thread is composed (main thread; see PipelineOn). */
+void WaitForCompose();
 std::unordered_map<const uint8_t *, SpriteEntry> Sprites;
 std::unordered_map<const void *, std::vector<const uint8_t *>> Owners; ///< RegisterSpriteList's owner -> its sprites with art (ForgetSprites)
 std::unordered_set<uint32_t> TileHeld;                                 ///< the pillars' images of the tileset in use, which it holds (SetTileset lets go of them)
@@ -374,6 +376,50 @@ struct QueuedIcon {
 	int h = 0;
 };
 std::vector<QueuedIcon> QueuedIcons;
+
+/**
+ * What composing a frame reads besides its PalSurface and the images: the provenance plane and what is kept behind its pixels, the game
+ * view's rectangle (Stale), the effect layers, the queued icons and the draws' notes. While Present composes the frame itself, the live ones
+ * (LiveSource); while the main thread already draws the next frame (DEVILUTIONX_HD_PIPELINE, see Present), copies of the frame's own.
+ */
+struct ComposeSource {
+	PixelProvenance *plane = nullptr; ///< (PrepareRows clears its stale pixels)
+	int pitch = 0;                    ///< PlanePitch
+	int height = 0;                   ///< PlaneHeight
+	size_t size = 0;
+	const PixelProvenance *behind = nullptr; ///< BehindProv / BehindIdx, when kept for the whole plane; else null
+	const uint8_t *behindIdx = nullptr;
+	const PixelProvenance *behind2 = nullptr; ///< Behind2Prov / Behind2Idx, the same
+	const uint8_t *behind2Idx = nullptr;
+	const uint8_t *blendLit = nullptr; ///< BlendLit, the same
+	int viewX0 = 0, viewY0 = 0, viewX1 = 0, viewY1 = 0;
+	uint32_t sceneSerial = 0;
+	const std::vector<Overlay> *overlays = nullptr;
+	const std::vector<QueuedIcon> *icons = nullptr;
+	const std::unordered_map<uint32_t, uint8_t> *drawLights = nullptr;
+	const std::unordered_map<uint32_t, DrawOutlineInfo> *drawOutlines = nullptr;
+	const std::unordered_set<uint32_t> *chromaticLocal = nullptr;
+
+	/** Stale, for this frame's game view. */
+	[[nodiscard]] bool Stale(const PixelProvenance &p, int x, int y) const
+	{
+		return x >= viewX0 && x < viewX1 && y >= viewY0 && y < viewY1 && static_cast<int32_t>(p.serial - sceneSerial) <= 0;
+	}
+
+	/** Whether the pixel ``p`` at ``at`` of the plane was drawn blended, with what was behind it kept. */
+	[[nodiscard]] bool Blended(const PixelProvenance &p, size_t at) const
+	{
+		return p.blend != 0 && blendLit != nullptr && behind != nullptr && at < size;
+	}
+
+	/** The index the art of the pixel ``p`` at ``at`` of the plane shows (``index``: the pixel's index now): for a blended pixel, its lit index. */
+	[[nodiscard]] uint8_t ShownIndex(const PixelProvenance &p, size_t at, uint8_t index) const
+	{
+		return p.blend != 0 && blendLit != nullptr && at < size ? blendLit[at] : index;
+	}
+};
+/** What the frame being composed reads: set before its threads start, read-only until they are done. */
+ComposeSource Src;
 
 std::vector<uint32_t> Frame;
 SDL_Texture *FrameTextures[2] = { nullptr, nullptr };
@@ -931,7 +977,10 @@ uint32_t ImageId(const std::string &file, int loW, int loH)
 				// in the game view (never while a level loads), so it grows Images here, keeping room for the whole manifest besides
 				++HeldImageCount;
 				const size_t need = Manifest.size() + 1 + HeldImageCount;
-				if (Images.capacity() < need) Images.reserve(need + 4096);
+				if (Images.capacity() < need) {
+					WaitForCompose(); // (it reads Images)
+					Images.reserve(need + 4096);
+				}
 			}
 			Images.push_back(std::move(img));
 			id = static_cast<uint32_t>(Images.size() - 1);
@@ -1060,16 +1109,34 @@ bool EnsurePlane()
 	return true;
 }
 
-/** Whether the pixel ``p`` at ``at`` of the plane was drawn blended, with what was behind it kept (BlendLit, BehindProv / BehindIdx). */
-bool Blended(const PixelProvenance &p, size_t at)
+/** What composing the frame on screen now reads: the live plane and notes (see ComposeSource). */
+ComposeSource LiveSource()
 {
-	return p.blend != 0 && BlendLit.size() == Plane.size() && BehindProv.size() == Plane.size() && at < BlendLit.size();
-}
-
-/** The index the art of the pixel ``p`` at ``at`` of the plane shows (``index``: the pixel's index now): for a blended pixel, its lit index. */
-uint8_t ShownIndex(const PixelProvenance &p, size_t at, uint8_t index)
-{
-	return p.blend != 0 && at < BlendLit.size() ? BlendLit[at] : index;
+	ComposeSource s;
+	s.plane = Plane.data();
+	s.pitch = PlanePitch;
+	s.height = PlaneHeight;
+	s.size = Plane.size();
+	if (!Plane.empty() && BehindProv.size() == Plane.size()) {
+		s.behind = BehindProv.data();
+		s.behindIdx = BehindIdx.data();
+	}
+	if (!Plane.empty() && Behind2Prov.size() == Plane.size()) {
+		s.behind2 = Behind2Prov.data();
+		s.behind2Idx = Behind2Idx.data();
+	}
+	if (!Plane.empty() && BlendLit.size() == Plane.size()) s.blendLit = BlendLit.data();
+	s.viewX0 = ViewX0;
+	s.viewY0 = ViewY0;
+	s.viewX1 = ViewX1;
+	s.viewY1 = ViewY1;
+	s.sceneSerial = SceneSerial;
+	s.overlays = &Overlays;
+	s.icons = &QueuedIcons;
+	s.drawLights = &DrawLights;
+	s.drawOutlines = &DrawOutlines;
+	s.chromaticLocal = &ChromaticLocalDraws;
+	return s;
 }
 
 struct SavedTrack {
@@ -1406,8 +1473,9 @@ void CloseMaskCoarse(const std::vector<uint8_t> &mask, int w, int h, int r, bool
  */
 void ComputeOutline(HdImage &img, bool skipShadow)
 {
+	if (!img.outlineAlpha.empty() && img.outlineSkipShadow == skipShadow) return;
+	WaitForCompose(); // (a frame being composed may read the outline)
 	if (!img.outlineAlpha.empty()) {
-		if (img.outlineSkipShadow == skipShadow) return;
 		const size_t oldBytes = img.outlineAlpha.size() + img.outlineReach.size();
 		if (img.bytes >= oldBytes) img.bytes -= oldBytes;
 		if (ResidentBytes >= oldBytes) ResidentBytes -= oldBytes;
@@ -2026,16 +2094,22 @@ bool Graded(const PixelProvenance &p, uint8_t index)
  */
 void PrepareRows(SDL_Surface *pal, int y0, int y1, BandSums *sums)
 {
-	for (int y = std::max(y0, ViewY0); y < std::min(y1, ViewY1); ++y) {
-		for (int x = ViewX0; x < ViewX1; ++x) {
-			PixelProvenance &p = Plane[static_cast<size_t>(y) * PlanePitch + x];
-			if (p.image != 0 && Stale(p, x, y)) p = {};
+	const ComposeSource &s = Src;
+	for (int y = std::max(y0, s.viewY0); y < std::min(y1, s.viewY1); ++y) {
+		for (int x = s.viewX0; x < s.viewX1; ++x) {
+			PixelProvenance &p = s.plane[static_cast<size_t>(y) * s.pitch + x];
+			if (p.image != 0 && s.Stale(p, x, y)) p = {};
 		}
 	}
 	if (sums == nullptr) return;
 	const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
-	const bool haveBehind = BehindProv.size() == Plane.size();
-	const bool haveBehind2 = Behind2Prov.size() == Plane.size();
+	const bool haveBehind = s.behind != nullptr;
+	const bool haveBehind2 = s.behind2 != nullptr;
+	const PixelProvenance *plane = s.plane;
+	const PixelProvenance *behindProv = s.behind;
+	const uint8_t *behindIdx = s.behindIdx;
+	const PixelProvenance *behind2Prov = s.behind2;
+	const uint8_t *behind2Idx = s.behind2Idx;
 	uint32_t lastSerial = 0;
 	GradeSums *last = nullptr;
 	// ``shown``: the index the art is graded by, the pixel's own but for a blended one (its lit index: the pair its draw would have made opaque)
@@ -2056,15 +2130,15 @@ void PrepareRows(SDL_Surface *pal, int y0, int y1, BandSums *sums)
 	for (int y = y0; y < y1; ++y) {
 		for (int x = 0; x < pal->w; ++x) {
 			const size_t at = static_cast<size_t>(y) * pal->pitch + x;
-			const PixelProvenance &p = Plane[at];
+			const PixelProvenance &p = plane[at];
 			if (p.image == 0) continue;
-			const bool blended = p.blend != 0 && Blended(p, at);
-			add(p, pixels[at], blended ? BlendLit[at] : pixels[at]);
+			const bool blended = p.blend != 0 && s.Blended(p, at);
+			add(p, pixels[at], blended ? s.blendLit[at] : pixels[at]);
 			// what shows behind a free silhouette, or half behind a blended pixel that still shows, is graded as its own draw
-			if (haveBehind && (p.free != 0 || (blended && p.written == pixels[at])) && !Stale(BehindProv[at], x, y)) {
-				add(BehindProv[at], BehindIdx[at], BehindIdx[at]);
-				if (haveBehind2 && BehindProv[at].free != 0 && !Stale(Behind2Prov[at], x, y))
-					add(Behind2Prov[at], Behind2Idx[at], Behind2Idx[at]);
+			if (haveBehind && (p.free != 0 || (blended && p.written == pixels[at])) && !s.Stale(behindProv[at], x, y)) {
+				add(behindProv[at], behindIdx[at], behindIdx[at]);
+				if (haveBehind2 && behindProv[at].free != 0 && !s.Stale(behind2Prov[at], x, y))
+					add(behind2Prov[at], behind2Idx[at], behind2Idx[at]);
 			}
 		}
 	}
@@ -2097,8 +2171,8 @@ void PrepareGrades(std::vector<BandSums> &sums, const SDL_Color *live)
 /** A local grade (shade 1): the sums over the pixels of the same draw within LocalRadius of (``x``, ``y``). False when there are none. */
 bool LocalGrade(const PixelProvenance *plane, const uint8_t *idx, int pitch, int w, int h, int x, int y, uint32_t serial, const SDL_Color *live, Grade &out)
 {
-	const bool chromatic = !ChromaticLocalDraws.empty() && ChromaticLocalDraws.count(serial) != 0;
-	const bool isMainPlane = (plane == Plane.data());
+	const bool chromatic = !Src.chromaticLocal->empty() && Src.chromaticLocal->count(serial) != 0;
+	const bool isMainPlane = (plane == Src.plane);
 	const int qy0 = std::max(0, y - LocalRadius), qy1 = std::min(h - 1, y + LocalRadius);
 	const int qx0 = std::max(0, x - LocalRadius), qx1 = std::min(w - 1, x + LocalRadius);
 	LocalSums s;
@@ -2109,7 +2183,7 @@ bool LocalGrade(const PixelProvenance *plane, const uint8_t *idx, int pitch, int
 				const size_t at = rowBase + qx;
 				const PixelProvenance &q = plane[at];
 				if (q.serial != serial || !Graded(q, idx[at])) continue;
-				const uint8_t shown = isMainPlane ? ShownIndex(q, at, idx[at]) : idx[at];
+				const uint8_t shown = isMainPlane ? Src.ShownIndex(q, at, idx[at]) : idx[at];
 				if (IsCycled(q.source, shown)) continue;
 				s.AddAchromatic(live[shown], &Images[q.image].ref[q.source * 3]);
 			}
@@ -2124,7 +2198,7 @@ bool LocalGrade(const PixelProvenance *plane, const uint8_t *idx, int pitch, int
 			const size_t at = rowBase + qx;
 			const PixelProvenance &q = plane[at];
 			if (q.serial != serial || !Graded(q, idx[at])) continue;
-			const uint8_t shown = isMainPlane ? ShownIndex(q, at, idx[at]) : idx[at];
+			const uint8_t shown = isMainPlane ? Src.ShownIndex(q, at, idx[at]) : idx[at];
 			if (IsCycled(q.source, shown)) continue;
 			s.Add(live[shown], &Images[q.image].ref[q.source * 3]);
 		}
@@ -2150,7 +2224,7 @@ const Grade *GradeOf(const PixelProvenance &p, const PixelProvenance *plane, con
 	const HdImage &img = Images[p.image];
 	if (!img.hasRef) return nullptr;
 	const size_t pos = static_cast<size_t>(y) * pitch + x;
-	const uint8_t index = plane == Plane.data() ? ShownIndex(p, pos, idx[pos]) : idx[pos]; // (a blended pixel: graded by its lit index)
+	const uint8_t index = plane == Src.plane ? Src.ShownIndex(p, pos, idx[pos]) : idx[pos]; // (a blended pixel: graded by its lit index)
 	// a colour the level animates follows the animation, not the light: graded on its own, as no grade of the rest fits it
 	const bool cycled = IsCycled(p.source, index);
 	if (!cycled && p.shade == ShadeDraw) {
@@ -2192,8 +2266,8 @@ float FloorFactorOf(const PixelProvenance &p, FloorCache &last)
 {
 	if (MinBright <= 0 || !Images[p.image].monster) return 0;
 	if (last.serial != p.serial) {
-		const auto found = DrawLights.find(p.serial);
-		last = { p.serial, found != DrawLights.end() ? MinBright * (found->second / 255.0F) : 0 };
+		const auto found = Src.drawLights->find(p.serial);
+		last = { p.serial, found != Src.drawLights->end() ? MinBright * (found->second / 255.0F) : 0 };
 	}
 	return last.factor;
 }
@@ -2522,15 +2596,15 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	}
 	SDL_Color oc { 0, 0, 0, 255 };
 	bool skipShadow = false;
-	if (outlined && !DrawOutlines.empty()) {
+	if (outlined && !Src.drawOutlines->empty()) {
 		if (outlineCache != nullptr && outlineCache->serial == p.serial) {
 			if (outlineCache->valid) {
 				if (live != nullptr) oc = live[outlineCache->color];
 				skipShadow = outlineCache->skipShadow;
 			}
 		} else {
-			const auto found = DrawOutlines.find(p.serial);
-			if (found != DrawOutlines.end()) {
+			const auto found = Src.drawOutlines->find(p.serial);
+			if (found != Src.drawOutlines->end()) {
 				if (live != nullptr) oc = live[found->second.color];
 				skipShadow = found->second.skipShadow;
 				if (outlineCache != nullptr) *outlineCache = { p.serial, true, found->second.color, found->second.skipShadow };
@@ -2611,9 +2685,9 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	const int outW = frameStride;
 	const SDL_Color *live = pal->format->palette->colors;
 	const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
-	const bool havePlane = PlanePitch == pal->pitch && PlaneHeight == pal->h;
-	const bool haveBehind = havePlane && BehindProv.size() == Plane.size();
-	const bool haveBehind2 = haveBehind && Behind2Prov.size() == Plane.size();
+	const bool havePlane = Src.pitch == pal->pitch && Src.height == pal->h;
+	const bool haveBehind = havePlane && Src.behind != nullptr;
+	const bool haveBehind2 = haveBehind && Src.behind2 != nullptr;
 	Grade scratch, behindScratch, behind2Scratch;
 	GradeCache cache, behindCache, behind2Cache;
 	FloorCache floorCache, behindFloorCache, behind2FloorCache;
@@ -2630,10 +2704,10 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	};
 	// The HD block of what was behind the pixel at ``at`` (BehindProv / BehindIdx), graded as its own draw, or its plain colour, into ``under``
 	const auto behindBlock = [&](size_t at, int x, int y, uint32_t *under) {
-		const uint8_t behind = BehindIdx[at];
+		const uint8_t behind = Src.behindIdx[at];
 		const SDL_Color bc = live[behind];
-		const PixelProvenance &bp = BehindProv[at];
-		const HdImage *behindImg = bp.image != 0 && bp.written == behind && !Stale(bp, x, y) ? &Images[bp.image] : nullptr;
+		const PixelProvenance &bp = Src.behind[at];
+		const HdImage *behindImg = bp.image != 0 && bp.written == behind && !Src.Stale(bp, x, y) ? &Images[bp.image] : nullptr;
 		if (behindImg == nullptr || behindImg->w == 0) {
 			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
 			return;
@@ -2641,16 +2715,16 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 		const uint32_t *under2Ptr = nullptr;
 		uint32_t under2[64];
 		if (bp.free != 0 && haveBehind2 && !BlockAllOpaque(*behindImg, bp, x, y, n)) {
-			const uint8_t b2 = Behind2Idx[at];
+			const uint8_t b2 = Src.behind2Idx[at];
 			const SDL_Color b2c = live[b2];
-			const PixelProvenance &bp2 = Behind2Prov[at];
-			const HdImage *b2Img = bp2.image != 0 && bp2.written == b2 && !Stale(bp2, x, y) ? &Images[bp2.image] : nullptr;
+			const PixelProvenance &bp2 = Src.behind2[at];
+			const HdImage *b2Img = bp2.image != 0 && bp2.written == b2 && !Src.Stale(bp2, x, y) ? &Images[bp2.image] : nullptr;
 			if (b2Img == nullptr || b2Img->w == 0
-			    || !Sample(*b2Img, bp2, x, y, b2c, GradeOf(bp2, Behind2Prov.data(), Behind2Idx.data(), pal->pitch, w, pal->h, x, y, live, behind2Scratch, behind2Cache), under2, n, nullptr, FloorFactorOf(bp2, behind2FloorCache), live, &behind2OutlineCache, &behind2PalCache, &behind2Scratch))
+			    || !Sample(*b2Img, bp2, x, y, b2c, GradeOf(bp2, Src.behind2, Src.behind2Idx, pal->pitch, w, pal->h, x, y, live, behind2Scratch, behind2Cache), under2, n, nullptr, FloorFactorOf(bp2, behind2FloorCache), live, &behind2OutlineCache, &behind2PalCache, &behind2Scratch))
 				FillBlock(under2, n, n, 0xFF000000U | (b2c.r << 16) | (b2c.g << 8) | b2c.b);
 			under2Ptr = under2;
 		}
-		if (!Sample(*behindImg, bp, x, y, bc, GradeOf(bp, BehindProv.data(), BehindIdx.data(), pal->pitch, w, pal->h, x, y, live, behindScratch, behindCache), under, n, under2Ptr, FloorFactorOf(bp, behindFloorCache), live, &behindOutlineCache, &behindPalCache, &behindScratch))
+		if (!Sample(*behindImg, bp, x, y, bc, GradeOf(bp, Src.behind, Src.behindIdx, pal->pitch, w, pal->h, x, y, live, behindScratch, behindCache), under, n, under2Ptr, FloorFactorOf(bp, behindFloorCache), live, &behindOutlineCache, &behindPalCache, &behindScratch))
 			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
 	};
 	for (int y = y0; y < y1; ++y) {
@@ -2660,19 +2734,19 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 			const SDL_Color c = live[index];
 			const uint32_t flat = 0xFF000000U | (c.r << 16) | (c.g << 8) | c.b;
 			uint32_t *dst = &frameBuf[static_cast<size_t>(y) * n * outW + static_cast<size_t>(x) * n];
-			const PixelProvenance *p = havePlane ? &Plane[at] : nullptr; // (PrepareRows cleared the pixels drawn before the view was drawn anew)
+			const PixelProvenance *p = havePlane ? &Src.plane[at] : nullptr; // (PrepareRows cleared the pixels drawn before the view was drawn anew)
 			const HdImage *img = p != nullptr && p->image != 0 && p->written == index ? &Images[p->image] : nullptr;
 			if (img == nullptr || img->w == 0) {
 				FillBlock(dst, outW, n, flat);
 				continue;
 			}
-			if (p->blend != 0 && Blended(*p, at)) {
+			if (p->blend != 0 && Src.Blended(*p, at)) {
 				// See-through: the art, graded by the index it was lit to, half over what was behind it (paletteTransparencyLookup's rule, in
 				// true colour); where the art has no pixel, the pixel's own colour, as the game blended it
 				uint32_t under[64];
 				behindBlock(at, x, y, under);
-				const SDL_Color lc = live[BlendLit[at]];
-				if (!Sample(*img, *p, x, y, lc, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch)) {
+				const SDL_Color lc = live[Src.blendLit[at]];
+				if (!Sample(*img, *p, x, y, lc, GradeOf(*p, Src.plane, pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch)) {
 					FillBlock(dst, outW, n, flat);
 					continue;
 				}
@@ -2688,17 +2762,17 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 			if (p->free != 0 && haveBehind) {
 				// Free silhouette: only sample behindBlock when the foreground block has any non-opaque pixel
 				if (BlockAllOpaque(*img, *p, x, y, n)) {
-					if (!Sample(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
+					if (!Sample(*img, *p, x, y, c, GradeOf(*p, Src.plane, pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
 						FillBlock(dst, outW, n, flat);
 					continue;
 				}
 				uint32_t under[64];
 				behindBlock(at, x, y, under);
-				if (!Sample(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
+				if (!Sample(*img, *p, x, y, c, GradeOf(*p, Src.plane, pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
 					FillBlock(dst, outW, n, flat);
 				continue;
 			}
-			if (!Sample(*img, *p, x, y, c, GradeOf(*p, Plane.data(), pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
+			if (!Sample(*img, *p, x, y, c, GradeOf(*p, Src.plane, pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
 				FillBlock(dst, outW, n, flat);
 		}
 	}
@@ -2721,20 +2795,20 @@ uint32_t FadeLevel(const SDL_Color *live)
  */
 void ComposeOverlays(SDL_Surface *pal, uint32_t *frameBuf, int frameStride, int bandY0 = 0, int bandY1 = 1 << 30)
 {
-	if (PlanePitch != pal->pitch || PlaneHeight != pal->h) return;
+	if (Src.pitch != pal->pitch || Src.height != pal->h) return;
 	const uint32_t fade = FadeLevel(pal->format->palette->colors);
 	if (fade == 0) return;
 	const int n = Scale;
 	const int outW = frameStride;
 	const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
-	for (const Overlay &o : Overlays) {
+	for (const Overlay &o : *Src.overlays) {
 		const HdImage &img = Images[o.fx];
 		const int half = img.w / 2;
 		for (int y = std::max({ o.y0, 0, bandY0 }); y < std::min({ o.y1, pal->h, bandY1 }); ++y) { // (a band of rows per compose thread)
 			const int sy = y - o.top;
 			for (int x = std::max(o.x0, 0); x < std::min(o.x1, pal->w); ++x) {
 				const size_t at = static_cast<size_t>(y) * pal->pitch + x;
-				const PixelProvenance &p = Plane[at];
+				const PixelProvenance &p = Src.plane[at];
 				if (p.image != 0 && p.written == pixels[at] && static_cast<int32_t>(p.serial - o.serial) > 0) {
 					if (p.under == 0) continue;
 				} else if (pixels[at] != o.seen[static_cast<size_t>(y - o.y0) * (o.x1 - o.x0) + (x - o.x0)]) {
@@ -2897,7 +2971,7 @@ void ComposePackIcons(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 	const int n = Scale;
 	const int outW = pal->w * n;
 	const int outH = pal->h * n;
-	for (const QueuedIcon &q : QueuedIcons) {
+	for (const QueuedIcon &q : *Src.icons) {
 		if (q.icon == nullptr || q.icon->w <= 0 || q.icon->h <= 0 || q.w <= 0 || q.h <= 0) continue;
 		const PackIcon &icon = *q.icon;
 		const int dstX0 = q.x * n;
@@ -2989,6 +3063,41 @@ void ComposePackIcons(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 	}
 }
 
+/** Where the compose phases' times go (DEVILUTIONX_PERF_LOG): the frame timers, or, while the pipeline's thread composes, its own (PipelineThread). */
+double *PhaseSink = nullptr;
+
+/** perf::Timer for the compose phases (see PhaseSink). */
+class PhaseTimer {
+public:
+	explicit PhaseTimer(perf::Phase phase)
+	    : phase_(phase)
+	{
+		if (perf::On) start_ = std::chrono::steady_clock::now();
+	}
+	~PhaseTimer()
+	{
+		if (!perf::On) return;
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_).count();
+		if (PhaseSink != nullptr)
+			PhaseSink[phase_] += ms;
+		else
+			perf::AddMs(phase_, ms);
+	}
+	PhaseTimer(const PhaseTimer &) = delete;
+	PhaseTimer &operator=(const PhaseTimer &) = delete;
+
+private:
+	perf::Phase phase_;
+	std::chrono::steady_clock::time_point start_;
+};
+
+void SnapshotRows(SDL_Surface *live, int y0, int y1);
+
+/** DEVILUTIONX_HD_COMPOSE_THREADS: how many threads compose a frame (0: one per hardware thread, half of them pipelined; at most 16). */
+int ComposeThreads = 0;
+/** DEVILUTIONX_HD_PIPELINE (see Snapshot). */
+bool PipelineOn = true;
+
 struct ComposePool {
 	int numThreads = 1;
 	std::vector<std::thread> workers;
@@ -3010,11 +3119,28 @@ struct ComposePool {
 	void EnsureStarted()
 	{
 		if (!workers.empty() || numThreads > 1) return;
-		numThreads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 16U));
+		// Pipelined, the main thread draws the next frame while these compose: half the hardware's threads leave it a core of its own (with all
+		// of them, the draw took half as long again and the frame as long as without pipelining)
+		const unsigned cores = std::max(1U, std::thread::hardware_concurrency());
+		const unsigned wanted = ComposeThreads > 0 ? static_cast<unsigned>(ComposeThreads) : PipelineOn ? std::max(1U, cores / 2)
+		                                                                                                : cores;
+		numThreads = static_cast<int>(std::clamp(wanted, 1U, 16U));
 		sums.resize(numThreads);
 		for (int t = 1; t < numThreads; ++t) {
 			workers.emplace_back([this, t]() { WorkerLoop(t); });
 		}
+	}
+
+	static void RunBand(int p, SDL_Surface *pal, uint32_t *buf, int stride, int y0, int y1, BandSums *sums)
+	{
+		if (p == 1)
+			PrepareRows(pal, y0, y1, sums);
+		else if (p == 2)
+			ComposeRows(pal, y0, y1, buf, stride);
+		else if (p == 3)
+			ComposeOverlays(pal, buf, stride, y0, y1);
+		else if (p == 4)
+			SnapshotRows(pal, y0, y1);
 	}
 
 	void WorkerLoop(int t)
@@ -3040,14 +3166,7 @@ struct ComposePool {
 			}
 			const int y0 = t * rows;
 			const int y1 = std::min(pal->h, y0 + rows);
-			if (y0 < y1) {
-				if (myPhase == 1)
-					PrepareRows(pal, y0, y1, grading ? &sums[t] : nullptr);
-				else if (myPhase == 2)
-					ComposeRows(pal, y0, y1, buf, stride);
-				else if (myPhase == 3)
-					ComposeOverlays(pal, buf, stride, y0, y1);
-			}
+			if (y0 < y1) RunBand(myPhase, pal, buf, stride, y0, y1, grading ? &sums[t] : nullptr);
 			{
 				std::lock_guard<std::mutex> lk(mtx);
 				if (--remaining == 0) cvDone.notify_one();
@@ -3055,6 +3174,10 @@ struct ComposePool {
 		}
 	}
 
+	/**
+	 * Runs the phase ``p`` over ``pal``'s rows in bands of ``rows``, the first on the calling thread: 1 PrepareRows, 2 ComposeRows, 3
+	 * ComposeOverlays, 4 SnapshotRows. One caller at a time (the main thread, or the pipeline's thread while the main thread draws).
+	 */
 	void Dispatch(int p, SDL_Surface *pal, uint32_t *buf, int stride, int rows, bool grading)
 	{
 		if (numThreads > 1) {
@@ -3072,14 +3195,7 @@ struct ComposePool {
 			cvStart.notify_all();
 		}
 		const int y1 = std::min(pal->h, rows);
-		if (0 < y1) {
-			if (p == 1)
-				PrepareRows(pal, 0, y1, grading ? &sums[0] : nullptr);
-			else if (p == 2)
-				ComposeRows(pal, 0, y1, buf, stride);
-			else if (p == 3)
-				ComposeOverlays(pal, buf, stride, 0, y1);
-		}
+		if (0 < y1) RunBand(p, pal, buf, stride, 0, y1, grading ? &sums[0] : nullptr);
 		if (numThreads > 1) {
 			std::unique_lock<std::mutex> lk(mtx);
 			cvDone.wait(lk, [&]() { return remaining == 0; });
@@ -3106,6 +3222,7 @@ ComposePool &GetComposePool()
 	return pool;
 }
 
+/** Composes the frame ``pal`` (with Src, set by the caller) into ``frameBuf`` (``frameStride`` pixels a row), or into Frame. */
 void Compose(SDL_Surface *pal, uint32_t *frameBuf = nullptr, int frameStride = 0)
 {
 	if (frameBuf == nullptr) {
@@ -3116,7 +3233,7 @@ void Compose(SDL_Surface *pal, uint32_t *frameBuf = nullptr, int frameStride = 0
 	ComposePool &pool = GetComposePool();
 	const int threads = pool.numThreads;
 	const int rows = (pal->h + threads - 1) / threads;
-	const bool havePlane = PlanePitch == pal->pitch && PlaneHeight == pal->h;
+	const bool havePlane = Src.pitch == pal->pitch && Src.height == pal->h;
 	const bool grading = havePlane && !PixelShading;
 	const uint16_t cycled = CycledRange.load(std::memory_order_relaxed);
 	for (int i = 0; i < 256; ++i)
@@ -3132,28 +3249,29 @@ void Compose(SDL_Surface *pal, uint32_t *frameBuf = nullptr, int frameStride = 0
 	}
 	if (havePlane) {
 		{
-			const perf::Timer timer(perf::Prepare);
+			const PhaseTimer timer(perf::Prepare);
 			pool.Dispatch(1, pal, frameBuf, frameStride, rows, grading);
 		}
-		const perf::Timer timer(perf::Merge);
+		const PhaseTimer timer(perf::Merge);
 		if (grading) PrepareGrades(pool.sums, pal->format->palette->colors);
 	}
 	{
-		const perf::Timer timer(perf::Rows);
+		const PhaseTimer timer(perf::Rows);
 		pool.Dispatch(2, pal, frameBuf, frameStride, rows, grading);
 	}
-	if (!Overlays.empty()) {
+	if (!Src.overlays->empty()) {
 		// by bands of rows on the compose threads (perf-1201: 30-55 ms on the main thread in a fight); each band takes the layers in their
 		// order, so a later layer still goes over an earlier one, as before
-		const perf::Timer timer(perf::Overlays);
+		const PhaseTimer timer(perf::Overlays);
 		pool.Dispatch(3, pal, frameBuf, frameStride, rows, grading);
 	}
-	if (!QueuedIcons.empty()) {
-		const perf::Timer timer(perf::Icons);
+	if (!Src.icons->empty()) {
+		const PhaseTimer timer(perf::Icons);
 		ComposePackIcons(pal, frameBuf, frameStride);
 	}
 }
 
+/** Writes the frame composed into Frame from ``pal`` (with Src) as hd-``name``.png, low-``name``.png (and ids-``name``.png). */
 void WriteDump(SDL_Surface *pal, const std::string &name)
 {
 	SDL_Surface *hdSurface = SDL_CreateRGBSurfaceWithFormatFrom(Frame.data(), pal->w * Scale, pal->h * Scale, 32,
@@ -3163,14 +3281,14 @@ void WriteDump(SDL_Surface *pal, const std::string &name)
 		SDL_FreeSurface(hdSurface);
 	}
 	IMG_SavePNG(pal, (DumpDir + "/low-" + name + ".png").c_str());
-	if (DumpIds && PlanePitch == pal->pitch && PlaneHeight == pal->h) {
+	if (DumpIds && Src.pitch == pal->pitch && Src.height == pal->h) {
 		std::vector<uint32_t> ids(static_cast<size_t>(pal->w) * pal->h);
 		const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
 		for (int y = 0; y < pal->h; ++y)
 			for (int x = 0; x < pal->w; ++x) {
-				const PixelProvenance &p = Plane[static_cast<size_t>(y) * pal->pitch + x];
+				const PixelProvenance &p = Src.plane[static_cast<size_t>(y) * pal->pitch + x];
 				// A = the art's source index, RGB = the image id (0 when the pixel no longer holds what it wrote)
-				ids[static_cast<size_t>(y) * pal->w + x] = (static_cast<uint32_t>(p.source) << 24) | (p.written == pixels[static_cast<size_t>(y) * pal->pitch + x] && !Stale(p, x, y) ? p.image : 0);
+				ids[static_cast<size_t>(y) * pal->w + x] = (static_cast<uint32_t>(p.source) << 24) | (p.written == pixels[static_cast<size_t>(y) * pal->pitch + x] && !Src.Stale(p, x, y) ? p.image : 0);
 			}
 		SDL_Surface *idSurface = SDL_CreateRGBSurfaceWithFormatFrom(ids.data(), pal->w, pal->h, 32, pal->w * 4, SDL_PIXELFORMAT_ARGB8888);
 		if (idSurface != nullptr) {
@@ -3180,20 +3298,282 @@ void WriteDump(SDL_Surface *pal, const std::string &name)
 	}
 }
 
-void Dump(SDL_Surface *pal, int dumpStep)
+/** The names the frame of the present ``dumpStep`` is to be dumped under (DEVILUTIONX_HD_DUMP, RequestDump): none, one or two. */
+std::vector<std::string> DumpNames(int dumpStep)
 {
-	if (DumpDir.empty()) return;
+	std::vector<std::string> names;
+	if (DumpDir.empty()) return names;
 	if (!RequestedDump.empty()) {
-		WriteDump(pal, RequestedDump);
+		names.push_back(RequestedDump);
 		RequestedDump.clear();
 	}
-	if (DumpEvery <= 0) return;
+	if (DumpEvery <= 0) return names;
 	const int step = dumpStep >= 0 ? dumpStep : PresentCount;
-	if (step % DumpEvery != 0 || step == LastDumpStep) return;
+	if (step % DumpEvery != 0 || step == LastDumpStep) return names;
 	LastDumpStep = step;
 	char name[32];
 	std::snprintf(name, sizeof(name), "%05d", step / DumpEvery);
-	WriteDump(pal, name);
+	names.emplace_back(name);
+	return names;
+}
+
+void Dump(SDL_Surface *pal, int dumpStep)
+{
+	for (const std::string &name : DumpNames(dumpStep))
+		WriteDump(pal, name);
+}
+
+/**
+ * Pipelining (DEVILUTIONX_HD_PIPELINE, on unless "0"): with a renderer to show the frame, Present no longer composes it while the main thread
+ * waits. It copies what composing reads (the PalSurface and its palette, the provenance plane and what is kept behind its pixels, the effect
+ * layers, the icons, the draws' notes: Snapshot, ComposeSource) and hands that to a thread of its own, which composes it while the main
+ * thread draws the next frame; the next Present shows it. Each frame is composed exactly as before, and shown one present later: the frame
+ * takes about the longer of drawing and composing instead of both. Without a renderer (dumps only, as the tests run) frames are composed in
+ * place, as before. What the main thread changes while a frame is composed is never what composing reads: images are let go of (Collect) and
+ * Images grows past its room only once it is done (WaitForCompose), and a draw's outline is made anew only then.
+ */
+
+/** A frame handed to the pipeline's thread: copies of what composing it reads, and where it goes. */
+struct Snapshot {
+	std::vector<uint8_t> pixels;
+	SDL_Surface *pal = nullptr; ///< over ``pixels``: the PalSurface's size and pitch, its palette's colours
+	std::vector<PixelProvenance> plane, behind, behind2;
+	std::vector<uint8_t> behindIdx, behind2Idx, blendLit;
+	bool havePlane = false, haveBehind = false, haveBehind2 = false, haveBlendLit = false;
+	std::vector<Overlay> overlays;
+	std::vector<QueuedIcon> icons;
+	std::unordered_map<uint32_t, uint8_t> drawLights;
+	std::unordered_map<uint32_t, DrawOutlineInfo> drawOutlines;
+	std::unordered_set<uint32_t> chromaticLocal;
+	ComposeSource src;
+	SDL_Texture *texture = nullptr; ///< the texture it is composed into (locked) or uploaded to (from Frame, when dumped)
+	bool locked = false;
+	uint32_t *buf = nullptr; ///< null: Frame
+	int stride = 0;
+	std::vector<std::string> dumps; ///< DumpNames
+};
+
+/** The pipeline's thread, and the frame it composes (``job``) or composed (``pending``, until FinishFrame). */
+struct Pipeline {
+	std::mutex mtx;
+	std::condition_variable cv;
+	bool job = false;
+	bool stop = false;
+	Snapshot snap;
+	double phases[perf::PhaseCount] {}; ///< its compose phases' times (PhaseSink), added to the frame timers when the frame is shown
+	bool pending = false;               ///< (main thread) a frame was handed over and not finished yet
+	SDL_Texture *lastShown = nullptr;   ///< (main thread) the texture last shown: shown again while there is no newer frame
+	std::thread thread;
+
+	Pipeline()
+	{
+		GetComposePool(); // made first, so that it outlives this thread
+		thread = std::thread([this]() { Loop(); });
+	}
+
+	void Loop()
+	{
+		for (;;) {
+			{
+				std::unique_lock<std::mutex> lk(mtx);
+				cv.wait(lk, [&]() { return job || stop; });
+				if (!job) return;
+			}
+			PhaseSink = phases;
+			Compose(snap.pal, snap.buf, snap.stride);
+			PhaseSink = nullptr;
+			{
+				const std::lock_guard<std::mutex> lk(mtx);
+				job = false;
+			}
+			cv.notify_all();
+		}
+	}
+
+	void Kick()
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			job = true;
+		}
+		cv.notify_all();
+		pending = true;
+	}
+
+	void Wait()
+	{
+		std::unique_lock<std::mutex> lk(mtx);
+		cv.wait(lk, [&]() { return !job; });
+	}
+
+	~Pipeline()
+	{
+		Wait();
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			stop = true;
+		}
+		cv.notify_all();
+		thread.join();
+		if (pending && snap.pal != nullptr) { // (the game ended without Flush: its last frame's dumps all the same)
+			for (const std::string &name : snap.dumps)
+				WriteDump(snap.pal, name);
+		}
+	}
+};
+
+Pipeline *ThePipeline = nullptr; ///< made at the first pipelined present
+
+Pipeline &GetPipeline()
+{
+	static Pipeline pipeline;
+	ThePipeline = &pipeline;
+	return pipeline;
+}
+
+/** SnapshotRows' target (set while the copy runs). */
+Snapshot *SnapshotTarget = nullptr;
+
+/**
+ * The rows ``y0`` to ``y1`` of the PalSurface ``live`` and of the plane and what is kept behind its pixels, copied into SnapshotTarget; the
+ * plane's pixels drawn before the game view was drawn anew are cleared first, as composing it in place (PrepareRows) clears them.
+ */
+void SnapshotRows(SDL_Surface *live, int y0, int y1)
+{
+	Snapshot &snap = *SnapshotTarget;
+	const auto pitch = static_cast<size_t>(live->pitch);
+	const size_t from = static_cast<size_t>(y0) * pitch, to = static_cast<size_t>(y1) * pitch;
+	std::memcpy(snap.pixels.data() + from, static_cast<const uint8_t *>(live->pixels) + from, to - from);
+	if (!snap.havePlane) return;
+	for (int y = y0; y < y1; ++y) {
+		const size_t row = static_cast<size_t>(y) * pitch;
+		PixelProvenance *live = &Plane[row];
+		PixelProvenance *copy = &snap.plane[row];
+		if (y < ViewY0 || y >= ViewY1 || ViewX0 >= ViewX1) {
+			std::copy(live, live + pitch, copy);
+			continue;
+		}
+		std::copy(live, live + ViewX0, copy);
+		for (int x = ViewX0; x < ViewX1; ++x) {
+			PixelProvenance &p = live[x];
+			if (p.image != 0 && Stale(p, x, y)) p = {};
+			copy[x] = p;
+		}
+		std::copy(live + ViewX1, live + pitch, copy + ViewX1);
+	}
+	if (snap.haveBehind) {
+		std::copy(BehindProv.begin() + from, BehindProv.begin() + to, snap.behind.begin() + from);
+		std::copy(BehindIdx.begin() + from, BehindIdx.begin() + to, snap.behindIdx.begin() + from);
+	}
+	if (snap.haveBehind2) {
+		std::copy(Behind2Prov.begin() + from, Behind2Prov.begin() + to, snap.behind2.begin() + from);
+		std::copy(Behind2Idx.begin() + from, Behind2Idx.begin() + to, snap.behind2Idx.begin() + from);
+	}
+	if (snap.haveBlendLit) std::copy(BlendLit.begin() + from, BlendLit.begin() + to, snap.blendLit.begin() + from);
+}
+
+/** Copies what composing the PalSurface ``live`` reads into ``snap`` (main thread; the compose threads idle). */
+void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
+{
+	if (snap.pal == nullptr || snap.pal->w != live->w || snap.pal->h != live->h || snap.pal->pitch != live->pitch) {
+		if (snap.pal != nullptr) SDL_FreeSurface(snap.pal);
+		snap.pixels.assign(static_cast<size_t>(live->pitch) * live->h, 0);
+		snap.pal = SDL_CreateRGBSurfaceWithFormatFrom(snap.pixels.data(), live->w, live->h, 8, live->pitch, SDL_PIXELFORMAT_INDEX8);
+	}
+	const SDL_Palette *palette = live->format->palette;
+	SDL_SetPaletteColors(snap.pal->format->palette, palette->colors, 0, std::min(palette->ncolors, snap.pal->format->palette->ncolors));
+	const ComposeSource live0 = LiveSource();
+	snap.havePlane = !Plane.empty() && PlanePitch == live->pitch && PlaneHeight == live->h;
+	snap.haveBehind = snap.havePlane && live0.behind != nullptr;
+	snap.haveBehind2 = snap.havePlane && live0.behind2 != nullptr;
+	snap.haveBlendLit = snap.havePlane && live0.blendLit != nullptr;
+	const auto fit = [](auto &v, size_t n, bool want) {
+		if (!want) return;
+		if (v.size() != n) v.resize(n);
+	};
+	fit(snap.plane, Plane.size(), snap.havePlane);
+	fit(snap.behind, Plane.size(), snap.haveBehind);
+	fit(snap.behindIdx, Plane.size(), snap.haveBehind);
+	fit(snap.behind2, Plane.size(), snap.haveBehind2);
+	fit(snap.behind2Idx, Plane.size(), snap.haveBehind2);
+	fit(snap.blendLit, Plane.size(), snap.haveBlendLit);
+	ComposePool &pool = GetComposePool();
+	SnapshotTarget = &snap;
+	pool.Dispatch(4, live, nullptr, 0, (live->h + pool.numThreads - 1) / pool.numThreads, false);
+	SnapshotTarget = nullptr;
+	snap.overlays = Overlays;
+	snap.icons = std::move(QueuedIcons);
+	QueuedIcons.clear();
+	snap.drawLights = DrawLights;
+	snap.drawOutlines = DrawOutlines;
+	snap.chromaticLocal = ChromaticLocalDraws;
+	ComposeSource &s = snap.src;
+	s = live0;
+	s.plane = snap.havePlane ? snap.plane.data() : nullptr;
+	s.behind = snap.haveBehind ? snap.behind.data() : nullptr;
+	s.behindIdx = snap.haveBehind ? snap.behindIdx.data() : nullptr;
+	s.behind2 = snap.haveBehind2 ? snap.behind2.data() : nullptr;
+	s.behind2Idx = snap.haveBehind2 ? snap.behind2Idx.data() : nullptr;
+	s.blendLit = snap.haveBlendLit ? snap.blendLit.data() : nullptr;
+	s.overlays = &snap.overlays;
+	s.icons = &snap.icons;
+	s.drawLights = &snap.drawLights;
+	s.drawOutlines = &snap.drawOutlines;
+	s.chromaticLocal = &snap.chromaticLocal;
+}
+
+/**
+ * The frame handed to the pipeline's thread at the last present, once composed: its dumps written, its texture unlocked (or uploaded from
+ * Frame). Returns that texture, to be shown. Main thread.
+ */
+SDL_Texture *FinishFrame()
+{
+	Pipeline &pipe = GetPipeline();
+	{
+		const perf::Timer timer(perf::Wait);
+		pipe.Wait();
+	}
+	pipe.pending = false;
+	if (perf::On) {
+		for (int ph = 0; ph < perf::PhaseCount; ++ph) {
+			if (pipe.phases[ph] != 0) perf::AddMs(static_cast<perf::Phase>(ph), pipe.phases[ph]);
+			pipe.phases[ph] = 0;
+		}
+	}
+	Snapshot &snap = pipe.snap;
+	if (!snap.dumps.empty()) {
+		const perf::Timer timer(perf::Dump);
+		for (const std::string &name : snap.dumps)
+			WriteDump(snap.pal, name);
+		snap.dumps.clear();
+	}
+	SDL_Texture *texture = snap.texture;
+	if (texture != nullptr) {
+		const perf::Timer timer(perf::Upload);
+		if (snap.locked)
+			SDL_UnlockTexture(texture);
+		else
+			SDL_UpdateTexture(texture, nullptr, Frame.data(), snap.pal->w * Scale * 4);
+	}
+	snap.texture = nullptr;
+	snap.locked = false;
+	return texture;
+}
+
+/** Waits until the frame the pipeline's thread composes is composed (main thread, before changing what it reads). */
+void WaitForCompose()
+{
+	if (ThePipeline == nullptr || !ThePipeline->pending || !OnMainThread()) return;
+	const perf::Timer timer(perf::Wait);
+	ThePipeline->Wait();
+}
+
+/** Finishes the frame the pipeline's thread composes, if any (FinishFrame), without showing it. */
+void FlushPipeline()
+{
+	if (ThePipeline == nullptr || !ThePipeline->pending) return;
+	FinishFrame();
+	ThePipeline->lastShown = nullptr;
 }
 
 } // namespace
@@ -3477,6 +3857,7 @@ void Init()
 {
 	const std::string dir = PackPath();
 	if (!Supported || dir.empty()) return;
+	FlushPipeline(); // (the frame being composed reads what loading a pack replaces)
 	const auto initStart = std::chrono::steady_clock::now();
 	OpenPack(dir);
 	std::vector<uint8_t> text;
@@ -3610,6 +3991,9 @@ void Init()
 	if (const char *indexed = std::getenv("DEVILUTIONX_HD_INDEXED"); indexed != nullptr && *indexed != '\0') IndexedArt = std::atoi(indexed) != 0;
 	if (const char *budget = std::getenv("DEVILUTIONX_HD_MEMORY_MB"); budget != nullptr && *budget != '\0') BudgetBytes = static_cast<size_t>(std::max(0.0, std::atof(budget)) * (1 << 20));
 	if (const char *log = std::getenv("DEVILUTIONX_HD_MEMLOG"); log != nullptr) MemLog = log;
+	PipelineOn = true;
+	if (const char *pipeline = std::getenv("DEVILUTIONX_HD_PIPELINE"); pipeline != nullptr && *pipeline != '\0') PipelineOn = std::atoi(pipeline) != 0;
+	if (const char *threads = std::getenv("DEVILUTIONX_HD_COMPOSE_THREADS"); threads != nullptr && *threads != '\0') ComposeThreads = std::max(0, std::atoi(threads));
 	Active = true;
 	{
 		// a level may have set its tileset before the pack loaded (or another pack): its props are this pack's
@@ -3627,6 +4011,12 @@ void Init()
 	LogInfo("HD: pack read in {:.0f} ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - initStart).count());
 	LogInfo("HD: images {}, idle art bounded at {} MB, {}", UnloadArt ? "let go of when unused" : "kept once loaded", BudgetBytes >> 20,
 	    IndexedArt ? "8-bit where 256 colours do" : "all in full colour");
+	LogInfo("HD: frames composed {}", PipelineOn ? "while the next is drawn (pipelined)" : "in place");
+}
+
+void Flush()
+{
+	FlushPipeline();
 }
 
 void RegisterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner)
@@ -5065,11 +5455,14 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 	if (LastPresentEnd.time_since_epoch().count() != 0)
 		BetweenMs += std::chrono::duration<double, std::milli>(presentStart - LastPresentEnd).count();
 	if (!Active || palSurface == nullptr || palSurface->format->palette == nullptr) {
+		FlushPipeline();
 		QueuedIcons.clear();
 		return false;
 	}
 	Target = palSurface;
 	perf::Init();
+	// Pipelined: the frame handed over at the last present has been composed while this one was drawn; it is shown now
+	SDL_Texture *ready = ThePipeline != nullptr && ThePipeline->pending ? FinishFrame() : nullptr;
 	const auto collectStart = std::chrono::steady_clock::now();
 	if (perf::On) {
 		const perf::Timer timer(perf::Collect);
@@ -5079,7 +5472,9 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 	}
 	CollectMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - collectStart).count();
 	if (!ShowHd()) {
+		if (ThePipeline != nullptr) ThePipeline->lastShown = nullptr;
 		if (renderer == nullptr && !DumpDir.empty()) {
+			Src = LiveSource();
 			Compose(palSurface);
 			Dump(palSurface, dumpStep);
 		}
@@ -5089,6 +5484,7 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		LastPresentEnd = std::chrono::steady_clock::now();
 		return false;
 	}
+	const bool pipelined = PipelineOn && renderer != nullptr;
 	const int w = palSurface->w * Scale;
 	const int h = palSurface->h * Scale;
 	bool directLocked = false;
@@ -5102,6 +5498,8 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 				if (t != nullptr) SDL_DestroyTexture(t);
 				t = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
 			}
+			ready = nullptr; // (destroyed: its frame was another size)
+			if (ThePipeline != nullptr) ThePipeline->lastShown = nullptr;
 			TextureW = w;
 			TextureH = h;
 			if (FrameTextures[0] == nullptr || FrameTextures[1] == nullptr) {
@@ -5125,28 +5523,53 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		LockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lockStart).count();
 		if (perf::On) perf::Add(perf::Upload, lockStart);
 	}
-	const auto composeStart = std::chrono::steady_clock::now();
-	Compose(palSurface, directLocked ? lockedBuf : nullptr, directLocked ? lockedStride : 0);
-	QueuedIcons.clear();
-	ComposeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart).count();
-	if (!directLocked) {
-		const perf::Timer timer(perf::Dump);
-		Dump(palSurface, dumpStep);
-	}
-	++PresentCount;
-	++UseClock;
-	if (renderer != nullptr) {
-		const auto unlockStart = std::chrono::steady_clock::now();
+	if (pipelined) {
+		// Hand this frame to the pipeline's thread (see PipelineOn) and show the one it composed meanwhile
+		Pipeline &pipe = GetPipeline();
+		Snapshot &snap = pipe.snap;
 		{
-			const perf::Timer timer(perf::Upload);
-			if (directLocked)
-				SDL_UnlockTexture(curTex);
-			else
-				SDL_UpdateTexture(curTex, nullptr, Frame.data(), w * 4);
+			const perf::Timer timer(perf::Snap);
+			TakeSnapshot(snap, palSurface);
 		}
-		const perf::Timer timer(perf::Copy);
-		SDL_RenderCopy(renderer, curTex, nullptr, nullptr);
-		UnlockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - unlockStart).count();
+		snap.texture = curTex;
+		snap.locked = directLocked;
+		snap.buf = directLocked ? lockedBuf : nullptr;
+		snap.stride = directLocked ? lockedStride : 0;
+		snap.dumps = DumpNames(dumpStep);
+		Src = snap.src;
+		pipe.Kick();
+		++PresentCount;
+		++UseClock;
+		if (ready != nullptr) pipe.lastShown = ready;
+		if (pipe.lastShown != nullptr) {
+			const perf::Timer timer(perf::Copy);
+			SDL_RenderCopy(renderer, pipe.lastShown, nullptr, nullptr);
+		}
+	} else {
+		const auto composeStart = std::chrono::steady_clock::now();
+		Src = LiveSource();
+		Compose(palSurface, directLocked ? lockedBuf : nullptr, directLocked ? lockedStride : 0);
+		QueuedIcons.clear();
+		ComposeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart).count();
+		if (!directLocked) {
+			const perf::Timer timer(perf::Dump);
+			Dump(palSurface, dumpStep);
+		}
+		++PresentCount;
+		++UseClock;
+		if (renderer != nullptr) {
+			const auto unlockStart = std::chrono::steady_clock::now();
+			{
+				const perf::Timer timer(perf::Upload);
+				if (directLocked)
+					SDL_UnlockTexture(curTex);
+				else
+					SDL_UpdateTexture(curTex, nullptr, Frame.data(), w * 4);
+			}
+			const perf::Timer timer(perf::Copy);
+			SDL_RenderCopy(renderer, curTex, nullptr, nullptr);
+			UnlockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - unlockStart).count();
+		}
 	}
 	if (!MemLog.empty() && PresentCount % 300 == 0) {
 		const MemoryUse use = Memory();
@@ -5271,6 +5694,7 @@ bool InFloorDiamond(int /*x*/, int /*k*/) { return false; }
 bool DrawPackIcon(const Surface & /*out*/, std::string_view /*packPath*/, Rectangle /*dest*/) { return false; }
 bool Present(SDL_Renderer * /*renderer*/, SDL_Surface * /*palSurface*/, int /*dumpStep*/) { return false; }
 void PerfEndFrame() { }
+void Flush() { }
 
 } // namespace devilution::hd
 

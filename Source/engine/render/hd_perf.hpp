@@ -27,6 +27,8 @@ enum Phase : uint8_t {
 	Upload,   ///< SDL_UpdateTexture of the HD frame
 	Copy,     ///< SDL_RenderCopy of the HD frame
 	Flip,     ///< SDL_RenderPresent
+	Wait,     ///< (pipelined) the main thread waiting for the frame being composed
+	Snap,     ///< (pipelined) copying what composing the frame reads (hd.cpp TakeSnapshot)
 	PhaseCount
 };
 

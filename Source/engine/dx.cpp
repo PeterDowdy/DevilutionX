@@ -144,6 +144,7 @@ Surface GlobalBackBuffer()
 
 void dx_cleanup()
 {
+	hd::Flush(); // (the frame being composed goes into a texture of the renderer)
 #ifndef USE_SDL1
 	if (ghMainWnd != nullptr)
 		SDL_HideWindow(ghMainWnd);

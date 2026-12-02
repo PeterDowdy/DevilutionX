@@ -189,6 +189,10 @@
  * 8-bit indices into a palette of their own colours, a quarter of the memory; others in full colour. Either way every pixel draws exactly as
  * it would from full colour. DEVILUTIONX_HD_UNLOAD=0 and DEVILUTIONX_HD_INDEXED=0 turn the two off (for comparisons);
  * DEVILUTIONX_HD_MEMLOG=<file> logs what the images take every 300 presents.
+ *
+ * Pipelining: with a renderer, Present copies what composing the frame reads and composes it on a thread of its own while the game draws the
+ * next frame, and shows it at the next present (one present later; each frame exactly as before). DEVILUTIONX_HD_PIPELINE=0 composes every
+ * frame in place, as before; DEVILUTIONX_HD_COMPOSE_THREADS=<n> sets how many threads compose (default one per core, at most 16).
  */
 
 #include <atomic>
@@ -741,5 +745,12 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep = -1)
 
 /** After the frame was presented: the frame timers' line (DEVILUTIONX_PERF_LOG, hd_perf.hpp). */
 void PerfEndFrame();
+
+/**
+ * Finishes the frame still being composed (DEVILUTIONX_HD_PIPELINE: with a renderer, Present hands each frame to a thread of its own, which
+ * composes it while the game draws the next, and shows it at the next present): waits for it, writes its dumps and lets go of its texture
+ * without showing it. Call before the renderer goes away.
+ */
+void Flush();
 
 } // namespace devilution::hd

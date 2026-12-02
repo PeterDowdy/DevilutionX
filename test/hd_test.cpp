@@ -4512,5 +4512,101 @@ TEST(HdTest, HoveredMonsterWithAMarkedShadowIsOutlinedRoundItsBlackFigure)
 	SDL_FreeSurface(badMark);
 }
 
+/** The pixels of the dumped frame ``file`` (ARGB), or none. */
+std::vector<uint32_t> DumpedPixels(const fs::path &file)
+{
+	SDL_Surface *loaded = ReadPng(file.string().c_str());
+	if (loaded == nullptr) return {};
+	SDL_Surface *argb = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_ARGB8888, 0);
+	SDL_FreeSurface(loaded);
+	std::vector<uint32_t> px;
+	for (int y = 0; y < argb->h; ++y) {
+		const auto *row = reinterpret_cast<const uint32_t *>(static_cast<const uint8_t *>(argb->pixels) + static_cast<size_t>(y) * argb->pitch);
+		px.insert(px.end(), row, row + argb->w);
+	}
+	SDL_FreeSurface(argb);
+	return px;
+}
+
+/**
+ * Two frames presented with ``renderer`` (DEVILUTIONX_HD_PIPELINE ``pipeline``): a free sprite at lo x 4, then, the screen cleared and the
+ * view drawn anew, at lo x 20. Returns the two dumped HD frames; ``firstEarly``: whether the first was dumped by its own present.
+ */
+std::array<std::vector<uint32_t>, 2> DrawTwoFrames(SDL_Renderer *renderer, const std::string &name, const char *pipeline, int width, bool &firstEarly)
+{
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\nsilhouette free\n";
+		WriteArt(pack, "sprite/" + name + "/a/0.0.png", FrontArt, index);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	setenv("DEVILUTIONX_HD_PIPELINE", pipeline, 1);
+	hd::Init();
+	EXPECT_TRUE(hd::Enabled());
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, width, 13, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, BackgroundIndex);
+	hd::SetTarget(pal);
+	hd::NewScene();
+	static std::vector<uint8_t> narrow;
+	narrow = NarrowSprite();
+	hd::RegisterSpriteList(name + "\\A.CL2", 0, ClxSpriteList { narrow.data() });
+	const Surface out(pal);
+	hd::ForgetView(out);
+	ClxDraw(out, { 4, 7 }, ClxSpriteList { narrow.data() }[0]);
+	hd::Present(renderer, pal, 0);
+	firstEarly = fs::exists(dump / "hd-00000.png");
+	// the next frame: what the first one read is drawn over before it is shown
+	SDL_FillRect(pal, nullptr, BackgroundIndex);
+	hd::NewScene();
+	hd::ForgetView(out);
+	ClxDraw(out, { 20, 7 }, ClxSpriteList { narrow.data() }[0]);
+	hd::Present(renderer, pal, 1);
+	hd::Flush();
+	std::array<std::vector<uint32_t>, 2> frames { DumpedPixels(dump / "hd-00000.png"), DumpedPixels(dump / "hd-00001.png") };
+	unsetenv("DEVILUTIONX_HD_PIPELINE");
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+	return frames;
+}
+
+TEST(HdTest, APipelinedFrameIsTheFrameComposedInPlaceOnePresentLater)
+{
+	// Pipelined, a frame is composed while the next is drawn, from copies of what it read: the second frame's drawing must not reach it
+	static SDL_Surface *screen = SDL_CreateRGBSurfaceWithFormat(0, 256, 32, 32, SDL_PIXELFORMAT_ARGB8888);
+	static SDL_Renderer *renderer = SDL_CreateSoftwareRenderer(screen); // (kept: the layer's textures are the renderer's)
+	ASSERT_NE(renderer, nullptr);
+	bool inPlaceEarly = false, pipelinedEarly = true;
+	const auto inPlace = DrawTwoFrames(renderer, "pipe_off", "0", 61, inPlaceEarly);
+	const auto pipelined = DrawTwoFrames(renderer, "pipe_on", "1", 65, pipelinedEarly);
+	EXPECT_TRUE(inPlaceEarly) << "composed in place, a frame is dumped by its own present";
+	EXPECT_FALSE(pipelinedEarly) << "pipelined, a frame is dumped by the next present";
+	for (int f = 0; f < 2; ++f) {
+		ASSERT_EQ(inPlace[f].size(), static_cast<size_t>(61 * 2 * 13 * 2)) << f;
+		ASSERT_EQ(pipelined[f].size(), static_cast<size_t>(65 * 2 * 13 * 2)) << f;
+		// the same pictures (the pipelined surface is wider: the columns past the in-place one's are background)
+		for (int y = 0; y < 26; ++y)
+			for (int x = 0; x < 122; ++x)
+				ASSERT_EQ(inPlace[f][y * 122 + x], pipelined[f][y * 130 + x]) << "frame " << f << " at " << x << ", " << y;
+	}
+	const uint32_t art = 0xFF000000U | (FrontArt.r << 16) | (FrontArt.g << 8) | FrontArt.b;
+	const uint32_t background = 0xFF000000U | (Background.r << 16) | (Background.g << 8) | Background.b;
+	EXPECT_EQ(pipelined[0][10 * 130 + 8], art) << "the first frame's sprite, its transparent column drawn from the art";
+	EXPECT_EQ(pipelined[0][10 * 130 + 40], background) << "the first frame without the second's sprite";
+	EXPECT_EQ(pipelined[1][10 * 130 + 8], background) << "the second frame without the first's sprite";
+	EXPECT_EQ(pipelined[1][10 * 130 + 40], art) << "the second frame's sprite";
+}
+
 } // namespace
 } // namespace devilution
