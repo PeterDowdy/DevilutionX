@@ -45,6 +45,19 @@ int unsetenv(const char *name)
 }
 #endif
 
+/**
+ * A PNG file read and closed again. png.h's IMG_LoadPNG(path) leaves its file open; on Windows an open file can't be deleted, so the
+ * tests' fs::remove_all of their pack (which holds the dumped frames) would throw.
+ */
+SDL_Surface *ReadPng(const char *file)
+{
+	SDL_RWops *src = SDL_RWFromFile(file, "rb");
+	if (src == nullptr) return nullptr;
+	SDL_Surface *loaded = IMG_LoadPNG_RW(src);
+	SDL_RWclose(src);
+	return loaded;
+}
+
 // Palette indices: the sprites' own colour, a monster type's swap of it, and a unique monster's on top
 constexpr uint8_t Own = 10;
 constexpr uint8_t Swapped = 20;
@@ -157,7 +170,7 @@ TEST(HdTest, DrawsTheArtOfEachPaletteSwap)
 	ClxDrawTRN(out, { 40, 3 }, ClxSpriteList { b.data() }[0], stormbaneTrn.data());
 	hd::Present(nullptr, pal);
 
-	SDL_Surface *hd = IMG_LoadPNG((dump / "hd-00000.png").string().c_str());
+	SDL_Surface *hd = ReadPng((dump / "hd-00000.png").string().c_str());
 	ASSERT_NE(hd, nullptr);
 	SDL_Surface *argb = SDL_ConvertSurfaceFormat(hd, SDL_PIXELFORMAT_ARGB8888, 0);
 	// Own art graded by live[Swapped] / ref[Own], as before swaps had art
@@ -229,7 +242,7 @@ SDL_Surface *LoadFrame(const fs::path &dump)
 	}
 	const fs::path &newest = numbered.empty() ? named : numbered;
 	if (newest.empty()) return nullptr;
-	SDL_Surface *loaded = IMG_LoadPNG(newest.string().c_str());
+	SDL_Surface *loaded = ReadPng(newest.string().c_str());
 	if (loaded == nullptr) return nullptr;
 	SDL_Surface *argb = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_ARGB8888, 0);
 	SDL_FreeSurface(loaded);
@@ -1568,7 +1581,7 @@ OwnedClxSpriteList Owned(const std::vector<uint8_t> &data)
 /** The pixels of the dumped HD frame ``name``. */
 std::vector<uint32_t> DumpedFrame(const fs::path &dump, const std::string &name)
 {
-	SDL_Surface *loaded = IMG_LoadPNG((dump / ("hd-" + name + ".png")).string().c_str());
+	SDL_Surface *loaded = ReadPng((dump / ("hd-" + name + ".png")).string().c_str());
 	if (loaded == nullptr) return {};
 	SDL_Surface *argb = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_ARGB8888, 0);
 	SDL_FreeSurface(loaded);
