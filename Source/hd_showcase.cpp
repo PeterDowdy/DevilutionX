@@ -23,9 +23,11 @@
 #include "levels/gendung.h"
 #include "monster.h"
 #include "msg.h"
+#include "objects.h"
 #include "options.h"
 #include "player.h"
 #include "tables/spelldat.h"
+#include "towners.h"
 #include "utils/log.hpp"
 #include "utils/ui_fwd.h"
 
@@ -56,6 +58,14 @@ bool LevelLoaded = false;
 bool ShowHero = false;
 bool KeepLight = false;
 bool KeepMonsters = false; ///< "monster": the script's monster stays (frozen: the game doesn't run it)
+bool KeepObjects = false;  ///< "keep objects": the level's objects stay
+Monster *ShownMonster = nullptr; ///< the script's monster ("monster"), posed by "mpose"
+/** "hover": what the cursor is kept on, set again after every tick (CheckCursMove runs before the game logic, the draw after it) */
+struct Hover {
+	enum Kind : uint8_t { None, ScriptMonster, Hero, Towner, ObjectAt } kind = None;
+	int index = 0;
+	Point tile {};
+} HoverOn;
 std::string Path;
 std::string Palette;
 
@@ -95,8 +105,29 @@ void Settle()
 	} else {
 		std::memset(dMonster, 0, sizeof(dMonster));
 	}
-	std::memset(dObject, 0, sizeof(dObject));
+	if (!KeepObjects) std::memset(dObject, 0, sizeof(dObject));
 	ActiveMonsterCount = 0;
+}
+
+/** Points the cursor at what "hover" asked for: its outline shows in the next draw. */
+void KeepHover()
+{
+	switch (HoverOn.kind) {
+	case Hover::None:
+		return;
+	case Hover::ScriptMonster:
+		if (ShownMonster != nullptr) pcursmonst = static_cast<int>(ShownMonster->getId());
+		break;
+	case Hover::Hero:
+		PlayerUnderCursor = MyPlayer;
+		break;
+	case Hover::Towner:
+		pcursmonst = HoverOn.index;
+		break;
+	case Hover::ObjectAt:
+		ObjectUnderCursor = FindObjectAtPosition(HoverOn.tile);
+		break;
+	}
 }
 
 void WriteCamera(const std::string &name)
@@ -185,6 +216,7 @@ void AfterGameTick()
 	if (!Active()) return;
 	if (!ScriptRead) ReadScript();
 	if (LevelLoaded) Settle();
+	KeepHover();
 	if (StormTicks > 0) {
 		// sfxstorm: the same short sounds again and again while they still play (each a duplicate, DuplicateSound) and all of them stopped
 		// every few ticks, so duplicates finish on the audio thread while sound_stop clears them (ClearDuplicateSounds)
@@ -221,6 +253,10 @@ void AfterGameTick()
 		StartNewLvl(*MyPlayer, WM_DIABRETOWN, 0);
 		LevelLoaded = true;
 		Settle();
+	} else if (command.verb == "view" && !command.args.empty() && command.args[0] == "towner") {
+		// view towner <index>: the view centres on that towner (in town)
+		const int index = Int(command, 1);
+		if (index >= 0 && static_cast<size_t>(index) < Towners.size()) ViewPosition = Towners[index].position;
 	} else if (command.verb == "view") {
 		ViewPosition = { Int(command, 0), Int(command, 1) };
 	} else if (command.verb == "wait") {
@@ -372,9 +408,42 @@ void AfterGameTick()
 			if (monsterType.animData == nullptr) {
 				if (const auto loaded = InitMonsterGFX(monsterType); !loaded.has_value()) LogError("HD showcase: monster graphics: {}", loaded.error());
 			}
-			if (monsterType.animData != nullptr) AddMonster({ Int(command, 1), Int(command, 2) }, static_cast<Direction>(Int(command, 3) & 7), *typeIndex, true);
+			ShownMonster = nullptr;
+			if (monsterType.animData != nullptr) ShownMonster = AddMonster({ Int(command, 1), Int(command, 2) }, static_cast<Direction>(Int(command, 3) & 7), *typeIndex, true);
+			// (a golem has no standing animation: the game only ever spawns it walking)
+			if (ShownMonster != nullptr && monsterType.getAnimData(MonsterGraphic::Stand).frames == 0) ShownMonster->changeAnimationData(MonsterGraphic::Walk);
 			LogInfo("HD showcase: monster {} at {},{}", Int(command, 0), Int(command, 1), Int(command, 2));
 		}
+	} else if (command.verb == "mpose" && command.args.size() >= 2) {
+		// mpose <graphic> <frame> [direction]: the script's monster shows that frame (0-based) of that animation (MonsterGraphic: 0 stand, 1 walk,
+		// 2 attack, 3 got hit, 4 death, 5 special), frozen
+		if (ShownMonster != nullptr) {
+			const auto graphic = static_cast<MonsterGraphic>(std::clamp(Int(command, 0), 0, 5));
+			if (command.args.size() > 2) ShownMonster->direction = static_cast<Direction>(Int(command, 2) & 7);
+			const AnimStruct &anim = ShownMonster->type().getAnimData(graphic);
+			if (anim.frames > 0 && anim.spritesForDirection(ShownMonster->direction)) {
+				ShownMonster->changeAnimationData(graphic, ShownMonster->direction);
+				ShownMonster->animInfo.currentFrame = static_cast<int8_t>(Int(command, 1) % anim.frames);
+			} else {
+				LogError("HD showcase: mpose {}: the monster has no such animation", Int(command, 0));
+			}
+		}
+	} else if (command.verb == "hover" && !command.args.empty()) {
+		// hover monster | hero | towner <index> | object <x> <y> | off: the cursor stays on it (its hover outline shows)
+		const std::string &what = command.args[0];
+		HoverOn = {};
+		pcursmonst = -1;
+		PlayerUnderCursor = nullptr;
+		ObjectUnderCursor = nullptr;
+		if (what == "monster") HoverOn.kind = Hover::ScriptMonster;
+		if (what == "hero") HoverOn.kind = Hover::Hero;
+		if (what == "towner" && Int(command, 1) >= 0 && static_cast<size_t>(Int(command, 1)) < Towners.size()) HoverOn = { Hover::Towner, Int(command, 1), {} };
+		if (what == "object") HoverOn = { Hover::ObjectAt, 0, { Int(command, 1), Int(command, 2) } };
+		KeepHover();
+	} else if (command.verb == "keep" && !command.args.empty()) {
+		// keep monsters | objects: the level's own (the towners in town) stay instead of being cleared away
+		if (command.args[0] == "monsters") KeepMonsters = true;
+		if (command.args[0] == "objects") KeepObjects = true;
 	} else if (command.verb == "walk" && !command.args.empty()) {
 		const auto direction = static_cast<Direction>(Int(command, 0) & 7);
 		NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, MyPlayer->position.tile + Displacement(direction) * std::max(Int(command, 1), 1));
