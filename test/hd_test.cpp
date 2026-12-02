@@ -522,25 +522,35 @@ TEST(HdTest, TrackingBelongsToTheThreadThatDraws)
 	{
 		const hd::SpriteScope scope(Surface(pal), { 8, 7 }, clx);
 		EXPECT_NE(hd::TrackPlane, nullptr) << "the main thread's draw is tracked";
+		// The tracking state is shared (plain globals: thread_local costs a call per access on MinGW), so the other thread sees the main
+		// thread's draw open; its own draws neither open nor close one (Begin/End belong to SetTarget's thread), and its pixels lie
+		// outside the tracked surface, so nothing of them is recorded
+		const size_t planeSize = static_cast<size_t>(pal->pitch) * pal->h;
+		const hd::PixelProvenance *mainPlane = hd::TrackPlane;
+		const std::vector<hd::PixelProvenance> before(mainPlane, mainPlane + planeSize);
 
-		bool otherThreadUntracked = false;
+		bool otherThreadLeftItAlone = false;
 		bool otherSurfaceDrawn = false;
 		std::thread loader([&]() {
-			otherThreadUntracked = hd::TrackPlane == nullptr;
 			SDL_Surface *own = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 8, SDL_PIXELFORMAT_INDEX8);
 			SDL_FillRect(own, nullptr, 0);
 			{
 				const hd::SpriteScope inner(Surface(own), { 1, 5 }, clx);
+				otherThreadLeftItAlone = hd::TrackPlane == mainPlane;
 				ClxDraw(Surface(own), { 1, 5 }, clx);
 			}
 			otherSurfaceDrawn = static_cast<uint8_t *>(own->pixels)[2 * own->pitch + 2] == Own;
-			otherThreadUntracked = otherThreadUntracked && hd::TrackPlane == nullptr;
+			otherThreadLeftItAlone = otherThreadLeftItAlone && hd::TrackPlane == mainPlane;
 			SDL_FreeSurface(own);
 		});
 		loader.join();
-		EXPECT_TRUE(otherThreadUntracked) << "another thread starts and ends untracked";
+		EXPECT_TRUE(otherThreadLeftItAlone) << "another thread's draw doesn't change what the main thread tracks";
 		EXPECT_TRUE(otherSurfaceDrawn) << "and draws into its own surface";
-		EXPECT_NE(hd::TrackPlane, nullptr) << "the main thread's draw is still tracked afterwards";
+		EXPECT_EQ(hd::TrackPlane, mainPlane) << "the main thread's draw is still tracked afterwards";
+		size_t changed = 0;
+		for (size_t i = 0; i < planeSize; ++i)
+			changed += before[i].image != mainPlane[i].image || before[i].serial != mainPlane[i].serial || before[i].written != mainPlane[i].written ? 1 : 0;
+		EXPECT_EQ(changed, 0U) << "and nothing of the other thread's draw is in its plane";
 	}
 	EXPECT_EQ(hd::TrackPlane, nullptr) << "and ends untracked";
 	SDL_FreeSurface(pal);

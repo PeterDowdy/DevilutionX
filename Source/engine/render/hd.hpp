@@ -224,9 +224,11 @@ struct PixelProvenance {
 };
 
 /**
- * Set while a tracked draw into the PalSurface runs: the plane, and the PalSurface pixel it starts at. Per thread: the
- * loading thread draws art into surfaces of its own (the virtual gamepad's potions) while the main thread draws and
- * presents the loading screen, and a draw on the loader must never be recorded in the main thread's plane.
+ * Set while a tracked draw into the PalSurface runs: the plane, and the PalSurface pixel it starts at (TrackBaseSize: the
+ * tracked surface's size in bytes). Shared by all threads, but only SetTarget's thread (the main thread) opens and closes
+ * draws: the loading thread draws art into surfaces of its own (the virtual gamepad's potions) while the main thread draws
+ * and presents the loading screen, and Mark records nothing outside the tracked surface, so a draw on the loader never
+ * lands in the main thread's plane. (Not thread_local: on MinGW that is a call per access.)
  */
 extern PixelProvenance *TrackPlane;
 extern const uint8_t *TrackBase;
