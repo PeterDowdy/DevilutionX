@@ -37,19 +37,20 @@
 
 namespace devilution::hd {
 
-thread_local PixelProvenance *TrackPlane = nullptr;
-thread_local const uint8_t *TrackBase = nullptr;
-thread_local uint32_t TrackImage = 0;
-thread_local int16_t TrackLeft = 0;
-thread_local int16_t TrackTop = 0;
-thread_local uint8_t TrackFree = 0;
-thread_local uint32_t TrackSerial = 0;
-thread_local uint8_t TrackUnder = 0;
-thread_local uint8_t TrackShade = 0;
-thread_local bool TrackBlend = false;
-thread_local uint8_t TrackOutline = 0;       ///< 0 none, 1 HD-alpha outline active (OutlineScope)
-thread_local uint8_t TrackOutlineColor = 0;  ///< palette index of the HD-alpha outline colour (OutlineScope)
-thread_local bool TrackOutlineSkipShadow = false; ///< exclude pure-black baked shadow pixels from outline mask
+PixelProvenance *TrackPlane = nullptr;
+const uint8_t *TrackBase = nullptr;
+size_t TrackBaseSize = 0;
+uint32_t TrackImage = 0;
+int16_t TrackLeft = 0;
+int16_t TrackTop = 0;
+uint8_t TrackFree = 0;
+uint32_t TrackSerial = 0;
+uint8_t TrackUnder = 0;
+uint8_t TrackShade = 0;
+bool TrackBlend = false;
+uint8_t TrackOutline = 0;       ///< 0 none, 1 HD-alpha outline active (OutlineScope)
+uint8_t TrackOutlineColor = 0;  ///< palette index of the HD-alpha outline colour (OutlineScope)
+bool TrackOutlineSkipShadow = false; ///< exclude pure-black baked shadow pixels from outline mask
 
 namespace {
 
@@ -194,7 +195,7 @@ bool PropsNow = false;
 std::string PropsTileset; ///< what PropFlags were made for ("<tileset>/<rows>"); cleared by Init
 int TilesetRows = 0;      ///< SetTileset's rows, for Init to read the props again of a tileset set before the pack loaded
 void ReadProps(std::string_view name, int rows);
-thread_local std::string ItemArt; ///< "c057" while an ItemGraphic lives: the dropped item's own art is looked for first
+std::string ItemArt; ///< "c057" while an ItemGraphic lives: the dropped item's own art is looked for first
 
 /** One unique item's art: the pack file name it is under, worked out when the item is first drawn (and again if its table entry changed). */
 struct UniqueItemArt {
@@ -205,7 +206,7 @@ struct UniqueItemArt {
 std::unordered_set<std::string> ItemUniqueNames; ///< the "c<NNN>~<slug>" names the pack has art under
 std::deque<UniqueItemArt> ItemUniqueArts;        ///< by unique item index (stable addresses)
 uint32_t ItemUniqueGeneration = 1;               ///< changes whenever one of them is worked out again
-thread_local const UniqueItemArt *ItemUnique = nullptr; ///< the unique item's art while an ItemGraphic for it lives
+const UniqueItemArt *ItemUnique = nullptr; ///< the unique item's art while an ItemGraphic for it lives
 
 /** One sprite file's frames drawn holding one item ("plrgfx/warrior/wls/wlsas" in a held folder's render.json). */
 struct HeldKit {
@@ -236,9 +237,9 @@ struct HeroHeld {
 	std::vector<const uint8_t *> frames; ///< Sprites keys
 };
 std::unordered_map<const void *, HeroHeld> HeldBy;
-thread_local const HeldChoice *HeldNow = nullptr; ///< while a HeldItem with held art lives
-thread_local HeroHeld *HeldHero = nullptr;
-thread_local const void *HeldWho = nullptr;
+const HeldChoice *HeldNow = nullptr; ///< while a HeldItem with held art lives
+HeroHeld *HeldHero = nullptr;
+const void *HeldWho = nullptr;
 std::atomic<HeroArt> HeroArtLevel { HeroArt::UniqueWeaponsAndShields }; ///< SetHeroArt; changed under ImagesMutex
 
 /** Whether HD art is currently shown (pack loaded and Graphics option is not "Original"). */
@@ -1020,6 +1021,7 @@ uint8_t ShownIndex(const PixelProvenance &p, size_t at, uint8_t index)
 struct SavedTrack {
 	PixelProvenance *plane;
 	const uint8_t *base;
+	size_t baseSize;
 	uint32_t image;
 	int16_t left, top;
 	uint8_t free;
@@ -1027,7 +1029,8 @@ struct SavedTrack {
 	bool blend;
 	uint32_t serial;
 };
-thread_local SavedTrack Saved;
+std::thread::id MainThreadId {};
+SavedTrack Saved;
 
 /** The draw in progress, when its art has a free silhouette: where it may draw (the art's rectangle, clipped to the surface). */
 struct FreeDraw {
@@ -1038,11 +1041,11 @@ struct FreeDraw {
 	bool whole = false; ///< no limit on how far from the sprite's own pixels its art is drawn (art with an effect layer, or a box of its own)
 	uint32_t serial = 0; ///< the draw's serial: the pixels it wrote carry it
 };
-thread_local FreeDraw Free;
+FreeDraw Free;
 
 /** What was under the art's rectangle (the PalSurface's indices and the pixels' provenance) when a free draw began: BehindIdx / BehindProv take it only where the draw wrote a pixel (CommitBehind). */
-thread_local std::vector<uint8_t> SavedIdx;
-thread_local std::vector<PixelProvenance> SavedProv;
+std::vector<uint8_t> SavedIdx;
+std::vector<PixelProvenance> SavedProv;
 
 /** The sprite draw in progress, when its art has an effect layer: End adds it to Overlays. */
 struct FxDraw {
@@ -1050,7 +1053,7 @@ struct FxDraw {
 	int left = 0, top = 0;              ///< the sprite's top-left (its art's may be elsewhere: "hdbox")
 	int x0 = 0, y0 = 0, x1 = 0, y1 = 0; ///< the surface the sprite is drawn into
 };
-thread_local FxDraw Fx;
+FxDraw Fx;
 
 /** A tracked off-screen buffer (TrackOffscreen) and its provenance plane, indexed like its pixels (row pitch). */
 struct Offscreen {
@@ -1104,17 +1107,19 @@ void CopyProvenance(const Surface &src, SDL_Rect r, const Surface &dst, Point at
 
 void Begin(const Surface &out, uint32_t image, int left, int top, bool free = false)
 {
-	Saved = { TrackPlane, TrackBase, TrackImage, TrackLeft, TrackTop, TrackFree, TrackShade, TrackBlend, TrackSerial };
+	if (!Active) return;
+	if (MainThreadId != std::thread::id {} && std::this_thread::get_id() != MainThreadId) return;
+	Saved = { TrackPlane, TrackBase, TrackBaseSize, TrackImage, TrackLeft, TrackTop, TrackFree, TrackShade, TrackBlend, TrackSerial };
 	TrackShade = PixelShading ? ShadePixel : ShadeDraw;
 	TrackBlend = false;
 	Free.on = false;
 	Fx.fx = 0;
-	if (!Active) return;
 	if (out.surface != Target) {
 		Offscreen *off = FindOffscreen(out.surface);
 		if (off == nullptr) return;
 		TrackPlane = off->plane.data(); // an off-screen buffer: tracked plainly (no free silhouettes)
 		TrackBase = static_cast<const uint8_t *>(out.surface->pixels);
+		TrackBaseSize = static_cast<size_t>(out.surface->pitch) * out.surface->h;
 		TrackImage = image;
 		TrackLeft = static_cast<int16_t>(left);
 		TrackTop = static_cast<int16_t>(top);
@@ -1125,6 +1130,7 @@ void Begin(const Surface &out, uint32_t image, int left, int top, bool free = fa
 	if (!EnsurePlane()) return;
 	TrackPlane = Plane.data();
 	TrackBase = static_cast<const uint8_t *>(Target->pixels);
+	TrackBaseSize = static_cast<size_t>(Target->pitch) * Target->h;
 	TrackImage = image;
 	TrackLeft = static_cast<int16_t>(left);
 	TrackTop = static_cast<int16_t>(top);
@@ -1498,6 +1504,8 @@ void CommitBehind()
 
 void End()
 {
+	if (!Active) return;
+	if (MainThreadId != std::thread::id {} && std::this_thread::get_id() != MainThreadId) return;
 	if (Free.on) {
 		ExtendFootprint();
 		CommitBehind();
@@ -1509,6 +1517,7 @@ void End()
 	}
 	TrackPlane = Saved.plane;
 	TrackBase = Saved.base;
+	TrackBaseSize = Saved.baseSize;
 	TrackImage = Saved.image;
 	TrackLeft = Saved.left;
 	TrackTop = Saved.top;
@@ -3244,6 +3253,7 @@ HeroArt GetHeroArt()
 
 void SetTarget(SDL_Surface *palSurface)
 {
+	MainThreadId = std::this_thread::get_id();
 	Target = palSurface;
 }
 
@@ -4102,17 +4112,18 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 
 namespace devilution::hd {
 
-thread_local PixelProvenance *TrackPlane = nullptr;
-thread_local const uint8_t *TrackBase = nullptr;
-thread_local uint32_t TrackImage = 0;
-thread_local int16_t TrackLeft = 0;
-thread_local int16_t TrackTop = 0;
-thread_local uint8_t TrackFree = 0;
-thread_local uint32_t TrackSerial = 0;
-thread_local uint8_t TrackUnder = 0;
-thread_local uint8_t TrackShade = 0;
-thread_local bool TrackBlend = false;
-thread_local uint8_t TrackOutline = 0;
+PixelProvenance *TrackPlane = nullptr;
+const uint8_t *TrackBase = nullptr;
+size_t TrackBaseSize = 0;
+uint32_t TrackImage = 0;
+int16_t TrackLeft = 0;
+int16_t TrackTop = 0;
+uint8_t TrackFree = 0;
+uint32_t TrackSerial = 0;
+uint8_t TrackUnder = 0;
+uint8_t TrackShade = 0;
+bool TrackBlend = false;
+uint8_t TrackOutline = 0;
 
 uint8_t LightLevelOf(const uint8_t * /*table*/) { return 0; }
 void KeepBehind(const uint8_t * /*dst*/, unsigned /*n*/) { }
