@@ -11,13 +11,13 @@
 #include <vector>
 
 #include "control/control.hpp"
+#include "cursor.h"
 #include "diablo.h"
 #include "effects.h"
 #include "engine/render/hd.hpp"
 #include "engine/render/scrollrt.h"
 #include "interfac.h"
 #include "inv.h"
-#include "cursor.h"
 #include "items.h"
 #include "levels/dun_tile_data.hpp"
 #include "levels/gendung.h"
@@ -57,12 +57,17 @@ bool ScriptRead = false;
 bool LevelLoaded = false;
 bool ShowHero = false;
 bool KeepLight = false;
-bool KeepMonsters = false; ///< "monster": the script's monster stays (frozen: the game doesn't run it)
-bool KeepObjects = false;  ///< "keep objects": the level's objects stay
+bool KeepMonsters = false;       ///< "monster": the script's monster stays (frozen: the game doesn't run it)
+bool KeepObjects = false;        ///< "keep objects": the level's objects stay
 Monster *ShownMonster = nullptr; ///< the script's monster ("monster"), posed by "mpose"
 /** "hover": what the cursor is kept on, set again after every tick (CheckCursMove runs before the game logic, the draw after it) */
 struct Hover {
-	enum Kind : uint8_t { None, ScriptMonster, Hero, Towner, ObjectAt } kind = None;
+	enum Kind : uint8_t { None,
+		ScriptMonster,
+		Hero,
+		Towner,
+		ObjectAt } kind
+	    = None;
 	int index = 0;
 	Point tile {};
 } HoverOn;

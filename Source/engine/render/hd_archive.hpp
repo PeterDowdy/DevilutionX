@@ -32,8 +32,8 @@ public:
 	struct Entry {
 		uint8_t codec = Stored;
 		uint64_t offset = 0;
-		uint32_t stored = 0; ///< bytes in the archive
-		uint32_t raw = 0;    ///< bytes once inflated
+		uint32_t stored = 0;   ///< bytes in the archive
+		uint32_t raw = 0;      ///< bytes once inflated
 		std::string_view meta; ///< an image's PNG tEXt chunks, "key\0value\0..."
 	};
 

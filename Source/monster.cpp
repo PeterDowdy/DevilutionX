@@ -3368,7 +3368,7 @@ void GiveTypeLights(const std::vector<int> &lights)
 	for (size_t i = 0; i < ActiveMonsterCount; i++) {
 		Monster &monster = Monsters[ActiveMonsters[i]];
 		if (monster.isUnique() || (monster.flags & MFLAG_BERSERK) != 0)
-			continue; // their own lights: LoadMonsters, UpdateMonsterLights
+			continue;               // their own lights: LoadMonsters, UpdateMonsterLights
 		monster.lightId = NO_LIGHT; // (what the save names is a light of the last visit)
 		const int radius = hd::MonsterLight(monster.data().spritePath(), monster.data().trnFile);
 		if (radius <= 0)

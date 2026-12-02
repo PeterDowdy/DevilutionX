@@ -301,7 +301,7 @@ TEST(ScoreRules, TotalsAndPlaces)
 	table.rows[0].banked = 4;
 	table.rows[1].banked = 2;
 	table.rows[2].banked = 0;
-	table.rows[1].family = { 1, 0, 0, 0 }; // B leads family 0: +1
+	table.rows[1].family = { 1, 0, 0, 0 };       // B leads family 0: +1
 	SetCounts(table, Award::Gold, { 0, 0, 10 }); // C first in gold: +5
 	const auto totals = Totals(table);
 	EXPECT_EQ(totals[0].total, 4);

@@ -203,6 +203,14 @@
 #include "engine/rectangle.hpp"
 #include "engine/surface.hpp"
 
+/**
+ * Whether this build has the HD layer: it needs SDL 2 and the C++ thread library (std::thread, std::mutex, std::condition_variable).
+ * SDL 1 and SDL 3 builds, and toolchains without threads (the MinGW that targets Windows XP), get hd.cpp's no-op stubs instead.
+ */
+#if !defined(USE_SDL1) && !defined(USE_SDL3) && (!defined(__GLIBCXX__) || defined(_GLIBCXX_HAS_GTHREADS))
+#define DEVILUTIONX_HD_LAYER
+#endif
+
 struct SDL_Surface;
 #ifndef USE_SDL1
 struct SDL_Renderer;
@@ -219,19 +227,19 @@ enum class HeroArt : uint8_t {
 };
 
 struct PixelProvenance {
-	uint32_t image;  ///< 1-based HD image id, 0 when the pixel was drawn by art without HD
-	int16_t left;    ///< where the image's top-left was, in PalSurface coordinates
+	uint32_t image; ///< 1-based HD image id, 0 when the pixel was drawn by art without HD
+	int16_t left;   ///< where the image's top-left was, in PalSurface coordinates
 	int16_t top;
-	uint8_t source;  ///< the art's own colour index, before lighting, TRN or blending
-	uint8_t written; ///< the index written to the PalSurface
-	uint8_t free : 2;  ///< drawn with a free silhouette: what was under the pixel is kept (see hd.cpp); 2 = added outside the sprite's footprint
-	uint8_t under : 1; ///< drawn as foliage (TrackUnder): ground cover, which effect layers stay on top of
-	uint8_t shade : 2; ///< how the art is graded (see the top of this file): 0 per draw, 1 over the pixels of its draw nearby, 2 per pixel,
-	                   ///< 3 by light level (pillars)
-	uint8_t light : 4; ///< the light level the game lit the pixel with (0 full light .. 15 dark), where the draw knows it (pillars)
-	uint8_t blend : 1; ///< drawn half over what was behind it (see "See-through" at the top of this file; MarkBlend)
+	uint8_t source;      ///< the art's own colour index, before lighting, TRN or blending
+	uint8_t written;     ///< the index written to the PalSurface
+	uint8_t free : 2;    ///< drawn with a free silhouette: what was under the pixel is kept (see hd.cpp); 2 = added outside the sprite's footprint
+	uint8_t under : 1;   ///< drawn as foliage (TrackUnder): ground cover, which effect layers stay on top of
+	uint8_t shade : 2;   ///< how the art is graded (see the top of this file): 0 per draw, 1 over the pixels of its draw nearby, 2 per pixel,
+	                     ///< 3 by light level (pillars)
+	uint8_t light : 4;   ///< the light level the game lit the pixel with (0 full light .. 15 dark), where the draw knows it (pillars)
+	uint8_t blend : 1;   ///< drawn half over what was behind it (see "See-through" at the top of this file; MarkBlend)
 	uint8_t outline : 1; ///< drawn with an HD-alpha outline around the art (text outlines; OutlineScope)
-	uint32_t serial;   ///< which draw wrote the pixel
+	uint32_t serial;     ///< which draw wrote the pixel
 };
 
 /**
@@ -414,12 +422,12 @@ void ForgetSprites(const void *owner);
 
 /** What the HD images take (see "Memory" at the top of this file). */
 struct MemoryUse {
-	size_t bytes = 0;      ///< the loaded images' pixels (and free-silhouette reach) now
-	size_t peak = 0;       ///< the most they took at once
-	uint32_t images = 0;   ///< images loaded now
-	uint32_t indexed = 0;  ///< of those, kept as 8-bit indices
-	uint32_t loads = 0;    ///< images loaded since the pack loaded (again after being let go included)
-	uint32_t unloads = 0;  ///< images let go since the pack loaded
+	size_t bytes = 0;     ///< the loaded images' pixels (and free-silhouette reach) now
+	size_t peak = 0;      ///< the most they took at once
+	uint32_t images = 0;  ///< images loaded now
+	uint32_t indexed = 0; ///< of those, kept as 8-bit indices
+	uint32_t loads = 0;   ///< images loaded since the pack loaded (again after being let go included)
+	uint32_t unloads = 0; ///< images let go since the pack loaded
 };
 MemoryUse Memory();
 /** The same for the pack image ``file`` alone ("sprite/<path>/<group>.<frame>.png"): all 0 when it isn't loaded. */
@@ -647,9 +655,9 @@ public:
 struct Prop {
 	std::string file;
 	int dx = 0, dy = 0, w = 0, h = 0; ///< the rectangle its picture covers, original pixels from the top-left of its pillar's picture
-	int footX = 0, footY = 0;          ///< the point it stands on, the same way
-	Displacement foot;                 ///< the square under that point, from the pillar's own square (dPiece coordinates)
-	bool keep = false;                 ///< the pillar is drawn as well
+	int footX = 0, footY = 0;         ///< the point it stands on, the same way
+	Displacement foot;                ///< the square under that point, from the pillar's own square (dPiece coordinates)
+	bool keep = false;                ///< the pillar is drawn as well
 };
 
 /** Reads "hdprop" text (see "Props" at the top of this file) for a pillar of ``rows`` rows. False when it doesn't say where the prop goes. */

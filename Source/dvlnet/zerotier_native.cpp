@@ -38,9 +38,9 @@
 #include <cstdlib>
 
 #include "utils/algorithm/container.hpp"
-#include "utils/sdl_mutex.h"
 #include "utils/log.hpp"
 #include "utils/paths.h"
+#include "utils/sdl_mutex.h"
 
 #include "dvlnet/zerotier_lwip.h"
 
