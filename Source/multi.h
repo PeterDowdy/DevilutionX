@@ -24,14 +24,16 @@ struct Player;
 #define MAX_PLRS 8
 
 /**
- * @brief The remaster's network protocol: the one value that decides which builds play together (0 would be stock
- * DevilutionX, which has no such id). 1 = 8 players (MAX_PLRS 8, eight portals in the join delta, unsigned hit mask).
+ * @brief The 8-player network protocol: the one value that decides which builds play together (0 would be stock
+ * DevilutionX, which has no such id). 0x80 = 8 players on stock DevilutionX (MAX_PLRS 8, eight portals in the join
+ * delta, unsigned hit mask) and nothing else. The remaster's builds count up from 1 (1 = its 8 players, 2 = with
+ * scoring), so ids from 0x80 up stay apart from theirs: neither joins the other's game.
  * Raise it whenever the wire format changes (new commands, delta layout, more players). It travels in the TCP join:
  * a joiner sends it as the join request's info, the host refuses a joiner without the same id before giving it a
  * player slot (a stock joiner sends an empty request), and the host appends it to the game info of the join accept,
  * so a joiner refuses a host without it (a stock host). See dvlnet/base.cpp ProtocolJoinTag.
  */
-constexpr uint8_t RemasterProtocol = 1;
+constexpr uint8_t RemasterProtocol = 0x80;
 
 /* @brief Contains info of running public game (for game list browsing) */
 struct GameInfo {
