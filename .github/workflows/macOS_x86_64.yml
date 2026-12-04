@@ -23,6 +23,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Standalone Intel release bundle for the Diablo HD remaster:
+# - SDL2 2.32.8, SDL_image, libpng and libsodium are built from source and linked statically.
+#   Homebrew's "sdl2" is sdl2-compat, which dlopen()s libSDL3 at run time, so bundling it
+#   breaks on Macs without SDL3.
+# - Everything targets macOS 13.3 (the engine's own minimum: libc++ <format>), not the
+#   runner's Homebrew bottles (macOS 14+).
+# - The source is pinned to the released engine commit; this branch only changes CI.
+env:
+  ENGINE_COMMIT: 6eb471f9b8401b1994b740813f329102dc2f9165
+  MACOSX_DEPLOYMENT_TARGET: '13.3'
+
 jobs:
   build:
     runs-on: macos-15-intel
@@ -31,30 +42,56 @@ jobs:
       with:
         fetch-depth: 0
 
+    - name: Check out the engine commit
+      run: |
+        git checkout --detach "$ENGINE_COMMIT"
+        git log -1 --format='%H %s'
+
     - name: Create Build Environment
-      run: brew bundle install
-
-    - name: Cache CMake build folder
-      uses: actions/cache@v6
-      with:
-        path: build
-        key: ${{ github.workflow }}-v5-${{ github.sha }}
-        restore-keys: ${{ github.workflow }}-v5-
-
-    - name: Clean previous DMG
-      working-directory: ${{github.workspace}}
-      run: rm -f build/*.dmg
+      run: |
+        brew bundle install
+        # Keep sdl2-compat (and SDL3) out of the build entirely.
+        brew uninstall --ignore-dependencies sdl2 sdl3 || true
 
     - name: Build
       working-directory: ${{github.workspace}}
       shell: bash
       env:
-        CMAKE_BUILD_TYPE: ${{github.event_name == 'release' && 'Release' || 'RelWithDebInfo'}}
+        CMAKE_BUILD_TYPE: Release
       run: |
         cmake -S. -Bbuild -DCMAKE_BUILD_TYPE=${{env.CMAKE_BUILD_TYPE}} -DBUILD_TESTING=OFF \
-          -DMACOSX_STANDALONE_APP_BUNDLE=ON -DDISCORD_INTEGRATION=ON && \
+          -DMACOSX_STANDALONE_APP_BUNDLE=ON -DDISCORD_INTEGRATION=ON \
+          -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+          -DDEVILUTIONX_SYSTEM_SDL2=OFF -DDEVILUTIONX_STATIC_SDL2=ON \
+          -DDEVILUTIONX_SYSTEM_SDL_IMAGE=OFF -DDEVILUTIONX_STATIC_SDL_IMAGE=ON \
+          -DDEVILUTIONX_SYSTEM_LIBPNG=OFF -DDEVILUTIONX_STATIC_LIBPNG=ON \
+          -DDEVILUTIONX_SYSTEM_LIBSODIUM=OFF -DDEVILUTIONX_STATIC_LIBSODIUM=ON && \
         cmake --build build -j $(sysctl -n hw.physicalcpu) --target package && \
         mv build/devilutionx.dmg build/devilutionx-x86_64-macOS.dmg
+
+    - name: Check the bundle
+      working-directory: ${{github.workspace}}
+      shell: bash
+      run: |
+        set +e -uo pipefail
+        APP=build/devilutionx.app
+        echo "== load commands"; otool -L "$APP/Contents/MacOS/devilutionx"
+        echo "== frameworks"; ls -la "$APP/Contents/Frameworks" || true
+        bad=0
+        for f in "$APP/Contents/MacOS/devilutionx" "$APP"/Contents/Frameworks/*; do
+          [ -f "$f" ] || continue
+          echo "== $f"
+          vtool -show-build "$f" | grep -E 'minos|sdk' || otool -l "$f" | grep -A3 LC_VERSION_MIN
+          # Runtime (dlopen) dependencies don't show in load commands: check the strings too.
+          if strings -a "$f" | grep -E 'libSDL3|SDL3\.framework|sdl2-compat'; then
+            echo "::error::$f references SDL3 / sdl2-compat"; bad=1
+          fi
+          strings -a "$f" | grep -E '\.dylib' | sort -u || true
+          if otool -L "$f" | tail -n +2 | grep -E '/usr/local|/opt/homebrew|/opt/local'; then
+            echo "::error::$f links a Homebrew path"; bad=1
+          fi
+        done
+        exit $bad
 
     - name: Upload-Package
       if: ${{ !env.ACT }}
