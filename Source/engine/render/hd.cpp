@@ -102,6 +102,7 @@ struct HdImage {
 	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
 	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: the art (reach) or outlineAlpha is in its block
+	std::vector<uint32_t> lumaHist;    ///< its opaque pixels by their mean channel, 256 bins (LumaHistogram; made the first time a draw is graded by it)
 	bool outlineSkipShadow = false;    ///< whether outlineAlpha excluded pure-black baked shadow pixels
 	bool shadowMarked = false;         ///< its baked shadow is marked (MarkedShadow): drawn opaque, told apart by shadowIndex / shadowMask
 	int16_t shadowIndex = -1;          ///< marked indexed art: the entry of ``colours`` the shadow's pixels use (now opaque black)
@@ -335,13 +336,23 @@ std::array<uint8_t, 768> TownPal {};
 std::once_flag TownPalOnce;
 std::atomic<bool> HaveTownPal { false };
 /**
- * SetLevelColours: town.pal with the level colours 1..127 of the level being played (its palette as loaded, before fades and gamma). Art
- * whose reference palette is town.pal and that the game draws in level colours (a unique monster's TRN into them, doors, the succubus'
+ * SetLevelColours: town.pal with the level colours 1..127 of the level type being played: the pack's lN_1.pal (the palette the level art is
+ * authored against, so a darker random variant of it still grades the art darker, as it does the 1997 pixels), else the palette as loaded.
+ * Art whose reference palette is town.pal and that the game draws in level colours (a unique monster's TRN into them, doors, the succubus'
  * swap) is graded against these, not against the town's unrelated colours at those indices (a line through unrelated pairs graded
  * Shadowbite to black).
  */
 std::array<uint8_t, 768> TownRefLevel {};
 bool TownRefInDungeon = false;
+
+/**
+ * DEVILUTIONX_HD_ARTMATCH (default on; "0" = off): a draw graded as a whole keeps the brightness the game's light gave the 1997 pixels
+ * relative to their unlit colours ON THE HD ART, not on the reference colours. The grade's line (dark colours reach black first) is fitted on
+ * the 1997 pairs; its offset was then matched on the reference colours, so art darker or brighter than its 1997 sprite fell off with the
+ * light at another rate (12-02 anim audit: HD kept 35/26% at light 4/8 where 1997 kept 24/13%; l3 art fell faster, l2 slower). Now the
+ * offset (or, where no offset is dark enough, the slope) is solved on the art's own histogram so its mean is the game's ratio of its mean.
+ */
+bool ArtMatch = true;
 
 /** The reference palette ``img`` is graded against now (see TownRefLevel). */
 inline const uint8_t *RefOf(const HdImage &img)
@@ -615,6 +626,22 @@ uint32_t Pixel(const HdImage &img, size_t i)
 	const size_t at = StoredAt(img, i);
 	if (at == SIZE_MAX) return 0;
 	return img.idx.empty() ? img.px[at] : img.colours[img.idx[at]];
+}
+
+/** The art's opaque pixels (alpha 128 or more) by their mean channel, 256 bins: made once (its pixels must be loaded then), kept after. */
+const std::vector<uint32_t> &LumaHistogram(HdImage &img)
+{
+	if (img.lumaHist.empty() && img.resident) {
+		img.lumaHist.assign(256, 0);
+		for (int r = 0; r < img.storedRows; ++r) {
+			for (int u = 0; u < img.w; ++u) {
+				const uint32_t c = PixelAt(img, img.storedTop + r, u);
+				if ((c >> 24) < 128) continue;
+				++img.lumaHist[(((c >> 16) & 0xFF) + ((c >> 8) & 0xFF) + (c & 0xFF)) / 3];
+			}
+		}
+	}
+	return img.lumaHist;
 }
 
 /**
@@ -2123,19 +2150,26 @@ struct GradeSums {
 	bool chromatic = false;              ///< font TRN tinting: keep per-channel grade; false: achromatic luma dimming (no colour pops)
 	std::array<uint32_t, 256> count {};  ///< how many pixels have each reference index
 	std::array<uint8_t, 256> written {}; ///< the index the game drew them as (the last one seen)
+	uint32_t art = 0;                    ///< the image the draw's pixels show (ArtMatch), when they all show one
+	bool oneArt = true;
 
-	void Add(const uint8_t *refPalette, uint8_t source, uint8_t index, bool isChromatic = false)
+	void Add(const uint8_t *refPalette, uint8_t source, uint8_t index, bool isChromatic = false, uint32_t image = 0)
 	{
 		if (palette == nullptr) palette = refPalette;
 		chromatic = chromatic || isChromatic;
 		++count[source];
 		written[source] = index;
+		if (art == 0) art = image;
+		else if (image != art) oneArt = false;
 	}
 
 	void Merge(const GradeSums &o)
 	{
 		if (palette == nullptr) palette = o.palette;
 		chromatic = chromatic || o.chromatic;
+		if (art == 0) art = o.art;
+		else if (o.art != 0 && o.art != art) oneArt = false;
+		oneArt = oneArt && o.oneArt;
 		for (int s = 0; s < 256; ++s) {
 			if (o.count[s] == 0) continue;
 			count[s] += o.count[s];
@@ -2215,7 +2249,45 @@ struct GradeSums {
 				g.offset = std::min<int32_t>(0, g.offset + static_cast<int32_t>(std::lround((lo + hi) / 2.0)));
 			}
 		}
+		if (ArtMatch && art != 0 && oneArt && refLuma > 0) MatchOnArt(g, std::min(1.0, static_cast<double>(liveLuma) / static_cast<double>(refLuma)));
 		return { g, g, g };
+	}
+
+	/** ArtMatch: ``g`` re-solved so the art's mean comes out ``k`` times its own (offset in -255..0, else the slope up to 1 with no offset). */
+	void MatchOnArt(ChannelGrade &g, double k) const
+	{
+		if (art >= Images.size()) return;
+		const std::vector<uint32_t> &h = LumaHistogram(Images[art]);
+		if (h.size() != 256) return;
+		double total = 0;
+		for (int v = 0; v < 256; ++v)
+			total += static_cast<double>(h[v]) * v;
+		if (total <= 0) return;
+		const double target = k * total;
+		const auto predicted = [&](double sc, double add) {
+			double t = 0;
+			for (int v = 0; v < 256; ++v)
+				if (h[v] != 0) t += h[v] * std::clamp(v * sc + add, 0.0, 255.0);
+			return t;
+		};
+		double sc = g.factor / 65536.0;
+		double off = 0;
+		if (predicted(sc, 0) < target) {
+			double lo = sc, hi = 1.0;
+			for (int i = 0; i < 16; ++i) {
+				const double mid = (lo + hi) / 2;
+				(predicted(mid, 0) < target ? lo : hi) = mid;
+			}
+			sc = (lo + hi) / 2;
+		} else {
+			double lo = -255.0, hi = 0.0;
+			for (int i = 0; i < 14; ++i) {
+				const double mid = (lo + hi) / 2;
+				(predicted(sc, mid) < target ? lo : hi) = mid;
+			}
+			off = (lo + hi) / 2;
+		}
+		g = ChannelGrade::Line(sc, off);
 	}
 };
 
@@ -2363,7 +2435,7 @@ void PrepareRows(SDL_Surface *pal, int y0, int y1, BandSums *sums)
 			last = &sums->draws[p.serial];
 			lastSerial = p.serial;
 		}
-		last->Add(RefOf(img), p.source, shown, img.font);
+		last->Add(RefOf(img), p.source, shown, img.font, p.image);
 	};
 	for (int y = y0; y < y1; ++y) {
 		for (int x = 0; x < pal->w; ++x) {
@@ -3904,6 +3976,11 @@ bool Enabled()
 	return Active;
 }
 
+bool HasCursorArt()
+{
+	return Active && Manifest.count("sprite/data/inv/objcurs/0.0.png") != 0;
+}
+
 namespace {
 /** "zombie\\zombie" -> "monsters/zombie/zombie": a monster's sprite path as the pack's "light" lines name it. */
 std::string LightBody(std::string_view spritePath)
@@ -4337,6 +4414,8 @@ void Init()
 	PipelineOn = true;
 	if (const char *pipeline = std::getenv("DEVILUTIONX_HD_PIPELINE"); pipeline != nullptr && *pipeline != '\0') PipelineOn = std::atoi(pipeline) != 0;
 	if (const char *threads = std::getenv("DEVILUTIONX_HD_COMPOSE_THREADS"); threads != nullptr && *threads != '\0') ComposeThreads = std::max(0, std::atoi(threads));
+	ArtMatch = true;
+	if (const char *match = std::getenv("DEVILUTIONX_HD_ARTMATCH"); match != nullptr && *match != '\0') ArtMatch = std::atoi(match) != 0;
 	Active = true;
 	{
 		// a level may have set its tileset before the pack loaded (or another pack): its props are this pack's
@@ -5236,15 +5315,30 @@ void SetLightTables(const uint8_t *tables, size_t size)
 	LightTablesEnd = tables != nullptr ? tables + size : nullptr;
 }
 
-void SetLevelColours(const SDL_Color *palette, bool dungeon)
+void SetLevelColours(const SDL_Color *palette, int levelType)
 {
-	TownRefInDungeon = dungeon && palette != nullptr && HaveTownPal.load(std::memory_order_acquire);
+	static int cachedType = -1;
+	static std::array<uint8_t, 768> levelPal {};
+	static bool haveLevelPal = false;
+	TownRefInDungeon = levelType != 0 && palette != nullptr && HaveTownPal.load(std::memory_order_acquire);
 	if (!TownRefInDungeon) return;
+	if (levelType != cachedType) {
+		cachedType = levelType;
+		haveLevelPal = false;
+		if (levelType >= 1 && levelType <= 4) {
+			const std::string n = std::to_string(levelType);
+			std::vector<uint8_t> pal;
+			if (ReadPackFile("palettes/levels/l" + n + "data/l" + n + "_1.pal", pal) && pal.size() >= levelPal.size()) {
+				std::copy_n(pal.begin(), levelPal.size(), levelPal.begin());
+				haveLevelPal = true;
+			}
+		}
+	}
 	TownRefLevel = TownPal;
 	for (int i = 1; i < 128; ++i) {
-		TownRefLevel[i * 3] = palette[i].r;
-		TownRefLevel[i * 3 + 1] = palette[i].g;
-		TownRefLevel[i * 3 + 2] = palette[i].b;
+		TownRefLevel[i * 3] = haveLevelPal ? levelPal[i * 3] : palette[i].r;
+		TownRefLevel[i * 3 + 1] = haveLevelPal ? levelPal[i * 3 + 1] : palette[i].g;
+		TownRefLevel[i * 3 + 2] = haveLevelPal ? levelPal[i * 3 + 2] : palette[i].b;
 	}
 }
 
@@ -6162,6 +6256,7 @@ void MarkBlend(const uint8_t * /*dst*/, const uint8_t * /*lit*/, unsigned /*n*/)
 std::atomic<bool> OffThreadTracking { false };
 void MarkOffThread(const uint8_t * /*dst*/, const uint8_t * /*src*/, unsigned /*n*/, uint8_t /*light*/, const uint8_t * /*lights*/, uint8_t /*color*/) { }
 bool Enabled() { return false; }
+bool HasCursorArt() { return false; }
 void WaitForPreloads() { }
 void Init() { }
 int PackScale() { return 1; }
@@ -6201,7 +6296,7 @@ void ForgetView(const Surface & /*out*/) { }
 void SetTileset(std::string_view /*name*/, int /*rows*/) { }
 void SetCycledColors(uint8_t /*first*/, uint8_t /*last*/) { }
 void SetLightTables(const uint8_t * /*tables*/, size_t /*size*/) { }
-void SetLevelColours(const SDL_Color * /*palette*/, bool /*dungeon*/) { }
+void SetLevelColours(const SDL_Color * /*palette*/, int /*levelType*/) { }
 SpriteScope::SpriteScope(const Surface & /*out*/, Point /*position*/, ClxSprite /*clx*/, const uint8_t * /*drawTrn*/, bool /*local*/) { }
 SpriteScope::~SpriteScope() = default;
 std::vector<uint8_t> OutlineMask(const uint32_t * /*argb*/, int /*w*/, int /*h*/, int /*scale*/, bool /*skipShadow*/) { return {}; }

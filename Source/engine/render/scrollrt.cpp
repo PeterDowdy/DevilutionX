@@ -1333,7 +1333,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	hd::SetLightTables(LightTables[0].data(), sizeof(LightTables));
 	const PaletteRange cycled = CycledColors(leveltype);
 	hd::SetCycledColors(cycled.first, cycled.last);
-	hd::SetLevelColours(logical_palette.data(), leveltype != DTYPE_TOWN);
+	hd::SetLevelColours(logical_palette.data(), static_cast<int>(leveltype));
 
 	// Draw areas moving in and out of the screen
 	if (MyPlayer->isWalking()) {
