@@ -603,6 +603,12 @@ void SetCycledColors(uint8_t first, uint8_t last);
 void SetLightTables(const uint8_t *tables, size_t size);
 
 /**
+ * The colours of the level being played (``palette``: its palette as loaded, before fades and gamma; ``dungeon``: not the town). Art whose
+ * reference palette is town.pal takes the level's colours 1..127 as its reference there: town.pal's are the town's own, unrelated colours.
+ */
+void SetLevelColours(const SDL_Color *palette, bool dungeon);
+
+/**
  * Tracks the pixels a CLX sprite draw writes (when it draws into the PalSurface). ``drawTrn``: the TRN the draw maps through. ``local``: the
  * draw's pixels don't share one light (lit by the per-pixel lightmap), so they are graded locally. A blended draw is graded as the same draw
  * opaque (see "See-through" at the top of this file).

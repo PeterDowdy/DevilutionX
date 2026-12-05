@@ -93,6 +93,7 @@ struct HdImage {
 	bool cropped = false;         ///< storedTop, storedRows aren't 0, h
 	std::array<uint8_t, 768> ref; ///< the palette the art was authored against
 	bool hasRef = false;
+	bool townRef = false; ///< ``ref`` is town.pal: in a dungeon its level colours (1..127) are the level's own (RefOf)
 	uint32_t palette = 0;              ///< which reference palette (PaletteKeys): pillars are graded by light level and palette
 	bool world = false;                ///< art of the game world (monsters, heroes, towners, items, objects, missiles, levels), not of the panels and menus
 	bool figure = false;               ///< a monster's, hero's or towner's art (OverEarlierFigure)
@@ -329,6 +330,24 @@ const uint8_t *LightTablesEnd = nullptr;
 std::atomic<uint16_t> CycledRange { 0x0001 };
 /** The indices of CycledRange as the frame being composed sees them (Compose sets it before its threads start). */
 std::array<bool, 256> Cycled {};
+/** town.pal as the art referencing it was loaded with (the first such image's ``ref``). */
+std::array<uint8_t, 768> TownPal {};
+std::once_flag TownPalOnce;
+std::atomic<bool> HaveTownPal { false };
+/**
+ * SetLevelColours: town.pal with the level colours 1..127 of the level being played (its palette as loaded, before fades and gamma). Art
+ * whose reference palette is town.pal and that the game draws in level colours (a unique monster's TRN into them, doors, the succubus'
+ * swap) is graded against these, not against the town's unrelated colours at those indices (a line through unrelated pairs graded
+ * Shadowbite to black).
+ */
+std::array<uint8_t, 768> TownRefLevel {};
+bool TownRefInDungeon = false;
+
+/** The reference palette ``img`` is graded against now (see TownRefLevel). */
+inline const uint8_t *RefOf(const HdImage &img)
+{
+	return img.townRef && TownRefInDungeon ? TownRefLevel.data() : img.ref.data();
+}
 
 /** Whether a pixel drawn from the art index ``source`` as ``index`` shows a colour the level animates (SetCycledColors). */
 bool IsCycled(uint8_t source, uint8_t index)
@@ -993,6 +1012,13 @@ bool LoadImage(const std::string &file, const std::string &palette, HdImage &img
 		std::vector<uint8_t> pal;
 		img.hasRef = ReadPackFile(palette, pal) && pal.size() >= img.ref.size();
 		if (img.hasRef) std::copy_n(pal.begin(), img.ref.size(), img.ref.begin());
+		img.townRef = img.hasRef && palette.size() >= 8 && palette.compare(palette.size() - 8, 8, "town.pal") == 0;
+		if (img.townRef) {
+			std::call_once(TownPalOnce, [&img]() {
+				TownPal = img.ref;
+				HaveTownPal.store(true, std::memory_order_release);
+			});
+		}
 	}
 	CropRows(img, keepClear);
 	MarkedShadow(file, img);
@@ -1823,7 +1849,7 @@ void ExtendFootprint()
 				out[x] = 0;
 				continue;
 			}
-			const uint8_t *ref = &img.ref[q.source * 3];
+			const uint8_t *ref = &RefOf(img)[q.source * 3];
 			out[x] = img.hasRef && ref[0] + ref[1] + ref[2] < 90 ? 2 : 1;
 			any = true;
 		}
@@ -2330,14 +2356,14 @@ void PrepareRows(SDL_Surface *pal, int y0, int y1, BandSums *sums)
 		const HdImage &img = Images[p.image];
 		if (p.shade == ShadeLevel) {
 			const size_t at = static_cast<size_t>(img.palette) * 16 + p.light;
-			if (at < sums->levels.size()) sums->levels[at].Add(img.ref.data(), p.source, shown);
+			if (at < sums->levels.size()) sums->levels[at].Add(RefOf(img), p.source, shown);
 			return;
 		}
 		if (last == nullptr || p.serial != lastSerial) {
 			last = &sums->draws[p.serial];
 			lastSerial = p.serial;
 		}
-		last->Add(img.ref.data(), p.source, shown, img.font);
+		last->Add(RefOf(img), p.source, shown, img.font);
 	};
 	for (int y = y0; y < y1; ++y) {
 		for (int x = 0; x < pal->w; ++x) {
@@ -2397,7 +2423,7 @@ bool LocalGrade(const PixelProvenance *plane, const uint8_t *idx, int pitch, int
 				if (q.serial != serial || !Graded(q, idx[at])) continue;
 				const uint8_t shown = isMainPlane ? Src.ShownIndex(q, at, idx[at]) : idx[at];
 				if (IsCycled(q.source, shown)) continue;
-				s.AddAchromatic(live[shown], &Images[q.image].ref[q.source * 3]);
+				s.AddAchromatic(live[shown], &RefOf(Images[q.image])[q.source * 3]);
 			}
 		}
 		if (s.n == 0) return false;
@@ -2412,7 +2438,7 @@ bool LocalGrade(const PixelProvenance *plane, const uint8_t *idx, int pitch, int
 			if (q.serial != serial || !Graded(q, idx[at])) continue;
 			const uint8_t shown = isMainPlane ? Src.ShownIndex(q, at, idx[at]) : idx[at];
 			if (IsCycled(q.source, shown)) continue;
-			s.Add(live[shown], &Images[q.image].ref[q.source * 3]);
+			s.Add(live[shown], &RefOf(Images[q.image])[q.source * 3]);
 		}
 	}
 	if (s.n == 0) return false;
@@ -2452,7 +2478,7 @@ const Grade *GradeOf(const PixelProvenance &p, const PixelProvenance *plane, con
 	} else if (!cycled && p.shade == ShadeLocal && LocalGrade(plane, idx, pitch, w, h, x, y, p.serial, live, scratch)) {
 		return &scratch;
 	}
-	const uint8_t *ref = &img.ref[p.source * 3];
+	const uint8_t *ref = &RefOf(img)[p.source * 3];
 	const SDL_Color c = live[index];
 	if (p.shade == ShadePixel || cycled)
 		scratch = { ChannelGrade(ref[0], c.r), ChannelGrade(ref[1], c.g), ChannelGrade(ref[2], c.b) };
@@ -5210,6 +5236,18 @@ void SetLightTables(const uint8_t *tables, size_t size)
 	LightTablesEnd = tables != nullptr ? tables + size : nullptr;
 }
 
+void SetLevelColours(const SDL_Color *palette, bool dungeon)
+{
+	TownRefInDungeon = dungeon && palette != nullptr && HaveTownPal.load(std::memory_order_acquire);
+	if (!TownRefInDungeon) return;
+	TownRefLevel = TownPal;
+	for (int i = 1; i < 128; ++i) {
+		TownRefLevel[i * 3] = palette[i].r;
+		TownRefLevel[i * 3 + 1] = palette[i].g;
+		TownRefLevel[i * 3 + 2] = palette[i].b;
+	}
+}
+
 void KeepBehind(const uint8_t *dst, unsigned n)
 {
 	if (TrackPlane == nullptr || TrackPlane != Plane.data() || TrackBase == nullptr) return;
@@ -6163,6 +6201,7 @@ void ForgetView(const Surface & /*out*/) { }
 void SetTileset(std::string_view /*name*/, int /*rows*/) { }
 void SetCycledColors(uint8_t /*first*/, uint8_t /*last*/) { }
 void SetLightTables(const uint8_t * /*tables*/, size_t /*size*/) { }
+void SetLevelColours(const SDL_Color * /*palette*/, bool /*dungeon*/) { }
 SpriteScope::SpriteScope(const Surface & /*out*/, Point /*position*/, ClxSprite /*clx*/, const uint8_t * /*drawTrn*/, bool /*local*/) { }
 SpriteScope::~SpriteScope() = default;
 std::vector<uint8_t> OutlineMask(const uint32_t * /*argb*/, int /*w*/, int /*h*/, int /*scale*/, bool /*skipShadow*/) { return {}; }
