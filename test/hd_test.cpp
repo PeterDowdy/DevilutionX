@@ -1350,13 +1350,17 @@ TEST(HdTest, AMonsterInDimLightKeepsAMinimumBrightnessWhenThePackAsks)
 
 TEST(HdTest, TheMinimumBrightnessFadesOutAtTheEdgeOfTheLight)
 {
-	// Full up to light level 11, then 3/4, 1/2, 1/4, and nothing at 15: what the game draws black at the edge of the light stays black
+	// Full up to light level 4, half at 5, nothing from 6 on (from there the fall-off follows 1997's light tables)
 	std::array<uint8_t, 256> dark {};
-	SDL_Surface *frame = DrawShadingScenario("minbrighthalf", "minbright a 0.25\n", dark.data(), true, {}, 13);
+	SDL_Surface *frame = DrawShadingScenario("minbrighthalf", "minbright a 0.25\n", dark.data(), true, {}, 5);
 	ASSERT_NE(frame, nullptr);
-	ExpectColor(At(frame, 9, 4), 15, 7, 7, "half of the minimum at level 13 (0.25 x 127/255 of the art)");
+	ExpectColor(At(frame, 9, 4), 15, 8, 8, "half of the minimum at level 5 (0.25 x 128/255 of the art)");
 	SDL_FreeSurface(frame);
-	frame = DrawShadingScenario("minbrightedge", "minbright a 0.25\n", dark.data(), true, {}, 15);
+	frame = DrawShadingScenario("minbrightedge", "minbright a 0.25\n", dark.data(), true, {}, 6);
+	ASSERT_NE(frame, nullptr);
+	ExpectColor(At(frame, 9, 4), 0, 0, 0, "black from level 6");
+	SDL_FreeSurface(frame);
+	frame = DrawShadingScenario("minbrightedge15", "minbright a 0.25\n", dark.data(), true, {}, 15);
 	ASSERT_NE(frame, nullptr);
 	ExpectColor(At(frame, 9, 4), 0, 0, 0, "black at level 15");
 	SDL_FreeSurface(frame);

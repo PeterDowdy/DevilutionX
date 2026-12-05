@@ -103,6 +103,7 @@ struct HdImage {
 	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
 	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: the art (reach) or outlineAlpha is in its block
 	std::vector<uint32_t> lumaHist;    ///< its opaque pixels' channels, 256 bins (LumaHistogram; made the first time a draw is graded by it)
+	std::vector<uint16_t> blockSum;    ///< per original pixel: the mean r+g+b of the opaque pixels of its block, 0xFFFF where none (BlockSums: local ArtMatch)
 	bool outlineSkipShadow = false;    ///< whether outlineAlpha excluded pure-black baked shadow pixels
 	bool shadowMarked = false;         ///< its baked shadow is marked (MarkedShadow): drawn opaque, told apart by shadowIndex / shadowMask
 	int16_t shadowIndex = -1;          ///< marked indexed art: the entry of ``colours`` the shadow's pixels use (now opaque black)
@@ -371,8 +372,9 @@ bool IsCycled(uint8_t source, uint8_t index)
  * "minbright a 0.20", or DEVILUTIONX_HD_MINBRIGHT="a:0.20" (the variable wins). After the grade of a monster's pixel, each channel is no darker than
  * the art's own (unlit) channel times the strength (0..1), so the art keeps its contrast and its colours, and a monster with dark art stays darker
  * than one with pale art. ("a" names the rule; anything else is off.)
- * The strength fades out with the light level the draw was lit with: full up to level 11, then 3/4, 1/2, 1/4, and none at 15 (the game draws it black),
- * so a monster at the edge of the light stays as black as it is. The game itself hides monsters on unlit tiles (IsTileLit), so nothing new is ever drawn.
+ * The strength fades out with the light level the draw was lit with: full up to level FloorFadeFrom (4), none from FloorFadeTo (6) on, linear between
+ * (Peter 2026-12-05: from about light 6 on the fall-off follows 1997, which is near black by 11; until 12-04 it was full to 11 and none at 15,
+ * which kept a 0.20 monster visible where 1997 draws black). DEVILUTIONX_HD_MINBRIGHT_FADE="from:to" overrides it ("11:15" = the old rule). The game itself hides monsters on unlit tiles (IsTileLit), so nothing new is ever drawn.
  * A draw through a TRN that isn't a light table (Infravision's red, Stone Curse's grey, a unique's colours) gets no floor: it would bring the art's
  * own colours back into the recolour.
  */
@@ -385,10 +387,14 @@ struct DrawOutlineInfo {
 std::unordered_map<uint32_t, DrawOutlineInfo> DrawOutlines; ///< by draw serial, colour and shadow mode of non-black/world HD-alpha outlines
 std::unordered_set<uint32_t> ChromaticLocalDraws;           ///< ShadeLocal draw serials that use a chromatic TRN recolour (keep per-channel grade)
 
+int FloorFadeFrom = 4;
+int FloorFadeTo = 6;
+
 uint8_t FloorWeightOfLevel(uint8_t level)
 {
-	if (level <= 11) return 255;
-	return level >= 15 ? 0 : static_cast<uint8_t>(255 - (level - 11) * 64);
+	if (level <= FloorFadeFrom) return 255;
+	if (level >= FloorFadeTo) return 0;
+	return static_cast<uint8_t>(255 - (level - FloorFadeFrom) * 255 / (FloorFadeTo - FloorFadeFrom));
 }
 /** Reference palette file -> HdImage::palette (under ImagesMutex), and how many there are. */
 std::unordered_map<std::string, uint32_t> PaletteKeys;
@@ -626,6 +632,32 @@ uint32_t Pixel(const HdImage &img, size_t i)
 	const size_t at = StoredAt(img, i);
 	if (at == SIZE_MAX) return 0;
 	return img.idx.empty() ? img.px[at] : img.colours[img.idx[at]];
+}
+
+/**
+ * BlockSums: per original pixel of art drawn at exactly Scale x its sprite, the mean r+g+b of its block's opaque pixels (0xFFFF: none), for the
+ * local grade's ArtMatch. Made on the main thread when such a draw starts (SpriteScope), before any frame that draws it is composed; kept after.
+ */
+void EnsureBlockSums(HdImage &img)
+{
+	if (!img.blockSum.empty() || !img.resident || img.loW <= 0 || img.loH <= 0 || img.w != img.loW * Scale || img.h != img.loH * Scale) return;
+	std::vector<uint16_t> sums(static_cast<size_t>(img.loW) * img.loH, 0xFFFF);
+	const int n = Scale;
+	for (int sy = 0; sy < img.loH; ++sy) {
+		for (int sx = 0; sx < img.loW; ++sx) {
+			uint32_t total = 0, count = 0;
+			for (int j = 0; j < n; ++j) {
+				for (int i = 0; i < n; ++i) {
+					const uint32_t c = PixelAt(img, sy * n + j, sx * n + i);
+					if ((c >> 24) < 128) continue;
+					total += ((c >> 16) & 0xFF) + ((c >> 8) & 0xFF) + (c & 0xFF);
+					++count;
+				}
+			}
+			if (count != 0) sums[static_cast<size_t>(sy) * img.loW + sx] = static_cast<uint16_t>(total / count);
+		}
+	}
+	img.blockSum = std::move(sums);
 }
 
 /** The channels of the art's opaque pixels (alpha 128 or more), 256 bins (three counts a pixel: the grade's line clamps each channel on its
@@ -2316,10 +2348,19 @@ struct LocalSums {
 		++n;
 	}
 
-	inline void AddAchromatic(SDL_Color c, const uint8_t *ref3)
+	uint64_t art = 0;   ///< the art's r+g+b over the pixels' blocks (ArtMatch), when artN == n
+	uint32_t artN = 0;
+	uint16_t arts[Most]; ///< each block's art r+g+b
+
+	inline void AddAchromatic(SDL_Color c, const uint8_t *ref3, uint16_t artSum = 0xFFFF)
 	{
 		const uint32_t lv = static_cast<uint32_t>(c.r) + c.g + c.b;
 		const uint32_t rv = static_cast<uint32_t>(ref3[0]) + ref3[1] + ref3[2];
+		if (artSum != 0xFFFF) {
+			art += artSum;
+			arts[artN] = artSum;
+			++artN;
+		}
 		live[0] += lv;
 		ref[0] += rv;
 		refs[n][0] = ref3[0];
@@ -2376,6 +2417,35 @@ struct LocalSums {
 					(predicted(mid) < target ? lo : hi) = mid;
 				}
 				g.offset = std::min<int32_t>(0, g.offset + static_cast<int32_t>(std::lround((lo + hi) / 2.0)));
+			}
+		}
+		if (ArtMatch && artN == n && art > 0 && refLuma > 0) {
+			// ArtMatch, locally: the art round the pixel keeps the share of its brightness the light left the 1997 pixels (the line's offset
+			// solved on the art's mean, no clamping counted; where no offset is dark enough, the slope)
+			// (each block taken as grey at its mean channel; channels clamp at black, as the grade does)
+			const double k = std::min(1.0, static_cast<double>(liveLuma) / static_cast<double>(refLuma));
+			const double target = k * static_cast<double>(art) / 3.0;
+			const auto predicted = [&](double sc, double add) {
+				double t = 0;
+				for (uint32_t i = 0; i < artN; ++i)
+					t += std::clamp(arts[i] / 3.0 * sc + add, 0.0, 255.0);
+				return t;
+			};
+			const double sc = g.factor / 65536.0;
+			if (predicted(sc, 0) < target) {
+				double lo = sc, hi = 1.0;
+				for (int i = 0; i < 12; ++i) {
+					const double mid = (lo + hi) / 2;
+					(predicted(mid, 0) < target ? lo : hi) = mid;
+				}
+				g = ChannelGrade::Line((lo + hi) / 2, 0);
+			} else {
+				double lo = -255.0, hi = 0.0;
+				for (int i = 0; i < 12; ++i) {
+					const double mid = (lo + hi) / 2;
+					(predicted(sc, mid) < target ? lo : hi) = mid;
+				}
+				g = ChannelGrade::Line(sc, (lo + hi) / 2);
 			}
 		}
 		return { g, g, g };
@@ -2498,7 +2568,13 @@ bool LocalGrade(const PixelProvenance *plane, const uint8_t *idx, int pitch, int
 				if (q.serial != serial || !Graded(q, idx[at])) continue;
 				const uint8_t shown = isMainPlane ? Src.ShownIndex(q, at, idx[at]) : idx[at];
 				if (IsCycled(q.source, shown)) continue;
-				s.AddAchromatic(live[shown], &RefOf(Images[q.image])[q.source * 3]);
+				const HdImage &qi = Images[q.image];
+				uint16_t artSum = 0xFFFF;
+				if (ArtMatch && !qi.blockSum.empty()) {
+					const int sx = qx - q.left, sy = qy - q.top;
+					if (sx >= 0 && sy >= 0 && sx < qi.loW && sy < qi.loH) artSum = qi.blockSum[static_cast<size_t>(sy) * qi.loW + sx];
+				}
+				s.AddAchromatic(live[shown], &RefOf(qi)[q.source * 3], artSum);
 			}
 		}
 		if (s.n == 0) return false;
@@ -4391,8 +4467,18 @@ void Init()
 		const size_t colon = text.find(':');
 		SetMinBright(text.substr(0, colon), colon == std::string::npos ? 0 : std::atof(text.c_str() + colon + 1));
 	}
+	FloorFadeFrom = 4;
+	FloorFadeTo = 6;
+	if (const char *fade = std::getenv("DEVILUTIONX_HD_MINBRIGHT_FADE"); fade != nullptr && *fade != '\0') {
+		const std::string text = fade;
+		const size_t colon = text.find(':');
+		if (colon != std::string::npos) {
+			FloorFadeFrom = std::clamp(std::atoi(text.c_str()), 0, 15);
+			FloorFadeTo = std::clamp(std::atoi(text.c_str() + colon + 1), FloorFadeFrom + 1, 16);
+		}
+	}
 	if (MinBright > 0)
-		LogInfo("HD: minimum brightness for monsters, {}", MinBright);
+		LogInfo("HD: minimum brightness for monsters, {} (full to light {}, none from {})", MinBright, FloorFadeFrom, FloorFadeTo);
 	if (const char *unload = std::getenv("DEVILUTIONX_HD_UNLOAD"); unload != nullptr && *unload != '\0') UnloadArt = std::atoi(unload) != 0;
 	CollectEvery = 30;
 	if (const char *every = std::getenv("DEVILUTIONX_HD_COLLECT_EVERY"); every != nullptr && *every != '\0') CollectEvery = static_cast<uint32_t>(std::max(1, std::atoi(every)));
@@ -5520,6 +5606,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 			return;
 		}
 		TrackShade = shade;
+		if (TrackShade == ShadeLocal && ArtMatch && image != 0) EnsureBlockSums(Images[image]); // (local ArtMatch: before any compose of this frame)
 		if (TrackShade == ShadeLocal && recoloured && out.surface == Target && TrackPlane == Plane.data() && image != 0 && TrackImage == image)
 			ChromaticLocalDraws.insert(TrackSerial);
 	}
