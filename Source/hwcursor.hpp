@@ -14,6 +14,7 @@
 #include <SDL_version.h>
 #endif
 
+#include "engine/render/hd.hpp"
 #include "options.h"
 #include "utils/log.hpp"
 #include "utils/sdl_compat.h"
@@ -27,6 +28,7 @@ namespace devilution {
 inline bool IsHardwareCursorEnabled()
 {
 #if SDL_VERSION_ATLEAST(2, 0, 0)
+	if (hd::HasCursorArt()) return false; // the HD pack draws the cursor (its art never reaches a hardware cursor)
 	return *GetOptions().Graphics.hardwareCursor && HardwareCursorSupported();
 #else
 	return false;

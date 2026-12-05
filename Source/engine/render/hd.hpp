@@ -393,6 +393,12 @@ void MarkBlend(const uint8_t *dst, const uint8_t *lit, unsigned n);
 /** Whether an HD pack is loaded. */
 bool Enabled();
 
+/**
+ * Whether the loaded pack has art for the game's cursor (objcurs frame 0, the hand): the hardware cursor is then left off (it is made from
+ * the 1x sprite and never shows the pack's art), so the cursor is drawn into the frame with its HD art like any sprite.
+ */
+bool HasCursorArt();
+
 /** Loads the pack PackPath names (DEVILUTIONX_HD_PACK, else diablo.ini's "HD Pack"), if any. */
 void Init();
 
@@ -601,6 +607,13 @@ void SetCycledColors(uint8_t first, uint8_t last);
  * draw; through any other TRN it is recoloured, and is graded locally (see the top of this file).
  */
 void SetLightTables(const uint8_t *tables, size_t size);
+
+/**
+ * The colours of the level being played (``palette``: its palette as loaded, before fades and gamma; ``levelType``: the dungeon type, 0 for
+ * the town). Art whose reference palette is town.pal takes the level type's colours 1..127 (the pack's lN_1.pal, else ``palette``) as its
+ * reference there: town.pal's are the town's own, unrelated colours.
+ */
+void SetLevelColours(const SDL_Color *palette, int levelType);
 
 /**
  * Tracks the pixels a CLX sprite draw writes (when it draws into the PalSurface). ``drawTrn``: the TRN the draw maps through. ``local``: the

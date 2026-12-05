@@ -42,6 +42,10 @@
 #include <SDL.h>
 #endif
 
+namespace devilution {
+std::expected<void, std::string> InitTRNForUniqueMonster(Monster &monster); // (monster.cpp; anim-audit)
+} // namespace devilution
+
 namespace devilution::hd_showcase {
 
 namespace {
@@ -64,6 +68,8 @@ bool ShowHero = false;
 bool KeepLight = false;
 bool KeepMonsters = false;       ///< "monster": the script's monster stays (frozen: the game doesn't run it)
 bool KeepObjects = false;        ///< "keep objects": the level's objects stay
+bool UseLightMap = false;        ///< anim-audit: "light"/"lightbox" set dLight from LightMap after every tick
+uint8_t LightMap[MAXDUNX][MAXDUNY] {};
 Monster *ShownMonster = nullptr; ///< the script's monster ("monster"), posed by "mpose"
 /** "hover": what the cursor is kept on, set again after every tick (CheckCursMove runs before the game logic, the draw after it) */
 struct Hover {
@@ -106,7 +112,8 @@ void ReadScript()
 /** Fully lit, nobody about: what the tiles look like, not the game. `hero` and `dim` keep the player and the game's own lighting. */
 void Settle()
 {
-	if (!KeepLight) std::memset(dLight, 0, sizeof(dLight));
+	if (UseLightMap) std::memcpy(dLight, LightMap, sizeof(dLight));
+	else if (!KeepLight) std::memset(dLight, 0, sizeof(dLight));
 	if (!ShowHero) std::memset(dPlayer, 0, sizeof(dPlayer));
 	if (KeepMonsters) { // the script's monster shows wherever it stands, as everything shows here (DrawMonsterHelper draws it only on a lit square)
 		for (int x = 0; x < MAXDUNX; ++x)
@@ -542,6 +549,59 @@ void AfterGameTick()
 #endif
 	} else if (command.verb == "invoff") {
 		invflag = false;
+	} else if (command.verb == "light" && !command.args.empty()) {
+		// anim-audit: light <n>: every square lit at light level n (0 full .. 15 black)
+		std::memset(LightMap, static_cast<uint8_t>(std::clamp(Int(command, 0), 0, 15)), sizeof(LightMap));
+		UseLightMap = true;
+		std::memcpy(dLight, LightMap, sizeof(dLight));
+	} else if (command.verb == "lightbox" && command.args.size() >= 5) {
+		// anim-audit: lightbox <x0> <y0> <x1> <y1> <n>: squares in the box (inclusive) at light level n
+		for (int x = std::max(Int(command, 0), 0); x <= std::min(Int(command, 2), MAXDUNX - 1); ++x)
+			for (int y = std::max(Int(command, 1), 0); y <= std::min(Int(command, 3), MAXDUNY - 1); ++y)
+				LightMap[x][y] = static_cast<uint8_t>(std::clamp(Int(command, 4), 0, 15));
+		UseLightMap = true;
+		std::memcpy(dLight, LightMap, sizeof(dLight));
+	} else if (command.verb == "infra" && !command.args.empty()) {
+		MyPlayer->_pInfraFlag = Int(command, 0) != 0;
+	} else if (command.verb == "mset" && command.args.size() >= 7) {
+		// anim-audit: mset <type> <unique|-1> <graphic> <frame> x y dir [x y dir ...]: those monsters, all of one type, frozen at that frame
+		std::memset(dMonster, 0, sizeof(dMonster));
+		ActiveMonsterCount = 0;
+		KeepMonsters = true;
+		ShownMonster = nullptr;
+		const auto type = static_cast<_monster_id>(Int(command, 0));
+		const int unique = Int(command, 1);
+		const auto graphic = static_cast<MonsterGraphic>(std::clamp(Int(command, 2), 0, 5));
+		const int frame = Int(command, 3);
+		const auto typeIndex = AddMonsterType(type, PLACE_SCATTER);
+		if (!typeIndex.has_value()) {
+			LogError("HD showcase: mset type {}: {}", Int(command, 0), typeIndex.error());
+		} else {
+			CMonster &monsterType = LevelMonsterTypes[*typeIndex];
+			if (monsterType.animData == nullptr) {
+				if (const auto loaded = InitMonsterGFX(monsterType); !loaded.has_value()) LogError("HD showcase: monster graphics: {}", loaded.error());
+			}
+			int placed = 0, posed = 0;
+			for (size_t i = 4; i + 2 < command.args.size() + 0 && i + 2 <= command.args.size() - 1; i += 3) {
+				const auto dir = static_cast<Direction>(Int(command, i + 2) & 7);
+				Monster *m = AddMonster({ Int(command, i), Int(command, i + 1) }, dir, *typeIndex, true);
+				if (m == nullptr) continue;
+				++placed;
+				if (ShownMonster == nullptr) ShownMonster = m;
+				if (unique >= 0) {
+					m->uniqueType = static_cast<UniqueMonsterType>(unique);
+					if (const auto trn = InitTRNForUniqueMonster(*m); !trn.has_value()) LogError("HD showcase: unique trn: {}", trn.error());
+				}
+				const AnimStruct &anim = monsterType.getAnimData(graphic);
+				if (anim.frames > 0 && anim.spritesForDirection(dir)) {
+					m->changeAnimationData(graphic, dir);
+					m->animInfo.currentFrame = static_cast<int8_t>(frame % anim.frames);
+					++posed;
+				}
+			}
+			LogInfo("HD showcase: mset {} u{} g{} f{} placed {} posed {} frames {}", Int(command, 0), unique, static_cast<int>(graphic), frame, placed, posed,
+			    monsterType.getAnimData(graphic).frames);
+		}
 	} else if (command.verb == "quit") {
 		diablo_quit(0);
 	} else {
