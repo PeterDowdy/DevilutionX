@@ -102,7 +102,7 @@ struct HdImage {
 	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
 	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: the art (reach) or outlineAlpha is in its block
-	std::vector<uint32_t> lumaHist;    ///< its opaque pixels by their mean channel, 256 bins (LumaHistogram; made the first time a draw is graded by it)
+	std::vector<uint32_t> lumaHist;    ///< its opaque pixels' channels, 256 bins (LumaHistogram; made the first time a draw is graded by it)
 	bool outlineSkipShadow = false;    ///< whether outlineAlpha excluded pure-black baked shadow pixels
 	bool shadowMarked = false;         ///< its baked shadow is marked (MarkedShadow): drawn opaque, told apart by shadowIndex / shadowMask
 	int16_t shadowIndex = -1;          ///< marked indexed art: the entry of ``colours`` the shadow's pixels use (now opaque black)
@@ -628,7 +628,8 @@ uint32_t Pixel(const HdImage &img, size_t i)
 	return img.idx.empty() ? img.px[at] : img.colours[img.idx[at]];
 }
 
-/** The art's opaque pixels (alpha 128 or more) by their mean channel, 256 bins: made once (its pixels must be loaded then), kept after. */
+/** The channels of the art's opaque pixels (alpha 128 or more), 256 bins (three counts a pixel: the grade's line clamps each channel on its
+ * own): made once (its pixels must be loaded then), kept after. */
 const std::vector<uint32_t> &LumaHistogram(HdImage &img)
 {
 	if (img.lumaHist.empty() && img.resident) {
@@ -637,7 +638,9 @@ const std::vector<uint32_t> &LumaHistogram(HdImage &img)
 			for (int u = 0; u < img.w; ++u) {
 				const uint32_t c = PixelAt(img, img.storedTop + r, u);
 				if ((c >> 24) < 128) continue;
-				++img.lumaHist[(((c >> 16) & 0xFF) + ((c >> 8) & 0xFF) + (c & 0xFF)) / 3];
+				++img.lumaHist[(c >> 16) & 0xFF];
+				++img.lumaHist[(c >> 8) & 0xFF];
+				++img.lumaHist[c & 0xFF];
 			}
 		}
 	}

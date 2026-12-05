@@ -1300,10 +1300,20 @@ TEST(HdTest, DimLightTakesTheSameBrightnessOffEveryColour)
 	std::array<uint8_t, 256> dim = Identity();
 	dim[Own] = OwnDim;
 	dim[Other] = OtherDim;
+	setenv("DEVILUTIONX_HD_ARTMATCH", "0", 1);
 	SDL_Surface *frame = DrawShadingScenario("shadedim", "", dim.data(), true);
+	unsetenv("DEVILUTIONX_HD_ARTMATCH");
 	ASSERT_NE(frame, nullptr);
 	ExpectColor(At(frame, 9, 4), FrontArt.r - 40, FrontArt.g - 40, FrontArt.b - 40, "40 darker");
 	ExpectColor(At(frame, 22, 4), FrontArt.r - 40, FrontArt.g - 40, FrontArt.b - 40, "40 darker, both halves alike");
+	SDL_FreeSurface(frame);
+
+	// ArtMatch (the default): the same line, its offset solved on the art, which keeps the share of its brightness the light left the 1997
+	// colours (here 30 off the art's channels: the art is darker than its reference colours, so the same 40 would take a larger share)
+	frame = DrawShadingScenario("shadedim", "", dim.data(), true);
+	ASSERT_NE(frame, nullptr);
+	ExpectColor(At(frame, 9, 4), FrontArt.r - 30, FrontArt.g - 30, FrontArt.b - 30, "the 1997 share, on the art");
+	ExpectColor(At(frame, 22, 4), FrontArt.r - 30, FrontArt.g - 30, FrontArt.b - 30, "the 1997 share, on the art, both halves alike");
 	SDL_FreeSurface(frame);
 }
 
@@ -1334,7 +1344,7 @@ TEST(HdTest, AMonsterInDimLightKeepsAMinimumBrightnessWhenThePackAsks)
 	dim[Other] = OtherDim;
 	frame = DrawShadingScenario("minbrightdim", "minbright a 0.25\n", dim.data(), true);
 	ASSERT_NE(frame, nullptr);
-	ExpectColor(At(frame, 9, 4), FrontArt.r - 40, FrontArt.g - 40, FrontArt.b - 40, "40 darker, above the minimum");
+	ExpectColor(At(frame, 9, 4), FrontArt.r - 30, FrontArt.g - 30, FrontArt.b - 30, "the 1997 share of the light (ArtMatch), above the minimum");
 	SDL_FreeSurface(frame);
 }
 
