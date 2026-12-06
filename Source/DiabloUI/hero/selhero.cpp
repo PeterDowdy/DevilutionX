@@ -18,6 +18,7 @@
 
 #include "DiabloUI/diabloui.h"
 #include "DiabloUI/dialogs.h"
+#include "DiabloUI/hero/hero_panels.hpp"
 #include "DiabloUI/multi/selgame.h"
 #include "DiabloUI/scrollbar.h"
 #include "DiabloUI/selok.h"
@@ -25,8 +26,13 @@
 #include "DiabloUI/ui_flags.hpp"
 #include "DiabloUI/ui_item.h"
 #include "controls/control_mode.hpp"
+#include "diablo.h"
 #include "engine/assets.hpp"
 #include "engine/point.hpp"
+#include "engine/render/hd.hpp"
+#include "engine/render/primitive_render.hpp"
+#include "engine/render/text_render.hpp"
+#include "engine/surface.hpp"
 #include "game_mode.hpp"
 #include "levels/gendung.h"
 #include "options.h"
@@ -34,7 +40,10 @@
 #include "tables/playerdat.hpp"
 #include "utils/enum_traits.h"
 #include "utils/format.hpp"
+#include "utils/is_of.hpp"
+#include "utils/display.h"
 #include "utils/language.h"
+#include "utils/sdl_compat.h"
 #include "utils/sdl_geometry.h"
 #include "utils/str_cat.hpp"
 #include "utils/ui_fwd.h"
@@ -78,6 +87,157 @@ void SelheroClassSelectorSelect(size_t value);
 void SelheroClassSelectorEsc();
 const char *SelheroGenerateName(HeroClass heroClass);
 
+/*
+ * Hero select panels (hero_panels.hpp): where the shown HD pack has a hero shot ("ui/heroselect/<class>.png") for every class the new-hero
+ * step lists, the step shows one tall panel per class side by side instead of the class list (Diablo's three classes; a Hellfire game lists
+ * the monk too, who has no shot, so it keeps the list). The list stays, hidden: it holds the focus and the choice, so Enter, Esc, the
+ * gamepad and the focus callbacks work as before; left/right move along the row, the mouse focuses the panel it hovers and chooses the one
+ * it clicks. DEVILUTIONX_HEROPANELS=0 keeps the list. The shots are loaded on entering the step and let go of when the screen closes.
+ */
+bool HeroPanels;          ///< the new-hero step shows the panels
+bool HeroPanelsNameStep;  ///< ... and is at the name entry, with the chosen class's panel
+std::size_t HeroPanelChosen;  ///< the panel chosen for the name entry
+std::size_t HeroPanelFocus;   ///< the panel the next new-hero step starts on (back from the name entry, a deep link)
+std::vector<HeroClass> HeroPanelClasses;
+std::vector<_uidefaultstats> HeroPanelStats;
+heropanels::Layout HeroPanelLayout;
+heropanels::NameLayout HeroPanelNameLayout;
+
+constexpr std::string_view HeroShotPrefix = "ui/heroselect/";
+constexpr uint8_t PanelFocusColor = 243; ///< ui_art/diablo.pal: (212, 176, 104), the menus' gold
+constexpr uint8_t PanelColor = 105;      ///< (80, 80, 72)
+
+std::string_view HeroClassKey(HeroClass heroClass)
+{
+	switch (heroClass) {
+	case HeroClass::Warrior: return "warrior";
+	case HeroClass::Rogue: return "rogue";
+	case HeroClass::Sorcerer: return "sorcerer";
+	case HeroClass::Monk: return "monk";
+	case HeroClass::Bard: return "bard";
+	case HeroClass::Barbarian: return "barbarian";
+	}
+	return "";
+}
+
+void ForgetHeroPanels()
+{
+	HeroPanels = false;
+	HeroPanelsNameStep = false;
+	hd::ForgetPackImages(HeroShotPrefix);
+}
+
+/** Whether the new-hero step shows panels for ``classes``: a shot for each in the shown pack. Loads the shots (they are shown next). */
+bool WantHeroPanels(const std::vector<HeroClass> &classes)
+{
+	const char *setting = SDL_getenv("DEVILUTIONX_HEROPANELS");
+	if (setting != nullptr && setting[0] == '0') return false;
+	if (classes.empty()) return false;
+	for (const HeroClass heroClass : classes) {
+		if (!hd::HasPackImage(heropanels::HeroShotPath(HeroClassKey(heroClass)))) return false;
+	}
+	return true;
+}
+
+/** One panel: the shot (HD, under whatever the 8-bit frame draws over it), its frame, the class's name and starting stats. */
+void RenderHeroPanel(const Surface &out, Rectangle rect, std::size_t index, bool focused)
+{
+	FillRect(out, rect.position.x, rect.position.y, rect.size.width, rect.size.height, 0);
+	hd::PackImageOptions options;
+	options.brightness = focused ? 256 : 150;
+	options.behind = true;
+	hd::DrawPackImage(out, heropanels::HeroShotPath(HeroClassKey(HeroPanelClasses[index])), rect, options);
+	UnsafeDrawBorder2px(out, rect, focused ? PanelFocusColor : PanelColor);
+
+	const Rectangle band = heropanels::TextBand(rect);
+	const Rectangle nameRect { band.position, { band.size.width, 33 } };
+	const PlayerData &playerData = GetPlayerDataForClass(HeroPanelClasses[index]);
+	DrawString(out, _(playerData.className), nameRect,
+	    { .flags = UiFlags::AlignCenter | UiFlags::FontSize30 | (focused ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver), .spacing = 3 });
+	if (focused)
+		DrawSelector(MakeSdlRect(nameRect.position.x, nameRect.position.y, nameRect.size.width, nameRect.size.height));
+
+	const _uidefaultstats &stats = HeroPanelStats[index];
+	const std::string_view labels[] = { _("Strength"), _("Magic"), _("Dexterity"), _("Vitality") };
+	const int values[] = { stats.strength, stats.magic, stats.dexterity, stats.vitality };
+	const int rowH = 14;
+	const int colW = band.size.width / 2;
+	const int statsY = nameRect.position.y + nameRect.size.height + 2;
+	const UiFlags statFlags = UiFlags::FontSize12 | UiFlags::AlignCenter | (focused ? UiFlags::ColorUiSilver : UiFlags::ColorUiSilverDark);
+	for (int i = 0; i < 4; ++i) {
+		const int x = band.position.x + (i % 2) * colW;
+		const int y = statsY + (i / 2) * rowH;
+		DrawString(out, StrCat(labels[i], " ", values[i]), Rectangle { { x, y }, { colW, rowH } }, { .flags = statFlags });
+	}
+}
+
+void RenderHeroPanels()
+{
+	SDL_FillSurfaceRect(DiabloUiSurface(), nullptr, 0);
+	const Surface out(DiabloUiSurface());
+	if (HeroPanelsNameStep) {
+		RenderHeroPanel(out, HeroPanelNameLayout.panel, HeroPanelChosen, true);
+		return;
+	}
+	for (std::size_t i = 0; i < HeroPanelLayout.panels.size(); ++i)
+		RenderHeroPanel(out, HeroPanelLayout.panels[i], i, i == SelectedItem);
+}
+
+/** The mouse on the panels: hovering focuses a panel, a click on it chooses it. */
+bool HeroPanelsEvent(SDL_Event &event)
+{
+	if (!HeroPanels || HeroPanelsNameStep) return false;
+	const bool motion = event.type == SDL_EVENT_MOUSE_MOTION;
+	if (!motion && !IsAnyOf(event.type, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP)) return false;
+	SDL_Event converted = event;
+	SDLC_ConvertEventToRenderCoordinates(renderer, &converted);
+	const Point point = motion ? Point { SDLC_EventMotionIntX(converted), SDLC_EventMotionIntY(converted) }
+	                           : Point { SDLC_EventButtonIntX(converted), SDLC_EventButtonIntY(converted) };
+	const std::optional<std::size_t> panel = heropanels::PanelAt(HeroPanelLayout, point);
+	if (!panel) return false;
+	if (motion) {
+		if (*panel != SelectedItem) UiFocusListItem(*panel);
+		return false; // the menu still tracks the mouse position
+	}
+	if (converted.button.button != SDL_BUTTON_LEFT) return false;
+	if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+		if (*panel != SelectedItem) UiFocusListItem(*panel);
+		UiFocusNavigationSelect();
+	}
+	return true;
+}
+
+/** DEVILUTIONX_UI_DEEPLINK (hero_panels.hpp DeepLink), applied once; DEVILUTIONX_UI_DEEPLINK_DUMP names an HD dump taken there, then quits. */
+struct {
+	bool read = false;
+	std::optional<heropanels::DeepLink> link;
+	uint32_t shownAt = 0;
+	bool dumped = false;
+} UiDeepLink;
+
+void ReadDeepLink()
+{
+	if (UiDeepLink.read) return;
+	UiDeepLink.read = true;
+	const char *text = SDL_getenv("DEVILUTIONX_UI_DEEPLINK");
+	if (text != nullptr) UiDeepLink.link = heropanels::ParseDeepLink(text);
+}
+
+/** Each frame of the screen: the deep link's dump once the fade-in is over, then quit. */
+void DeepLinkTick()
+{
+	if (UiDeepLink.shownAt == 0) return;
+	const char *dump = SDL_getenv("DEVILUTIONX_UI_DEEPLINK_DUMP");
+	if (dump == nullptr || dump[0] == '\0') return;
+	const uint32_t elapsed = SDL_GetTicks() - UiDeepLink.shownAt;
+	if (!UiDeepLink.dumped && elapsed > 1500) {
+		hd::RequestDump(dump);
+		UiDeepLink.dumped = true;
+	} else if (UiDeepLink.dumped && elapsed > 2500) {
+		diablo_quit(0);
+	}
+}
+
 void SelheroUiFocusNavigationYesNo()
 {
 	if (selhero_isSavegame)
@@ -86,6 +246,7 @@ void SelheroUiFocusNavigationYesNo()
 
 void SelheroFree()
 {
+	ForgetHeroPanels();
 	ArtBackground = std::nullopt;
 
 	vecSelHeroDialog.clear();
@@ -191,6 +352,45 @@ void SelheroListSelect(size_t value)
 			const PlayerData &playerData = GetPlayerDataForClass(heroClass);
 			vecSelHeroDlgItems.push_back(std::make_unique<UiListItem>(_(playerData.className), static_cast<int>(heroClass)));
 		}
+
+		HeroPanelClasses.clear();
+		HeroPanelStats.clear();
+		for (const auto &item : vecSelHeroDlgItems) {
+			HeroPanelClasses.push_back(static_cast<HeroClass>(item->m_value));
+			_uidefaultstats defaults;
+			gfnHeroStats(HeroPanelClasses.back(), &defaults);
+			HeroPanelStats.push_back(defaults);
+		}
+		const std::size_t focus = std::min(HeroPanelFocus, vecSelHeroDlgItems.size() - 1);
+		HeroPanelFocus = 0;
+		HeroPanelsNameStep = false;
+		HeroPanels = WantHeroPanels(HeroPanelClasses);
+		if (HeroPanels) {
+			const Size screen { gnScreenWidth, gnScreenHeight };
+			HeroPanelLayout = heropanels::LayOut(screen, HeroPanelClasses.size());
+			HeroPanelNameLayout = heropanels::LayOutNameEntry(screen, HeroPanelClasses.size());
+			HeroPanels = !HeroPanelLayout.panels.empty();
+		}
+		if (HeroPanels) {
+			vecSelDlgItems.clear(); // the title says it all
+			title = selhero_isMultiPlayer ? _("New Multi Player Hero").data() : _("New Single Player Hero").data();
+			vecSelDlgItems.push_back(std::make_unique<UiArtText>(&title, MakeSdlRect(HeroPanelLayout.title), UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
+			const Rectangle &first = HeroPanelLayout.panels.front();
+			auto list = std::make_unique<UiList>(vecSelHeroDlgItems, vecSelHeroDlgItems.size(), first.position.x, first.position.y, first.size.width, 26, UiFlags::AlignCenter | UiFlags::FontSize24 | UiFlags::ColorUiGold);
+			list->Hide(); // the panels show it
+			vecSelDlgItems.push_back(std::move(list));
+			vecSelDlgItems.push_back(std::make_unique<UiArtTextButton>(_("OK"), &UiFocusNavigationSelect, MakeSdlRect(HeroPanelLayout.ok), UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
+			vecSelDlgItems.push_back(std::make_unique<UiArtTextButton>(_("Cancel"), &UiFocusNavigationEsc, MakeSdlRect(HeroPanelLayout.cancel), UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
+			UiInitList(SelheroClassSelectorFocus, SelheroClassSelectorSelect, SelheroClassSelectorEsc, vecSelDlgItems, true, nullptr, nullptr, focus);
+			UiSetListHorizontal(true);
+			memset(&selhero_heroInfo.name, 0, sizeof(selhero_heroInfo.name));
+			selhero_heroInfo.saveNumber = pfile_ui_get_first_unused_save_num();
+			SelheroSetStats();
+			selhero_isSavegame = false;
+			return;
+		}
+		hd::ForgetPackImages(HeroShotPrefix); // the shots WantHeroPanels found before one was missing
+
 		if (vecSelHeroDlgItems.size() > 4)
 			itemH = 26;
 		const int itemY = static_cast<int>(246 + ((176 - std::min<size_t>(vecSelHeroDlgItems.size(), 6) * itemH) / 2));
@@ -205,7 +405,7 @@ void SelheroListSelect(size_t value)
 		const SDL_Rect rect3 = { (Sint16)(uiPosition.x + 429), (Sint16)(uiPosition.y + 429), 144, 35 };
 		vecSelDlgItems.push_back(std::make_unique<UiArtTextButton>(_("Cancel"), &UiFocusNavigationEsc, rect3, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
 
-		UiInitList(SelheroClassSelectorFocus, SelheroClassSelectorSelect, SelheroClassSelectorEsc, vecSelDlgItems, true);
+		UiInitList(SelheroClassSelectorFocus, SelheroClassSelectorSelect, SelheroClassSelectorEsc, vecSelDlgItems, true, nullptr, nullptr, focus);
 		memset(&selhero_heroInfo.name, 0, sizeof(selhero_heroInfo.name));
 		selhero_heroInfo.saveNumber = pfile_ui_get_first_unused_save_num();
 		SelheroSetStats();
@@ -301,9 +501,21 @@ void SelheroClassSelectorSelect(size_t value)
 
 	title = selhero_isMultiPlayer ? _("New Multi Player Hero").data() : _("New Single Player Hero").data();
 	memset(selhero_heroInfo.name, '\0', sizeof(selhero_heroInfo.name));
-	if (ShouldPrefillHeroName())
+	if (ShouldPrefillHeroName() || (UiDeepLink.link && UiDeepLink.link->step == heropanels::DeepLink::Step::Name))
 		strcpy(selhero_heroInfo.name, SelheroGenerateName(selhero_heroInfo.heroclass));
 	vecSelDlgItems.clear();
+	if (HeroPanels) {
+		// the chosen class's panel stays, the name field beside it
+		HeroPanelsNameStep = true;
+		HeroPanelChosen = value;
+		vecSelDlgItems.push_back(std::make_unique<UiArtText>(&title, MakeSdlRect(HeroPanelLayout.title), UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
+		vecSelDlgItems.push_back(std::make_unique<UiArtText>(_("Enter Name").data(), MakeSdlRect(HeroPanelNameLayout.label), UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
+		vecSelDlgItems.push_back(std::make_unique<UiEdit>(_("Enter Name"), selhero_heroInfo.name, 15, false, MakeSdlRect(HeroPanelNameLayout.edit), UiFlags::FontSize24 | UiFlags::ColorUiGold));
+		vecSelDlgItems.push_back(std::make_unique<UiArtTextButton>(_("OK"), &UiFocusNavigationSelect, MakeSdlRect(HeroPanelLayout.ok), UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
+		vecSelDlgItems.push_back(std::make_unique<UiArtTextButton>(_("Cancel"), &UiFocusNavigationEsc, MakeSdlRect(HeroPanelLayout.cancel), UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiGold));
+		UiInitList(nullptr, SelheroNameSelect, SelheroNameEsc, vecSelDlgItems);
+		return;
+	}
 	const SDL_Rect rect1 = { (Sint16)(uiPosition.x + 242), (Sint16)(uiPosition.y + 211), 365, 33 };
 	vecSelDlgItems.push_back(std::make_unique<UiArtText>(_("Enter Name").data(), rect1, UiFlags::AlignCenter | UiFlags::FontSize30 | UiFlags::ColorUiSilver, 3));
 
@@ -321,6 +533,7 @@ void SelheroClassSelectorSelect(size_t value)
 
 void SelheroClassSelectorEsc()
 {
+	ForgetHeroPanels();
 	vecSelDlgItems.clear();
 	vecSelHeroDlgItems.clear();
 
@@ -353,6 +566,7 @@ void SelheroNameSelect(size_t /*value*/)
 
 void SelheroNameEsc()
 {
+	if (HeroPanelsNameStep) HeroPanelFocus = HeroPanelChosen; // back on the panel that was chosen
 	SelheroListSelect(selhero_SaveCount);
 }
 
@@ -569,6 +783,38 @@ void selhero_List_Init()
 	}
 }
 
+namespace {
+
+/** Takes the screen where the deep link points (once). */
+void ApplyDeepLink()
+{
+	ReadDeepLink();
+	if (!UiDeepLink.link || UiDeepLink.shownAt != 0) return;
+	const heropanels::DeepLink link = *UiDeepLink.link;
+	SelheroListSelect(selhero_SaveCount); // the new-hero step, which lists the classes
+	std::size_t index = 0;
+	for (std::size_t i = 0; i < vecSelHeroDlgItems.size(); ++i) {
+		if (HeroClassKey(static_cast<HeroClass>(vecSelHeroDlgItems[i]->m_value)) == link.classKey) index = i;
+	}
+	if (index != 0) {
+		HeroPanelFocus = index;
+		SelheroListSelect(selhero_SaveCount);
+	}
+	if (link.step == heropanels::DeepLink::Step::Name) {
+		SelheroClassSelectorFocus(index);
+		SelheroClassSelectorSelect(index);
+	}
+	UiDeepLink.shownAt = std::max<uint32_t>(1, SDL_GetTicks());
+}
+
+} // namespace
+
+bool UiDeepLinkPending()
+{
+	ReadDeepLink();
+	return UiDeepLink.link.has_value() && UiDeepLink.shownAt == 0;
+}
+
 static void UiSelHeroDialog(
     bool (*fninfo)(bool (*fninfofunc)(_uiheroinfo *)),
     bool (*fncreate)(_uiheroinfo *),
@@ -600,13 +846,19 @@ static void UiSelHeroDialog(
 		} else {
 			SelheroListSelect(selhero_SaveCount);
 		}
+		ApplyDeepLink();
 
 		selhero_endMenu = false;
 		while (!selhero_endMenu && !selhero_navigateYesNo) {
 			UiClearScreen();
-			UiRenderItems(vecSelHeroDialog);
-			RenderDifficultyIndicators();
-			UiPollAndRender();
+			if (HeroPanels) {
+				RenderHeroPanels();
+			} else {
+				UiRenderItems(vecSelHeroDialog);
+				RenderDifficultyIndicators();
+			}
+			UiPollAndRender(HeroPanelsEvent);
+			DeepLinkTick();
 		}
 		SelheroFree();
 

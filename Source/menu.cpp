@@ -14,6 +14,7 @@
 #endif
 
 #include "DiabloUI/diabloui.h"
+#include "DiabloUI/hero/selhero.h"
 #include "DiabloUI/selok.h"
 #include "DiabloUI/settingsmenu.h"
 #include "engine/assets.hpp"
@@ -165,7 +166,7 @@ void mainmenu_loop()
 
 	do {
 		_mainmenu_selections menu = MAINMENU_NONE;
-		if (demo::IsRunning())
+		if (demo::IsRunning() || UiDeepLinkPending())
 			menu = MAINMENU_SINGLE_PLAYER;
 		else if (!UiMainMenuDialog(gszProductName, &menu, 30))
 			app_fatal(_("Unable to display mainmenu"));

@@ -831,6 +831,44 @@ public:
  */
 bool DrawPackIcon(const Surface &out, std::string_view packPath, Rectangle dest);
 
+/** How DrawPackImage composes a picture. */
+struct PackImageOptions {
+	/** Multiplies the picture's colour, 256 = as it is (a menu dims the pictures that do not have the focus). */
+	uint16_t brightness = 256;
+	/**
+	 * Composed only where the PalSurface pixel under it is the index ``key``: whatever the menu draws into the 8-bit frame over the picture's
+	 * rectangle in another colour (text, a frame, the cursor) stays on top of it. The menu clears the rectangle to ``key`` first.
+	 */
+	bool behind = false;
+	uint8_t key = 0;
+};
+
+/**
+ * DrawPackIcon for large menu pictures (the hero select panels, "ui/heroselect/<class>.png"): the picture is resampled once to the size it
+ * is shown at (``dest`` x the pack's scale) and kept beside it, so each frame composes one source pixel per HD pixel. Loaded on the first
+ * draw (or HasPackImage) and kept until ForgetPackImages.
+ */
+bool DrawPackImage(const Surface &out, std::string_view packPath, Rectangle dest, const PackImageOptions &options);
+
+/** Whether the shown pack has the picture ``packPath`` (loads it, as the first DrawPackImage would). False while HD art is off. */
+bool HasPackImage(std::string_view packPath);
+
+/** Lets go of the pack pictures whose path starts with ``prefix`` and of their resampled copies (a menu leaving its screen); how many. */
+size_t ForgetPackImages(std::string_view prefix);
+
+/** How many pack pictures (resampled copies included) under ``prefix`` are loaded now. */
+size_t PackImagesLoaded(std::string_view prefix);
+
+/** An ARGB8888 picture. */
+struct PackIconPixels {
+	int w = 0;
+	int h = 0;
+	std::vector<uint32_t> px;
+};
+
+/** ``src`` resampled to ``dstW`` x ``dstH``: each pixel the premultiplied mean of the source pixels it covers (DrawPackImage). */
+PackIconPixels ResamplePackPicture(const PackIconPixels &src, int dstW, int dstH);
+
 /**
  * Composes the HD frame from ``palSurface`` and draws it with ``renderer`` (when not null).
  * Returns false when the HD layer is off, so the caller presents as usual.

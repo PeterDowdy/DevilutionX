@@ -4480,6 +4480,97 @@ TEST(HdTest, DrawPackIconCompositesCrisplyAndFallsBackWhenMissing)
 	fs::remove_all(pack);
 }
 
+TEST(HdTest, ResamplePackPictureAveragesPremultiplied)
+{
+	// 4x2: an opaque red 2x2 block, then a block half transparent white, half opaque blue
+	hd::PackIconPixels src { 4, 2, { 0xFFFF0000U, 0xFFFF0000U, 0x00FFFFFFU, 0xFF0000FFU, 0xFFFF0000U, 0xFFFF0000U, 0x00FFFFFFU, 0xFF0000FFU } };
+	const hd::PackIconPixels half = hd::ResamplePackPicture(src, 2, 1);
+	ASSERT_EQ(half.w, 2);
+	ASSERT_EQ(half.h, 1);
+	ASSERT_EQ(half.px.size(), 2U);
+	EXPECT_EQ(half.px[0], 0xFFFF0000U);
+	// the transparent white adds no colour: pure blue at half alpha
+	EXPECT_EQ(half.px[1], 0x800000FFU);
+	// at the same size, the same picture (fully transparent pixels written as 0)
+	const hd::PackIconPixels same = hd::ResamplePackPicture(src, 4, 2);
+	const std::vector<uint32_t> want { 0xFFFF0000U, 0xFFFF0000U, 0, 0xFF0000FFU, 0xFFFF0000U, 0xFFFF0000U, 0, 0xFF0000FFU };
+	EXPECT_EQ(same.px, want);
+	EXPECT_TRUE(hd::ResamplePackPicture(src, 0, 2).px.empty());
+}
+
+TEST(HdTest, DrawPackImageGoesBehindTheMenuAndDims)
+{
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_pack_image_test";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	std::array<SDL_Color, 256> colors = Palette();
+	colors[255] = { 255, 255, 255, 255 };
+	colors[0] = { 0, 0, 0, 255 };
+	{
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		// a 32x32 shot (twice the HD size it is shown at), opaque (200, 100, 40) all over
+		const fs::path shotPath = pack / "ui/heroselect/warrior.png";
+		fs::create_directories(shotPath.parent_path());
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 32, 32, 32, SDL_PIXELFORMAT_ARGB8888);
+		for (int y = 0; y < 32; ++y) {
+			for (int x = 0; x < 32; ++x)
+				static_cast<uint32_t *>(s->pixels)[y * (s->pitch / 4) + x] = 0xFFC86428U;
+		}
+		IMG_SavePNG(s, shotPath.string().c_str());
+		SDL_FreeSurface(s);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 32, 16, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, BackgroundIndex);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	EXPECT_FALSE(hd::HasPackImage("ui/heroselect/monk.png"));
+	EXPECT_TRUE(hd::HasPackImage("ui/heroselect/warrior.png"));
+	// the menu clears the panel (index 0) and writes text into it (index 255 at (5, 5))
+	const SDL_Rect panel { 2, 2, 8, 8 };
+	SDL_FillRect(pal, &panel, 0);
+	static_cast<uint8_t *>(pal->pixels)[5 * pal->pitch + 5] = 255;
+	hd::PackImageOptions behind;
+	behind.behind = true;
+	EXPECT_TRUE(hd::DrawPackImage(out, "ui/heroselect/warrior.png", { { 2, 2 }, { 8, 8 } }, behind));
+	// a second, dimmed copy at (16, 2), not behind
+	hd::PackImageOptions dim;
+	dim.brightness = 128;
+	EXPECT_TRUE(hd::DrawPackImage(out, "ui/heroselect/warrior.png", { { 16, 2 }, { 8, 8 } }, dim));
+	hd::Present(nullptr, pal);
+
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+	ExpectColor(At(frame, 6, 6), 200, 100, 40, "the shot where the panel is clear");
+	ExpectColor(At(frame, 10, 10), 255, 255, 255, "the text drawn over the panel stays on top");
+	ExpectColor(At(frame, 2, 2), Background.r, Background.g, Background.b, "outside the panel");
+	ExpectColor(At(frame, 34, 6), 100, 50, 20, "half brightness");
+	ExpectColor(At(frame, 40, 10), 100, 50, 20, "half brightness, over the background too");
+	SDL_FreeSurface(frame);
+
+	// the shot and its copy resampled to 16x16 HD pixels are loaded until the screen lets go of them
+	EXPECT_EQ(hd::PackImagesLoaded("ui/heroselect/"), 2U);
+	EXPECT_GE(hd::ForgetPackImages("ui/heroselect/"), 2U);
+	EXPECT_EQ(hd::PackImagesLoaded("ui/heroselect/"), 0U);
+	// and load again when drawn again
+	EXPECT_TRUE(hd::DrawPackImage(out, "ui/heroselect/warrior.png", { { 2, 2 }, { 8, 8 } }, behind));
+	EXPECT_EQ(hd::PackImagesLoaded("ui/heroselect/"), 2U);
+	hd::Present(nullptr, pal);
+	hd::ForgetPackImages("ui/heroselect/");
+
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
 /** A pack with a monster's art (sprite/monsters/<name>/a, frame 0.0) and pillar 7 of tileset <name>; DEVILUTIONX_HD_PRELOAD ``preload``. */
 struct PreloadPack {
 	fs::path pack;
