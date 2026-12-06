@@ -98,3 +98,9 @@ while the town uses Tristram's pieces, else `town<id>`. The example's key is `ta
 * These change the wire format: `RemasterProtocol` is 3 (remaster builds of protocol 2 are refused at the join; stock DevilutionX
   never played with the remaster).
 * Every player must run the same mods (a town id the receiver does not know is ignored).
+* Multiplayer needs the mod **packed**: loose `*.lua`, `*.tsv` or `*.sol` files under a mods folder turn multiplayer off ("Cannot
+  play Multiplayer with overridden ... assets"). Put `risingsun.mpq` in the `mods` folder of the save/settings folder (where loose
+  mods go) and switch it on in the Mods settings (`[Mods] risingsun=1` in diablo.ini). With `BUILD_ASSETS_MPQ` (smpq installed)
+  the build makes it, as it makes `mods/hf.mpq`: `<build>/mods/risingsun.mpq` (`CMake/Mods.cmake`; the example is not built in: the game
+  lists it only once it is in that mods folder). Without smpq:
+  `cd mods/risingsun && smpq -A -M 1 -C BZIP2 -c ../../risingsun.mpq manifest.ini lua/mods/risingsun/init.lua levels/risingsun/*`.
