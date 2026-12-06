@@ -42,6 +42,8 @@ void SaveGameData(SaveWriter &saveWriter);
 void SaveGame();
 void SaveLevel(SaveWriter &saveWriter);
 std::expected<void, std::string> LoadLevel();
+/** @brief Whether the save holds the current level's state (a town other than Tristram may not be visited yet). */
+bool LevelSaveExists();
 std::expected<void, std::string> ConvertLevels(SaveWriter &saveWriter);
 void LoadStash();
 void SaveStash(SaveWriter &stashWriter);

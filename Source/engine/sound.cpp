@@ -55,6 +55,8 @@ bool gbSoundOn = true;
 namespace {
 
 SoundSample music;
+/** A town's own music (SetTownMusic), played for TMUSIC_TOWN; empty for the stock track. */
+std::string TownMusicPath;
 
 std::string GetMp3Path(const char *path)
 {
@@ -338,6 +340,14 @@ void music_stop()
 	sgnMusicTrack = NUM_MUSIC;
 }
 
+bool SetTownMusic(std::string_view path)
+{
+	if (TownMusicPath == path)
+		return false;
+	TownMusicPath = path;
+	return true;
+}
+
 void music_start(_music_id nTrack)
 {
 	const char *trackPath;
@@ -356,7 +366,13 @@ void music_start(_music_id nTrack)
 #else
 	const bool stream = true;
 #endif
-	if (!LoadAudioFile(trackPath, stream, music).has_value()) {
+	if (nTrack == TMUSIC_TOWN && !TownMusicPath.empty()) {
+		if (LoadAudioFile(TownMusicPath.c_str(), stream, music).has_value())
+			trackPath = nullptr;
+		else
+			LogError(LogCategory::Audio, "Town music {} could not be loaded; playing the town track", TownMusicPath);
+	}
+	if (trackPath != nullptr && !LoadAudioFile(trackPath, stream, music).has_value()) {
 		music_stop();
 		return;
 	}

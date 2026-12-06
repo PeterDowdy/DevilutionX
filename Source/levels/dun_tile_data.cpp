@@ -29,6 +29,7 @@
 #include "utils/endian_swap.hpp"
 #include "utils/log.hpp"
 #include "utils/status_macros.hpp"
+#include "utils/str_cat.hpp"
 
 namespace devilution {
 
@@ -104,10 +105,18 @@ std::unique_ptr<uint16_t[]> LoadMinData(size_t &tileCount)
 }
 
 /** The studio's name for the tileset LoadMinData loads (see pixel-hd-studio games/diablo/catalog.py). */
-std::string_view HdTilesetName()
+std::string HdTilesetName()
 {
 	switch (leveltype) {
-	case DTYPE_TOWN: return FindAsset("nlevels\\towndata\\town.min").ok() ? "hftown" : "town";
+	case DTYPE_TOWN: {
+		// A town of a mod: its own name, or Tristram's while it uses Tristram's pieces, else "town<id>" (TownAssets::hdTileset)
+		const TownConfig &town = GetActiveTownConfigForTileLoad();
+		if (!town.assets.hdTileset.empty())
+			return town.assets.hdTileset;
+		if (town.townId != TristramTownId && town.assets.pieceMinPath != GetTownRegistry().GetTown(TristramTownId).assets.pieceMinPath)
+			return StrCat("town", static_cast<int>(town.townId));
+		return FindAsset("nlevels\\towndata\\town.min").ok() ? "hftown" : "town";
+	}
 	case DTYPE_CATHEDRAL: return "l1";
 	case DTYPE_CATACOMBS: return "l2";
 	case DTYPE_CAVES: return "l3";

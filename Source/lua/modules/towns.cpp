@@ -9,6 +9,7 @@
 #include <sol/sol.hpp>
 
 #include "interfac.h"
+#include "levels/gendung.h"
 #include "levels/gendung_defs.hpp"
 #include "levels/town_data.h"
 #include "lua/metadoc.hpp"
@@ -34,6 +35,79 @@ std::optional<dungeon_type> ParseWarpGateString(std::string_view w)
 	if (w == "crypt")
 		return DTYPE_CRYPT;
 	return std::nullopt;
+}
+
+std::optional<TownEntryPoint> ParseTownEntry(const sol::table &entry)
+{
+	TownEntryPoint ep;
+	sol::optional<std::string> typeStr = entry["type"];
+	std::string type = typeStr.value_or("main");
+	if (type == "prev")
+		ep.entryType = ENTRY_PREV;
+	else if (type == "twarpdn")
+		ep.entryType = ENTRY_TWARPDN;
+	else if (type == "twarpup")
+		ep.entryType = ENTRY_TWARPUP;
+	else if (type == "townswitch")
+		ep.entryType = ENTRY_TOWNSWITCH;
+	else if (type == "main")
+		ep.entryType = ENTRY_MAIN;
+	else {
+		LogError("towns: unknown entries[].type '{}'", type);
+		return std::nullopt;
+	}
+	sol::optional<int> ex = entry["x"];
+	sol::optional<int> ey = entry["y"];
+	sol::optional<int> warpFrom = entry["warpFrom"];
+	sol::optional<int> fromTown = entry["fromTown"];
+	ep.viewPosition = { ex.value_or(75), ey.value_or(68) };
+	ep.warpFromLevel = fromTown.has_value() ? *fromTown : warpFrom.value_or(-1);
+	return ep;
+}
+
+std::optional<TownTrigger> ParseTownTrigger(const sol::table &t)
+{
+	TownTrigger tr;
+	sol::optional<int> tx = t["x"];
+	sol::optional<int> ty = t["y"];
+	tr.position = { tx.value_or(0), ty.value_or(0) };
+	if (!InDungeonBounds(tr.position)) {
+		LogError("towns: trigger at {}, {} is outside the map", tr.position.x, tr.position.y);
+		return std::nullopt;
+	}
+	if (sol::optional<std::string> label = t["label"])
+		tr.label = *label;
+	sol::optional<std::string> kindStr = t["kind"];
+	const std::string kind = kindStr.value_or("nextlevel");
+	if (kind == "townwarp") {
+		tr.msg = WM_DIABTOWNWARP;
+		sol::optional<int> lvl = t["level"];
+		tr.level = lvl.value_or(0);
+		sol::optional<std::string> warpStr = t["warp"];
+		if (warpStr.has_value() && !warpStr->empty()) {
+			std::optional<dungeon_type> gate = ParseWarpGateString(*warpStr);
+			if (!gate.has_value()) {
+				LogError("towns: unknown triggers[].warp '{}'", *warpStr);
+				return std::nullopt;
+			}
+			tr.warpGate = gate;
+		}
+	} else if (kind == "nextlevel") {
+		tr.msg = WM_DIABNEXTLVL;
+		tr.level = 0;
+	} else if (kind == "town") {
+		sol::optional<int> town = t["town"];
+		if (!town.has_value() || *town < static_cast<int>(TristramTownId) || *town > MaxTownId) {
+			LogError("towns: a town trigger needs town = 0..{}", MaxTownId);
+			return std::nullopt;
+		}
+		tr.msg = WM_DIABTOWNSWITCH;
+		tr.level = *town;
+	} else {
+		LogError("towns: unknown triggers[].kind '{}', expected nextlevel, townwarp or town", kind);
+		return std::nullopt;
+	}
+	return tr;
 }
 
 std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
@@ -67,7 +141,25 @@ std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 			townConfig.assets.microTileLen = static_cast<uint_fast8_t>(*v);
 		if (sol::optional<std::string> v = t["loadingScreen"])
 			townConfig.assets.loadingScreenPath = *v;
+		if (sol::optional<std::string> v = t["hdTileset"])
+			townConfig.assets.hdTileset = *v;
 	}
+
+	if (sol::optional<sol::table> automap = config["automap"]) {
+		sol::optional<std::string> path = (*automap)["path"];
+		sol::optional<int> ax = (*automap)["x"];
+		sol::optional<int> ay = (*automap)["y"];
+		townConfig.automapPath = path.value_or("");
+		townConfig.automapOrigin = { ax.value_or(0), ay.value_or(0) };
+	} else if (sol::optional<std::string> automapPath = config["automap"]) {
+		townConfig.automapPath = *automapPath;
+	}
+	if (sol::optional<std::string> music = config["music"])
+		townConfig.musicPath = *music;
+	if (sol::optional<int> fill = config["fillPiece"])
+		townConfig.fillPiece = static_cast<uint16_t>(*fill);
+	if (sol::optional<int> empty = config["emptyPiece"])
+		townConfig.emptyPiece = static_cast<uint16_t>(*empty);
 
 	if (sol::optional<sol::table> bounds = config["bounds"]) {
 		if (sol::optional<sol::table> min = (*bounds)["min"]) {
@@ -98,26 +190,8 @@ std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 
 	if (sol::optional<sol::table> entries = config["entries"]) {
 		for (const auto &kv : *entries) {
-			sol::table entry = kv.second.as<sol::table>();
-			TownEntryPoint ep;
-			sol::optional<std::string> typeStr = entry["type"];
-			std::string type = typeStr.value_or("main");
-			if (type == "prev")
-				ep.entryType = ENTRY_PREV;
-			else if (type == "twarpdn")
-				ep.entryType = ENTRY_TWARPDN;
-			else if (type == "twarpup")
-				ep.entryType = ENTRY_TWARPUP;
-			else if (type == "townswitch")
-				ep.entryType = ENTRY_TOWNSWITCH;
-			else
-				ep.entryType = ENTRY_MAIN;
-			sol::optional<int> ex = entry["x"];
-			sol::optional<int> ey = entry["y"];
-			sol::optional<int> warpFrom = entry["warpFrom"];
-			ep.viewPosition = { ex.value_or(75), ey.value_or(68) };
-			ep.warpFromLevel = warpFrom.value_or(-1);
-			townConfig.entries.push_back(ep);
+			if (std::optional<TownEntryPoint> ep = ParseTownEntry(kv.second.as<sol::table>()))
+				townConfig.entries.push_back(*ep);
 		}
 	}
 
@@ -154,34 +228,8 @@ std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 
 	if (sol::optional<sol::table> triggerList = config["triggers"]) {
 		for (const auto &kv : *triggerList) {
-			sol::table t = kv.second.as<sol::table>();
-			TownTrigger tr;
-			sol::optional<int> tx = t["x"];
-			sol::optional<int> ty = t["y"];
-			tr.position = { tx.value_or(0), ty.value_or(0) };
-			sol::optional<std::string> kindStr = t["kind"];
-			const std::string kind = kindStr.value_or("nextlevel");
-			if (kind == "townwarp") {
-				tr.msg = WM_DIABTOWNWARP;
-				sol::optional<int> lvl = t["level"];
-				tr.level = lvl.value_or(0);
-				sol::optional<std::string> warpStr = t["warp"];
-				if (warpStr.has_value() && !warpStr->empty()) {
-					std::optional<dungeon_type> gate = ParseWarpGateString(*warpStr);
-					if (!gate.has_value()) {
-						LogError("registerTown: unknown triggers[].warp '{}'", *warpStr);
-						continue;
-					}
-					tr.warpGate = gate;
-				}
-			} else if (kind == "nextlevel") {
-				tr.msg = WM_DIABNEXTLVL;
-				tr.level = 0;
-			} else {
-				LogError("registerTown: unknown triggers[].kind '{}', expected nextlevel or townwarp", kind);
-				continue;
-			}
-			townConfig.triggers.push_back(tr);
+			if (std::optional<TownTrigger> tr = ParseTownTrigger(kv.second.as<sol::table>()))
+				townConfig.triggers.push_back(*tr);
 		}
 	}
 
@@ -198,6 +246,9 @@ std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 			townConfig.portalPositions[slot] = { px.value_or(0), py.value_or(0) };
 			++slot;
 		}
+		// Fewer spots than players: the others take the given spots in turn (portals then share a square).
+		for (size_t i = slot; slot > 0 && i < NumTownPortalSlots; ++i)
+			townConfig.portalPositions[i] = townConfig.portalPositions[i % slot];
 	}
 
 	GetTownRegistry().RegisterTown(townConfig);
@@ -216,12 +267,59 @@ void LuaTravelToTown(int townId)
 		return;
 	}
 
-	if (gbIsMultiplayer) {
-		NetSendCmdTownTravel(0xFFFFFFFF, id);
+	if (MyPlayer == nullptr || MyPlayer->_pLvlChanging || MyPlayer->_pmode == PM_NEWLVL) {
+		LogError("towns.travel: the player is not in a game or already changing level");
 		return;
 	}
 
-	QueueTownSwitch(id);
+	// The local player alone, as on a walk-over town trigger (in multiplayer the others are told by CMD_NEWLVL).
+	StartNewLvl(*MyPlayer, WM_DIABTOWNSWITCH, id);
+}
+
+bool LuaAddTrigger(int townId, const sol::table &trigger)
+{
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId) {
+		LogError("towns.addTrigger: town id {} is out of range", townId);
+		return false;
+	}
+	std::optional<TownTrigger> tr = ParseTownTrigger(trigger);
+	if (!tr.has_value())
+		return false;
+	GetTownRegistry().AddTrigger(static_cast<uint8_t>(townId), *tr);
+	return true;
+}
+
+bool LuaMoveNpc(int townId, std::string_view role, int x, int y)
+{
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId || !ParseTownerRole(role).has_value() || !InDungeonBounds({ x, y })) {
+		LogError("towns.moveNpc: bad town id {}, role '{}' or square {}, {}", townId, role, x, y);
+		return false;
+	}
+	GetTownRegistry().PlaceNpc(static_cast<uint8_t>(townId), role, Point { x, y });
+	return true;
+}
+
+bool LuaRemoveNpc(int townId, std::string_view role)
+{
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId || !ParseTownerRole(role).has_value()) {
+		LogError("towns.removeNpc: bad town id {} or role '{}'", townId, role);
+		return false;
+	}
+	GetTownRegistry().PlaceNpc(static_cast<uint8_t>(townId), role, std::nullopt);
+	return true;
+}
+
+bool LuaAddEntry(int townId, const sol::table &entry)
+{
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId) {
+		LogError("towns.addEntry: town id {} is out of range", townId);
+		return false;
+	}
+	std::optional<TownEntryPoint> ep = ParseTownEntry(entry);
+	if (!ep.has_value())
+		return false;
+	GetTownRegistry().AddEntry(static_cast<uint8_t>(townId), *ep);
+	return true;
 }
 
 std::optional<uint8_t> LuaGetCurrentTown()
@@ -244,7 +342,7 @@ sol::table LuaTownsModule(sol::state_view &lua)
 
 	LuaSetDocFn(table, "register", "(config: table) -> integer|nil",
 	    "Registers a town from a config table. Returns its town id, or nil if townId is missing or out of range.\n"
-	    "Required townId: integer 1..255. Registering the same townId again replaces that town. 0 is reserved for Tristram.\n"
+	    "Required townId: integer 1..99. Registering the same townId again replaces that town. 0 is reserved for Tristram.\n"
 	    "Optional name: display name. Defaults to \"Town\".\n"
 	    "Optional assets: { dungeonCel, megaTile, min, specialCels, sol, palette, microTileLen } — paths for the tile gfx/palette.\n"
 	    "  microTileLen: sub-tile count per mega-tile (16 for town.cel, 10 for L1/L2/L3/L6 CEL, 12 for L4). Default: 16.\n"
@@ -252,9 +350,22 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "  Omitting palette uses levels\\towndata\\town.pal regardless of other assets.\n"
 	    "  loadingScreen: path without extension to the town's loading screen: <path>.cel (640x480), <path>.pal,\n"
 	    "  and optionally <path>w.clx for widescreen. Shown on new/loaded games in this town and on arriving in it.\n"
-	    "Optional triggers: array of tables with x, y, kind (\"nextlevel\" or \"townwarp\").\n"
+	    "  hdTileset: the HD pack's tileset name for this town's pillars (tile/<name>/...); default \"town\"/\"hftown\" with\n"
+	    "  Tristram's pieces, else \"town<id>\".\n"
+	    "Optional bounds: { min = { x, y }, max = { x, y } } — the squares the camera and automap keep to (default 10..84).\n"
+	    "Optional sectors: array of { path, x, y } — .dun files placed with their top-left at square x, y.\n"
+	    "Optional entries: array of { type, x, y, warpFrom?, fromTown? } — where a hero arrives: type \"main\" (new game,\n"
+	    "  respawn), \"prev\" (up from dungeon level 1), \"twarpup\" (up a town warp; warpFrom = dungeon level),\n"
+	    "  \"townswitch\" (from another town; fromTown = that town's id, omitted = from any town).\n"
+	    "Optional triggers: array of tables with x, y, kind (\"nextlevel\", \"townwarp\" or \"town\") and an optional label.\n"
 	    "For townwarp, set level (dungeon level) and warp (\"catacombs\", \"caves\", \"hell\", \"nest\", \"crypt\") for IsWarpOpen gating.\n"
-	    "Optional portals: up to four { x, y } tables for town portal spell positions (defaults match Tristram).\n"
+	    "For town, set town (the destination town id): standing on the square takes the hero there.\n"
+	    "Optional portals: up to eight { x, y } tables for town portal spell positions, one per player (defaults match\n"
+	    "  Tristram); with fewer, the other players take the given spots in turn.\n"
+	    "Optional automap: { path, x, y } — a .dun of automap tiles (as levels\\towndata\\automap.dun), placed at x, y.\n"
+	    "Optional music: path of the town's music track (default: the stock town music).\n"
+	    "Optional fillPiece, emptyPiece: the pieces (0-based .min entries) for squares outside the sectors (default 426) and\n"
+	    "  for a sector's empty tiles (default 218); a town with its own tileset names a solid blank piece of its own.\n"
 	    "Optional npcs: array of tables { role, x, y, name?, anim?, frames?, delay?, gossip? }.\n"
 	    "  role selects the behavior: smith, healer, deadguy, tavern, storyteller, drunk, witch, barmaid, boy, cow, farmer, girl, cowfarmer.\n"
 	    "  Omitted fields fall back to Tristram's data for that role. gossip is a list of speech ids such as \"TEXT_PEPIN2\".\n"
@@ -262,8 +373,24 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    LuaRegisterTown);
 
 	LuaSetDocFn(table, "travel", "(townId: integer)",
-	    "Travels to the town with this id.",
+	    "Takes the local player to the town with this id (as a town trigger does; others stay where they are).",
 	    LuaTravelToTown);
+
+	LuaSetDocFn(table, "addTrigger", "(townId: integer, trigger: table) -> boolean",
+	    "Adds a trigger (as in register's triggers) to a town, Tristram (0) included; kept when the town is registered again.",
+	    LuaAddTrigger);
+
+	LuaSetDocFn(table, "moveNpc", "(townId: integer, role: string, x: integer, y: integer) -> boolean",
+	    "Moves the NPC of this role (as in register's npcs) in a town, Tristram (0) included, to square x, y.",
+	    LuaMoveNpc);
+
+	LuaSetDocFn(table, "removeNpc", "(townId: integer, role: string) -> boolean",
+	    "Takes the NPC of this role out of a town, Tristram (0) included (e.g. to have it stand in another town).",
+	    LuaRemoveNpc);
+
+	LuaSetDocFn(table, "addEntry", "(townId: integer, entry: table) -> boolean",
+	    "Adds an entry point (as in register's entries) to a town, Tristram (0) included; kept when the town is registered again.",
+	    LuaAddEntry);
 
 	LuaSetDocFn(table, "current", "() -> integer|nil",
 	    "Returns the current town id, or nil if none is set.",

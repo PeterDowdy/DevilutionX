@@ -2763,6 +2763,7 @@ bool StartGame(bool bNewGame, bool bSinglePlayer)
 
 		if (bNewGame || !gbValidSaveFile) {
 			InitLevels();
+			MyPlayer->_pCurrentTownId = TristramTownId;
 			InitQuests();
 			InitPortals();
 			InitDungMsgs(*MyPlayer);
@@ -3351,7 +3352,9 @@ std::expected<void, std::string> LoadGameLevelTown(bool firstflag, lvl_entry lvl
 
 	IncProgress();
 
-	if (!firstflag && lvldir != ENTRY_LOAD && myPlayer._pLvlVisited[currlevel] && !gbIsMultiplayer)
+	// Every town is level 0: a town other than Tristram has saved state only once it was visited
+	if (!firstflag && lvldir != ENTRY_LOAD && myPlayer._pLvlVisited[currlevel] && !gbIsMultiplayer
+	    && (GetCurrentTownId() == TristramTownId || LevelSaveExists()))
 		RETURN_IF_ERROR(LoadLevel());
 	if (gbIsMultiplayer)
 		DeltaLoadLevel();
@@ -3501,6 +3504,9 @@ void LoadGameLevelCalculateCursor()
 
 std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 {
+	// A town with its own music: from one town to another the track changes although both play TMUSIC_TOWN
+	if (leveltype == DTYPE_TOWN && SetTownMusic(GetActiveTownConfigForTileLoad().musicPath) && sgnMusicTrack == TMUSIC_TOWN)
+		music_stop();
 	const _music_id neededTrack = GetLevelMusic(leveltype);
 
 	ClearFloatingNumbers();

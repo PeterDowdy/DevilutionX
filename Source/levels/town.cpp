@@ -25,7 +25,7 @@ namespace {
  * @param xi upper left destination
  * @param yy upper left destination
  */
-void FillSector(const char *path, int xi, int yy)
+void FillSector(const char *path, int xi, int yy, uint16_t emptyPiece)
 {
 	auto dunData = LoadFileInMem<uint16_t>(path);
 
@@ -35,10 +35,10 @@ void FillSector(const char *path, int xi, int yy)
 	for (WorldTileCoord j = 0; j < size.height; j++) {
 		int xx = xi;
 		for (WorldTileCoord i = 0; i < size.width; i++) {
-			int v1 = 218;
-			int v2 = 218;
-			int v3 = 218;
-			int v4 = 218;
+			int v1 = emptyPiece;
+			int v2 = emptyPiece;
+			int v3 = emptyPiece;
+			int v4 = emptyPiece;
 
 			const int tileId = Swap16LE(tileLayer[(j * size.width) + i]) - 1;
 			if (tileId >= 0) {
@@ -192,29 +192,32 @@ void InitTownPieces()
  */
 void DrlgTPass3()
 {
-	for (int yy = 0; yy < MAXDUNY; yy += 2) {
-		for (int xx = 0; xx < MAXDUNX; xx += 2) {
-			dPiece[xx][yy] = 426;
-			dPiece[xx + 1][yy] = 426;
-			dPiece[xx][yy + 1] = 426;
-			dPiece[xx + 1][yy + 1] = 426;
-		}
-	}
-
 	const TownConfig *config = GetCurrentTownConfig();
 	if (config == nullptr) {
 		LogError("DrlgTPass3: current town not registered");
 		return;
 	}
+
+	for (int yy = 0; yy < MAXDUNY; yy += 2) {
+		for (int xx = 0; xx < MAXDUNX; xx += 2) {
+			dPiece[xx][yy] = config->fillPiece;
+			dPiece[xx + 1][yy] = config->fillPiece;
+			dPiece[xx][yy + 1] = config->fillPiece;
+			dPiece[xx + 1][yy + 1] = config->fillPiece;
+		}
+	}
+
 	for (const auto &sector : config->sectors) {
-		FillSector(sector.filePath.c_str(), sector.x, sector.y);
+		FillSector(sector.filePath.c_str(), sector.x, sector.y, config->emptyPiece);
+	}
+
+	if (!config->automapPath.empty()) {
+		auto dunData = LoadFileInMem<uint16_t>(config->automapPath.c_str());
+		PlaceDunTiles(dunData.get(), config->automapOrigin);
 	}
 
 	const std::optional<uint8_t> currentTown = GetTownRegistry().GetCurrentTown();
 	if (currentTown.has_value() && *currentTown == TristramTownId) {
-		auto dunData = LoadFileInMem<uint16_t>("levels\\towndata\\automap.dun");
-		PlaceDunTiles(dunData.get(), { 0, 0 });
-
 		if (!IsWarpOpen(DTYPE_CATACOMBS)) {
 			dungeon[20][7] = 10;
 			dungeon[20][6] = 8;
@@ -253,7 +256,9 @@ void DrlgTPass3()
 		}
 	}
 
-	InitTownPieces();
+	// The tree-leaf specials belong to Tristram's pieces
+	if (config->assets.pieceMinPath == GetTownRegistry().GetTown(TristramTownId).assets.pieceMinPath)
+		InitTownPieces();
 }
 
 } // namespace

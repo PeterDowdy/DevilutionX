@@ -24,16 +24,20 @@ struct Portal {
 	int level;
 	dungeon_type ltype;
 	bool setlvl;
+	/** The town the portal's town end stands in (the town the hero came from when opening it); 0 is Tristram. */
+	uint8_t townId;
 };
 
 extern Portal Portals[MAXPORTAL];
 
 void InitPortals();
-void SetPortalStats(int i, bool o, Point position, int lvl, dungeon_type lvltype, bool isSetLevel);
+void SetPortalStats(int i, bool o, Point position, int lvl, dungeon_type lvltype, bool isSetLevel, uint8_t townId = 0);
 void AddPortalMissile(const Player &player, Point position, bool sync);
 void SyncPortals();
 void AddPortalInTown(const Player &player);
-void ActivatePortal(const Player &player, Point position, int lvl, dungeon_type lvltype, bool sp);
+void ActivatePortal(const Player &player, Point position, int lvl, dungeon_type lvltype, bool sp, uint8_t townId = 0);
+/** @brief Whether a player's open portal has its town end in the town the game is in. */
+bool PortalInCurrentTown(size_t portalIndex);
 void DeactivatePortal(const Player &player);
 bool PortalOnLevel(const Player &player);
 void RemovePortalMissile(const Player &player);

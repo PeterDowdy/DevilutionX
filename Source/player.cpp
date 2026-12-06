@@ -2028,6 +2028,16 @@ void Player::occupyTile(Point tilePosition, bool isMoving) const
 	dPlayer[tilePosition.x][tilePosition.y] = isMoving ? -id : id;
 }
 
+bool Player::isOnActiveLevel() const
+{
+	if (setlevel)
+		return isOnLevel(setlvlnum);
+	if (!isOnLevel(currlevel))
+		return false;
+	// Every town is level 0: a player is on this one when in the same town.
+	return currlevel != 0 || _pCurrentTownId == GetCurrentTownId();
+}
+
 bool Player::isLevelOwnedByLocalClient() const
 {
 	for (const Player &other : Players) {
@@ -2040,6 +2050,8 @@ bool Player::isLevelOwnedByLocalClient() const
 		if (other.plrlevel != this->plrlevel)
 			continue;
 		if (other.plrIsOnSetLevel != this->plrIsOnSetLevel)
+			continue;
+		if (!this->plrIsOnSetLevel && this->plrlevel == 0 && other._pCurrentTownId != this->_pCurrentTownId)
 			continue;
 		if (&other == MyPlayer && gbBufferMsgs != 0)
 			continue;
@@ -2959,6 +2971,11 @@ StartNewLvl(Player &player, interface_mode fom, int lvl)
 		break;
 	case WM_DIABRETOWN:
 		break;
+	case WM_DIABTOWNSWITCH:
+		// lvl is the destination town: every town is level 0
+		player.setLevel(0);
+		player._pCurrentTownId = static_cast<uint8_t>(lvl);
+		break;
 	default:
 		app_fatal("StartNewLvl");
 	}
@@ -2968,6 +2985,8 @@ StartNewLvl(Player &player, interface_mode fom, int lvl)
 		player._pInvincible = true;
 		SDL_Event event;
 		CustomEventToSdlEvent(event, fom);
+		if (fom == WM_DIABTOWNSWITCH)
+			event.user.data1 = reinterpret_cast<void *>(static_cast<uintptr_t>(lvl));
 		SDL_PushEvent(&event);
 		if (gbIsMultiplayer) {
 			NetSendCmdParam2(true, CMD_NEWLVL, fom, lvl);
@@ -3005,6 +3024,8 @@ void StartWarpLvl(Player &player, size_t pidx)
 	if (gbIsMultiplayer) {
 		if (!player.isOnLevel(0)) {
 			player.setLevel(0);
+			// The town end of the portal is in the town it was opened from
+			player._pCurrentTownId = Portals[pidx].townId;
 		} else {
 			if (Portals[pidx].setlvl)
 				player.setLevel(static_cast<_setlevels>(Portals[pidx].level));

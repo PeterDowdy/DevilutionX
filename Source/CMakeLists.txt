@@ -445,6 +445,7 @@ target_link_dependencies(libdevilutionx_dun_tile_data PUBLIC
   PRIVATE
   libdevilutionx_format_int
   libdevilutionx_sdl2_to_1_2_backports
+  libdevilutionx_strings
 )
 
 add_devilutionx_object_library(libdevilutionx_parse_dungeon_type

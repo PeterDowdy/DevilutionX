@@ -1040,7 +1040,12 @@ void LoadPortal(LoadHelper *file, int i)
 	pPortal->open = file->NextBool32();
 	pPortal->position.x = file->NextLE<int32_t>();
 	pPortal->position.y = file->NextLE<int32_t>();
-	pPortal->level = file->NextLE<int32_t>();
+	// The level, and the town the portal's town end is in in bits 8-15 (0 in saves from before towns: Tristram)
+	const auto levelAndTown = file->NextLE<int32_t>();
+	pPortal->level = levelAndTown & 0xFF;
+	pPortal->townId = static_cast<uint8_t>((levelAndTown >> 8) & 0xFF);
+	if (pPortal->townId > MaxTownId)
+		pPortal->townId = TristramTownId;
 	pPortal->ltype = static_cast<dungeon_type>(file->NextLE<int32_t>());
 	pPortal->setlvl = file->NextBool32();
 	if (!pPortal->setlvl)
@@ -1054,6 +1059,10 @@ void GetLevelNames(std::string_view prefix, char *out)
 	if (setlevel) {
 		suf = 's';
 		num = static_cast<uint8_t>(setlvlnum);
+	} else if (currlevel == 0 && GetCurrentTownId() != TristramTownId) {
+		// Every town is level 0; a town other than Tristram keeps its state under its own name ("tempt07")
+		suf = 't';
+		num = GetCurrentTownId();
 	} else {
 		suf = 'l';
 		num = currlevel;
@@ -1069,6 +1078,19 @@ void GetTempLevelNames(char *szTemp)
 void GetPermLevelNames(char *szPerm)
 {
 	return GetLevelNames("perm", szPerm);
+}
+
+bool LevelFileSaved()
+{
+	char szName[MaxMpqPathSize];
+	const std::optional<SaveReader> archive = OpenSaveArchive(gSaveNumber);
+	if (!archive)
+		return false;
+	GetTempLevelNames(szName);
+	if (archive->HasFile(szName))
+		return true;
+	GetPermLevelNames(szName);
+	return archive->HasFile(szName);
 }
 
 bool LevelFileExists(SaveWriter &archive)
@@ -1825,7 +1847,7 @@ void SavePortal(SaveHelper *file, int i)
 	file->WriteLE<uint32_t>(pPortal->open ? 1 : 0);
 	file->WriteLE<int32_t>(pPortal->position.x);
 	file->WriteLE<int32_t>(pPortal->position.y);
-	file->WriteLE<int32_t>(pPortal->level);
+	file->WriteLE<int32_t>(pPortal->level | (pPortal->townId << 8));
 	file->WriteLE<int32_t>(pPortal->setlvl ? pPortal->ltype : getHellfireLevelType(pPortal->ltype));
 	file->WriteLE<uint32_t>(pPortal->setlvl ? 1 : 0);
 }
@@ -2163,6 +2185,22 @@ std::expected<void, std::string> ConvertLevels(SaveWriter &saveWriter)
 		RETURN_IF_ERROR(LoadLevel(&levelConversionData));
 		SaveLevel(saveWriter, &levelConversionData);
 	}
+
+	// Towns other than Tristram (level 0 under their own names)
+	const uint8_t tmpTown = GetCurrentTownId();
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	for (const uint8_t townId : GetTownRegistry().GetTownIds()) {
+		if (townId == TristramTownId)
+			continue;
+		GetTownRegistry().SetCurrentTown(townId);
+		if (!LevelFileExists(saveWriter))
+			continue;
+		LevelConversionData levelConversionData;
+		RETURN_IF_ERROR(LoadLevel(&levelConversionData));
+		SaveLevel(saveWriter, &levelConversionData);
+	}
+	GetTownRegistry().SetCurrentTown(tmpTown);
 
 	setlevel = true; // Convert quest levels
 	for (auto &quest : Quests) {
@@ -2974,6 +3012,11 @@ void SaveLevel(SaveWriter &saveWriter)
 std::expected<void, std::string> LoadLevel()
 {
 	return LoadLevel(nullptr);
+}
+
+bool LevelSaveExists()
+{
+	return LevelFileSaved();
 }
 
 } // namespace devilution

@@ -849,13 +849,8 @@ public:
 
 	[[nodiscard]] uint32_t getNextExperienceThreshold() const;
 
-	/** @brief Checks if the player is on the same level as the local player (MyPlayer). */
-	bool isOnActiveLevel() const
-	{
-		if (setlevel)
-			return isOnLevel(setlvlnum);
-		return isOnLevel(currlevel);
-	}
+	/** @brief Checks if the player is on the same level as the local player (MyPlayer); in town, also in the same town. */
+	bool isOnActiveLevel() const;
 
 	/** @brief Checks if the player is on the corresponding level. */
 	bool isOnLevel(uint8_t level) const

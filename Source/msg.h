@@ -754,6 +754,11 @@ void delta_sync_monster(const TSyncMonster &monsterSync, uint8_t level);
 /** @brief Whether the monster was spawned after the level was made (golems, raised skeletons, ...), from the level delta. */
 bool DeltaIsSpawnedMonster(uint8_t level, size_t monsterId);
 uint8_t GetLevelForMultiplayer(const Player &player);
+/**
+ * @brief Multiplayer level ids above this are towns other than Tristram (TownMultiplayerLevelBase + town id): each town is
+ * level 0, but its items and the players in it are its own.
+ */
+constexpr uint8_t TownMultiplayerLevelBase = 128;
 bool IsValidLevelForMultiplayer(uint8_t level);
 bool IsValidLevel(uint8_t level, bool isSetLevel);
 void DeltaAddItem(int ii);

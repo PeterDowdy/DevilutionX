@@ -68,6 +68,8 @@ std::optional<std::string_view> RoleNameForShortName(std::string_view shortName)
  * Unknown roles and unknown gossip ids are logged and skipped.
  */
 std::vector<TownerDataEntry> ResolveTownerEntries(const TownConfig *config);
+/** @brief Applies the NPC moves and removals mods asked for in this town (TownRegistry::PlaceNpc) to its NPC list. */
+std::vector<TownerDataEntry> PlaceTownerEntries(std::vector<TownerDataEntry> entries, uint8_t townId);
 
 /**
  * @brief Translated menu name ("Talk to ...") of the towner with this role, or the towners.tsv default if not spawned.

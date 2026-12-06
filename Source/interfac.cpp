@@ -40,6 +40,7 @@
 #include "headless_mode.hpp"
 #include "hwcursor.hpp"
 #include "levels/town_data.h"
+#include "levels/trigs.h"
 #include "loadsave.h"
 #include "multi.h"
 #include "pfile.h"
@@ -508,6 +509,8 @@ void DoLoad(interface_mode uMsg, uint8_t destinationTownId)
 			loadResult = std::unexpected<std::string>("Unknown destination town");
 			break;
 		}
+		// The arrival spot is the destination's entry for the town left (TownConfig::GetEntryPoint)
+		TWarpFrom = GetCurrentTownId();
 		GetTownRegistry().SetCurrentTown(destinationTownId);
 
 		if (MyPlayer != nullptr)
@@ -623,7 +626,8 @@ void ProgressEventHandler(const SDL_Event &event, uint16_t modState)
 		IsProgress = false;
 
 		const Player &myPlayer = *MyPlayer;
-		NetSendCmdLocParam2(true, CMD_PLAYER_JOINLEVEL, myPlayer.position.tile, myPlayer.plrlevel, myPlayer.plrIsOnSetLevel ? 1 : 0);
+		// The town in the high byte of the level: every town is level 0 (msg.cpp OnPlayerJoinLevel)
+		NetSendCmdLocParam2(true, CMD_PLAYER_JOINLEVEL, myPlayer.position.tile, myPlayer.plrlevel | (myPlayer._pCurrentTownId << 8), myPlayer.plrIsOnSetLevel ? 1 : 0);
 		DelayPlrMessages(SDL_GetTicks() - ProgressEventHandlerState.loadStartedAt);
 
 		if (gbSomebodyWonGameKludge && myPlayer.isOnLevel(16) && !DiabloDeathKeepsPlayersInGame()) {

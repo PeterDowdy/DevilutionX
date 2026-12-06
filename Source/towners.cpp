@@ -896,6 +896,27 @@ std::vector<TownerDataEntry> ResolveTownerEntries(const TownConfig *config)
 	return result;
 }
 
+/** @brief The NPCs of a town after what mods moved or removed (TownRegistry::PlaceNpc). */
+std::vector<TownerDataEntry> PlaceTownerEntries(std::vector<TownerDataEntry> entries, uint8_t townId)
+{
+	for (const TownNpcPlacement &placement : GetTownRegistry().GetNpcPlacements(townId)) {
+		const std::optional<_talker_id> type = ParseTownerRole(placement.role);
+		if (!type.has_value()) {
+			LogError("Town NPC placement: unknown role '{}'", placement.role);
+			continue;
+		}
+		if (!placement.position.has_value()) {
+			std::erase_if(entries, [&](const TownerDataEntry &e) { return e.type == *type; });
+			continue;
+		}
+		for (TownerDataEntry &entry : entries) {
+			if (entry.type == *type)
+				entry.position = *placement.position;
+		}
+	}
+	return entries;
+}
+
 Towner *GetTowner(_talker_id type)
 {
 	for (Towner &towner : Towners) {
@@ -928,7 +949,7 @@ void InitTowners()
 	CowSprites.emplace(LoadCelSheet("towners\\animals\\cow", 128));
 
 	// Entries must outlive the towners: Towner::name may point into them.
-	ActiveTownerEntries = ResolveTownerEntries(GetCurrentTownConfig());
+	ActiveTownerEntries = PlaceTownerEntries(ResolveTownerEntries(GetCurrentTownConfig()), GetCurrentTownId());
 
 	SetTalkingTowner(std::nullopt);
 	Towners.clear();

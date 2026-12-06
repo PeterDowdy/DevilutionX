@@ -644,6 +644,8 @@ void InitLevels()
 	// mod-registered towns persist across new games and are re-populated by the
 	// Lua runtime at mod load time.
 	InitializeTristram();
+	// A new game starts in Tristram
+	GetTownRegistry().SetCurrentTown(TristramTownId);
 	currlevel = 0;
 	leveltype = DTYPE_TOWN;
 	setlevel = false;
