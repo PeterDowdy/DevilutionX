@@ -42,6 +42,14 @@
  * without the rounding to the palette. Before this the pair (art, blended index) entered the grades: art of colours of its own (anything not
  * the 1997 palette) came out speckled yellow and purple, and the wall drawn whole, not see-through. A pixel blended over a blended pixel keeps
  * that one as its art drawn opaque (one layer deep).
+ *
+ * See-through boxes (Tint): a dialogue's backdrop (a store, a towner's or a quest's text, the help, chat, messages, the score board, the info
+ * boxes, the minimap) is no art, only the pixels behind it blended half with a colour (black: paletteTransparencyLookup[0], once or a few
+ * times over). The index it writes held nothing the layer drew, so the box showed the 1997 picture, darkened, over the HD one. Such a pixel
+ * keeps what was behind it (as a blended one does) and how often the box went over it (``light``); it is composed as the HD block of what was
+ * behind, blended half with the box's colour (``source``) that many times. A draw over the box (its text, a sprite) keeps the box as what is
+ * behind it, and the box's own behind one layer further (as for free silhouettes), so art transparent there still shows the darkened HD
+ * picture. Without a pack, or on any other surface, the game's pixels are written exactly as before.
  *   - "minbright a <0..1>" in hd.txt (or DEVILUTIONX_HD_MINBRIGHT="a:<0..1>") keeps monsters readable in dim light: after the grade, no channel
  *     of a monster's art is darker than its own unlit value times that strength. It fades out over light levels 12-15, so a monster lit to
  *     black stays black. Off without the line.
@@ -254,7 +262,8 @@ struct PixelProvenance {
 	uint8_t under : 1;   ///< drawn as foliage (TrackUnder): ground cover, which effect layers stay on top of
 	uint8_t shade : 2;   ///< how the art is graded (see the top of this file): 0 per draw, 1 over the pixels of its draw nearby, 2 per pixel,
 	                     ///< 3 by light level (pillars)
-	uint8_t light : 4;   ///< the light level the game lit the pixel with (0 full light .. 15 dark), where the draw knows it (pillars)
+	uint8_t light : 4;   ///< the light level the game lit the pixel with (0 full light .. 15 dark), where the draw knows it (pillars);
+	                     ///< for a see-through box's pixel (Tint): how many times the box went over it
 	uint8_t blend : 1;   ///< drawn half over what was behind it (see "See-through" at the top of this file; MarkBlend)
 	uint8_t outline : 1; ///< drawn with an HD-alpha outline around the art (text outlines; OutlineScope)
 	uint32_t serial;     ///< which draw wrote the pixel
@@ -389,6 +398,13 @@ inline void BeforeBlend(const uint8_t *dst, unsigned n)
 
 /** The ``n`` pixels at ``dst`` just marked were blended (see BeforeBlend); ``lit``: the index each would have been drawn as opaque. */
 void MarkBlend(const uint8_t *dst, const uint8_t *lit, unsigned n);
+
+/**
+ * Blends the pixels of ``rect`` (in ``out``'s coordinates, inside it) half with the colour ``color``, ``lut`` being paletteTransparencyLookup[color],
+ * as a see-through box without art draws them (DrawHalfTransparentRectTo), and keeps the HD picture under them (see "See-through boxes" at the
+ * top of this file). False, having written nothing, when ``out`` isn't the PalSurface or no pack is loaded: the caller blends as before.
+ */
+bool Tint(const Surface &out, Rectangle rect, uint8_t color, const uint8_t *lut);
 
 /** Whether an HD pack is loaded. */
 bool Enabled();

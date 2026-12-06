@@ -24,6 +24,7 @@
 #include "engine/clx_sprite.hpp"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/hd_archive.hpp"
+#include "engine/render/primitive_render.hpp"
 #include "engine/surface.hpp"
 #include "utils/palette_blending.hpp"
 #include "utils/png.h"
@@ -367,6 +368,73 @@ TEST(HdTest, ASeeThroughDrawOverAFreeSilhouetteKeepsWhatWasBehindTheSilhouette)
 	ExpectColor(At(frame, 35, 11), BackArt.r, BackArt.g, BackArt.b, "the hole, its last pixel");
 	ExpectColor(At(frame, 32, 10), (BackArt.r + FrontArt.r) / 2, (BackArt.g + FrontArt.g) / 2, (BackArt.b + FrontArt.b) / 2,
 	    "beside the hole: half the back art over the front art");
+	SDL_FreeSurface(frame);
+	SDL_FreeSurface(pal);
+}
+
+/** ``art`` blended half with ``box`` ``times`` times over, per channel as the HD layer does (BlendColors: (a + b) / 2, rounded down). */
+SDL_Color Boxed(SDL_Color art, SDL_Color box, int times)
+{
+	for (int i = 0; i < times; ++i)
+		art = { static_cast<uint8_t>((art.r + box.r) / 2), static_cast<uint8_t>((art.g + box.g) / 2), static_cast<uint8_t>((art.b + box.b) / 2), 255 };
+	return art;
+}
+
+TEST(HdTest, ASeeThroughBoxDarkensTheHdPictureNotThe1997One)
+{
+	// A dialogue's backdrop (a store, a towner's text, the help) is no art: DrawHalfTransparentRectTo blends what is under it with black. Its
+	// pixels held nothing the layer drew, so the box showed the 1997 picture, darkened, instead of the HD one
+	SDL_Surface *pal = nullptr;
+	std::array<uint8_t, 2> under {};
+	SDL_Surface *frame = DrawFreeScenario("tint", true, 60, &pal, [&under](SDL_Surface *s) {
+		under = { static_cast<uint8_t *>(s->pixels)[5 * s->pitch + 9], static_cast<uint8_t *>(s->pixels)[5 * s->pitch + 18] };
+		const Surface out(s);
+		DrawHalfTransparentRectTo(out, 8, 4, 4, 4);           // over the first sprite, once
+		for (int i = 0; i < 3; ++i)
+			DrawHalfTransparentRectTo(out, 16, 4, 4, 4);       // over the second, three times (the info boxes)
+		DrawHalfTransparentRectTo(out, 24, 4, 2, 2, Unique); // a box of a colour (the party panel's red) over nothing drawn in HD
+		static_cast<uint8_t *>(s->pixels)[7 * s->pitch + 11] = Own; // a draw without HD over the box (its text)
+	});
+	ASSERT_NE(frame, nullptr);
+	const std::array<SDL_Color, 256> colors = Palette();
+	const SDL_Color black = colors[0];
+	EXPECT_EQ(static_cast<uint8_t *>(pal->pixels)[5 * pal->pitch + 9], paletteTransparencyLookup[0][under[0]]) << "the PalSurface as without HD";
+	EXPECT_EQ(static_cast<uint8_t *>(pal->pixels)[5 * pal->pitch + 18], paletteTransparencyLookup[0][paletteTransparencyLookup[0][paletteTransparencyLookup[0][under[1]]]])
+	    << "the PalSurface as without HD, three boxes";
+	SDL_Color c = Boxed(FrontArt, black, 1);
+	ExpectColor(At(frame, 18, 10), c.r, c.g, c.b, "the HD art under the box, darkened");
+	ExpectColor(At(frame, 16, 8), c.r, c.g, c.b, "the art a free silhouette adds, under the box");
+	c = Boxed(FrontArt, black, 3);
+	ExpectColor(At(frame, 32, 10), c.r, c.g, c.b, "the HD art under three boxes");
+	c = Boxed(BackArt, black, 3);
+	ExpectColor(At(frame, 34, 10), c.r, c.g, c.b, "the back art in the front sprite's hole, under three boxes");
+	c = Boxed(Background, colors[Unique], 1);
+	ExpectColor(At(frame, 48, 8), c.r, c.g, c.b, "a box of a colour over a pixel without HD");
+	const SDL_Color own = colors[Own];
+	ExpectColor(At(frame, 22, 14), own.r, own.g, own.b, "a draw without HD over the box shows as drawn");
+	ExpectColor(At(frame, 24, 8), Background.r, Background.g, Background.b, "beside the box");
+	SDL_FreeSurface(frame);
+	SDL_FreeSurface(pal);
+}
+
+TEST(HdTest, ArtDrawnOverASeeThroughBoxShowsTheDarkenedHdPictureWhereItIsTransparent)
+{
+	// What is drawn over a dialogue's box (a sprite of its own, the cursor's item) keeps the box as what is behind it, and the box what was
+	// behind the box: where that art is transparent, the darkened HD picture shows, not the 1997 one
+	SDL_Surface *pal = nullptr;
+	static std::vector<uint8_t> over;
+	over = Sprite();
+	SDL_Surface *frame = DrawFreeScenario("tintover", true, 68, &pal, [](SDL_Surface *s) {
+		const Surface out(s);
+		DrawHalfTransparentRectTo(out, 8, 4, 4, 4);
+		hd::RegisterSpriteList("tintover\\Front.CL2", 0, ClxSpriteList { over.data() }); // the front art: a hole at lo (9, 5)
+		ClxDraw(out, { 8, 7 }, ClxSpriteList { over.data() }[0]);
+	});
+	ASSERT_NE(frame, nullptr);
+	const SDL_Color c = Boxed(FrontArt, Palette()[0], 1);
+	ExpectColor(At(frame, 18, 10), c.r, c.g, c.b, "the hole: the first sprite's art under the box, darkened");
+	ExpectColor(At(frame, 19, 11), c.r, c.g, c.b, "the hole, its last pixel");
+	ExpectColor(At(frame, 16, 8), FrontArt.r, FrontArt.g, FrontArt.b, "the art drawn over the box");
 	SDL_FreeSurface(frame);
 	SDL_FreeSurface(pal);
 }

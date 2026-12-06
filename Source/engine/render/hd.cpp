@@ -432,6 +432,12 @@ bool Stale(const PixelProvenance &p, int x, int y)
 	return x >= ViewX0 && x < ViewX1 && y >= ViewY0 && y < ViewY1 && static_cast<int32_t>(p.serial - SceneSerial) <= 0;
 }
 
+/** Whether ``p``, the provenance of a pixel that holds ``index``, is a see-through box's (Tint) that still shows: what was behind it is kept. */
+bool IsTint(const PixelProvenance &p, uint8_t index)
+{
+	return p.blend != 0 && p.image == 0 && p.written == index;
+}
+
 /** The effect layer of a sprite drawn into the game view since NewScene: composed over the frame (ComposeOverlays). */
 struct Overlay {
 	uint32_t fx;
@@ -2004,11 +2010,11 @@ void CommitBehind()
 			const size_t at = rowAt + x;
 			PixelProvenance behind = savedProv[x - Free.x0];
 			uint8_t index = savedIdx[x - Free.x0];
-			if (behind.blend != 0) { // a blended pixel behind: its art as drawn opaque (one layer deep), as KeepBehind keeps it
+			if (behind.blend != 0 && !IsTint(behind, index)) { // a blended pixel behind: its art as drawn opaque (one layer deep), as KeepBehind keeps it
 				if (behind.image != 0 && behind.written == index && haveBlendLit && at < BlendLit.size()) index = behind.written = BlendLit[at];
 				behind.blend = 0;
 			}
-			if (behind.free != 0 && haveBehind2) {
+			if ((behind.free != 0 || behind.blend != 0) && haveBehind2) { // (a see-through box behind keeps its own behind: Tint)
 				Behind2Idx[at] = BehindIdx[at];
 				Behind2Prov[at] = BehindProv[at];
 			}
@@ -2514,13 +2520,14 @@ void PrepareRows(SDL_Surface *pal, int y0, int y1, BandSums *sums)
 		for (int x = 0; x < pal->w; ++x) {
 			const size_t at = static_cast<size_t>(y) * pal->pitch + x;
 			const PixelProvenance &p = plane[at];
-			if (p.image == 0) continue;
+			const bool tint = p.image == 0 && IsTint(p, pixels[at]) && !s.Stale(p, x, y); // (a see-through box: what shows under it)
+			if (p.image == 0 && !tint) continue;
 			const bool blended = p.blend != 0 && s.Blended(p, at);
-			add(p, pixels[at], blended ? s.blendLit[at] : pixels[at]);
+			if (!tint) add(p, pixels[at], blended ? s.blendLit[at] : pixels[at]);
 			// what shows behind a free silhouette, or half behind a blended pixel that still shows, is graded as its own draw
-			if (haveBehind && (p.free != 0 || (blended && p.written == pixels[at])) && !s.Stale(behindProv[at], x, y)) {
+			if (haveBehind && (p.free != 0 || tint || (blended && p.written == pixels[at])) && !s.Stale(behindProv[at], x, y)) {
 				add(behindProv[at], behindIdx[at], behindIdx[at]);
-				if (haveBehind2 && behindProv[at].free != 0 && !s.Stale(behind2Prov[at], x, y))
+				if (haveBehind2 && (behindProv[at].free != 0 || IsTint(behindProv[at], behindIdx[at])) && !s.Stale(behind2Prov[at], x, y))
 					add(behind2Prov[at], behind2Idx[at], behind2Idx[at]);
 			}
 		}
@@ -3067,6 +3074,18 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	return true;
 }
 
+/** The ``count`` pixels at ``block`` blended half with ``c``, ``times`` times over (a see-through box, Tint; per channel as BlendColors). */
+void TintBlock(uint32_t *block, int count, SDL_Color c, int times)
+{
+	const uint32_t tint = (static_cast<uint32_t>(c.r) << 16) | (c.g << 8) | c.b;
+	for (int i = 0; i < count; ++i) {
+		uint32_t a = block[i] & 0xFFFFFFU;
+		for (int k = 0; k < times; ++k)
+			a = (a & tint) + (((a ^ tint) & 0xFEFEFEU) >> 1);
+		block[i] = 0xFF000000U | a;
+	}
+}
+
 void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frameStride)
 {
 	const int w = pal->w;
@@ -3096,6 +3115,17 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 		const uint8_t behind = Src.behindIdx[at];
 		const SDL_Color bc = live[behind];
 		const PixelProvenance &bp = Src.behind[at];
+		if (haveBehind2 && IsTint(bp, behind) && !Src.Stale(bp, x, y)) { // a see-through box behind: its own behind, darkened (Tint)
+			const uint8_t b2 = Src.behind2Idx[at];
+			const SDL_Color b2c = live[b2];
+			const PixelProvenance &bp2 = Src.behind2[at];
+			const HdImage *b2Img = bp2.image != 0 && bp2.written == b2 && !Src.Stale(bp2, x, y) ? &Images[bp2.image] : nullptr;
+			if (b2Img == nullptr || b2Img->w == 0
+			    || !Sample(*b2Img, bp2, x, y, b2c, GradeOf(bp2, Src.behind2, Src.behind2Idx, pal->pitch, w, pal->h, x, y, live, behind2Scratch, behind2Cache), under, n, nullptr, FloorFactorOf(bp2, behind2FloorCache), live, &behind2OutlineCache, &behind2PalCache, &behind2Scratch))
+				FillBlock(under, n, n, 0xFF000000U | (b2c.r << 16) | (b2c.g << 8) | b2c.b);
+			TintBlock(under, n * n, live[bp.source], bp.light);
+			return;
+		}
 		const HdImage *behindImg = bp.image != 0 && bp.written == behind && !Src.Stale(bp, x, y) ? &Images[bp.image] : nullptr;
 		if (behindImg == nullptr || behindImg->w == 0) {
 			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
@@ -3125,6 +3155,15 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 			uint32_t *dst = &frameBuf[static_cast<size_t>(y) * n * outW + static_cast<size_t>(x) * n];
 			const PixelProvenance *p = havePlane ? &Src.plane[at] : nullptr; // (PrepareRows cleared the pixels drawn before the view was drawn anew)
 			const HdImage *img = p != nullptr && p->image != 0 && p->written == index ? &Images[p->image] : nullptr;
+			if (img == nullptr && p != nullptr && haveBehind && IsTint(*p, index) && !Src.Stale(*p, x, y)) {
+				// A see-through box (Tint): the HD block of what was behind it, blended half with the box's colour as often as the box went over it
+				uint32_t under[64];
+				behindBlock(at, x, y, under);
+				TintBlock(under, n * n, live[p->source], p->light);
+				for (int j = 0; j < n; ++j)
+					std::copy_n(&under[j * n], n, dst + static_cast<size_t>(j) * outW);
+				continue;
+			}
 			if (img == nullptr || img->w == 0) {
 				FillBlock(dst, outW, n, flat);
 				continue;
@@ -3323,9 +3362,9 @@ void Collect()
 	mark(Plane);
 	for (size_t i = 0; i < BehindProv.size() && i < Plane.size(); ++i) { // what is behind a pixel shows only behind a free or blended one
 		const PixelProvenance &p = BehindProv[i];
-		if (p.image != 0 && p.image < shown.size() && (Plane[i].free != 0 || Plane[i].blend != 0)) {
-			shown[p.image] = 1;
-			if (p.free != 0 && i < Behind2Prov.size()) {
+		if ((p.image != 0 || p.blend != 0) && p.image < shown.size() && (Plane[i].free != 0 || Plane[i].blend != 0)) {
+			shown[p.image] = 1; // (0 for a see-through box behind: its own behind shows)
+			if ((p.free != 0 || p.blend != 0) && i < Behind2Prov.size()) {
 				const PixelProvenance &p2 = Behind2Prov[i];
 				if (p2.image != 0 && p2.image < shown.size()) shown[p2.image] = 1;
 			}
@@ -5447,17 +5486,64 @@ void KeepBehind(const uint8_t *dst, unsigned n)
 	for (unsigned i = 0; i < n; ++i) {
 		PixelProvenance p = Plane[at + i];
 		uint8_t index = dst[i];
-		if (p.blend != 0) { // blended itself: kept as its art drawn opaque (one layer deep)
+		if (p.blend != 0 && !IsTint(p, index)) { // blended itself: kept as its art drawn opaque (one layer deep)
 			if (p.image != 0 && p.written == index) index = p.written = BlendLit[at + i];
 			p.blend = 0;
 		}
-		if (p.free != 0 && haveBehind2) {
+		if ((p.free != 0 || p.blend != 0) && haveBehind2) { // (a see-through box keeps its own behind: Tint)
 			Behind2Prov[at + i] = BehindProv[at + i];
 			Behind2Idx[at + i] = BehindIdx[at + i];
 		}
 		BehindProv[at + i] = p;
 		BehindIdx[at + i] = index;
 	}
+}
+
+bool Tint(const Surface &out, Rectangle rect, uint8_t color, const uint8_t *lut)
+{
+	if (!Active || out.surface != Target || !OnMainThread() || !EnsurePlane()) return false;
+	if (BehindProv.size() != Plane.size()) {
+		BehindProv.assign(Plane.size(), PixelProvenance {});
+		BehindIdx.assign(Plane.size(), 0);
+		Behind2Prov.assign(Plane.size(), PixelProvenance {});
+		Behind2Idx.assign(Plane.size(), 0);
+	}
+	const uint32_t serial = ++NextSerial; // (a draw of its own: it covers the effect layers of the sprites under it)
+	auto *pixels = static_cast<uint8_t *>(Target->pixels);
+	const int x0 = out.region.x + std::max(rect.position.x, 0), y0 = out.region.y + std::max(rect.position.y, 0);
+	const int x1 = out.region.x + std::min(rect.position.x + rect.size.width, out.w());
+	const int y1 = out.region.y + std::min(rect.position.y + rect.size.height, out.h());
+	for (int y = y0; y < y1; ++y) {
+		for (int x = x0; x < x1; ++x) {
+			const size_t at = static_cast<size_t>(y) * PlanePitch + x;
+			PixelProvenance p = Plane[at];
+			const uint8_t index = pixels[at];
+			if (IsTint(p, index) && !Stale(p, x, y)) {
+				p.light = static_cast<uint8_t>(std::min(p.light + 1, 15)); // the box again (the info boxes go over their pixels three times)
+			} else {
+				uint8_t behind = index; // what was behind, as KeepBehind keeps it
+				if (p.blend != 0) {
+					if (p.image != 0 && p.written == index && at < BlendLit.size()) behind = p.written = BlendLit[at];
+					p.blend = 0;
+				}
+				if (p.free != 0) {
+					Behind2Prov[at] = BehindProv[at];
+					Behind2Idx[at] = BehindIdx[at];
+				}
+				BehindProv[at] = p;
+				BehindIdx[at] = behind;
+				p = {};
+				p.blend = 1;
+				p.light = 1;
+			}
+			p.source = color;
+			p.written = lut[index];
+			p.serial = serial;
+			Plane[at] = p;
+			pixels[at] = p.written;
+		}
+	}
+	return true;
 }
 
 void MarkOffThread(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t light, const uint8_t *lights, uint8_t color)
@@ -6343,6 +6429,7 @@ uint8_t TrackOutline = 0;
 uint8_t LightLevelOf(const uint8_t * /*table*/) { return 0; }
 void KeepBehind(const uint8_t * /*dst*/, unsigned /*n*/) { }
 void MarkBlend(const uint8_t * /*dst*/, const uint8_t * /*lit*/, unsigned /*n*/) { }
+bool Tint(const Surface & /*out*/, Rectangle /*rect*/, uint8_t /*color*/, const uint8_t * /*lut*/) { return false; }
 std::atomic<bool> OffThreadTracking { false };
 void MarkOffThread(const uint8_t * /*dst*/, const uint8_t * /*src*/, unsigned /*n*/, uint8_t /*light*/, const uint8_t * /*lights*/, uint8_t /*color*/) { }
 bool Enabled() { return false; }
