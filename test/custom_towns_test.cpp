@@ -2,11 +2,17 @@
  * @file custom_towns_test.cpp
  *
  * Custom towns (docs/custom-towns.md): mod additions to towns, arrival points, NPC placement, the multiplayer level id of a town,
- * portals' towns, and a save / load round trip (an old save loads in Tristram; a hero saved in another town comes back there).
+ * portals' towns, and a save / load round trip (an old save loads in Tristram; a hero saved in another town comes back there),
+ * and the example mod's room (mods/risingsun): every square the hero can stand on is reachable from the door.
  */
+#include <array>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <optional>
+#include <set>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -22,6 +28,7 @@
 #include "headless_mode.hpp"
 #include "init.hpp"
 #include "levels/gendung.h"
+#include "levels/town.h"
 #include "levels/town_data.h"
 #include "loadsave.h"
 #include "lua/lua_global.hpp"
@@ -31,6 +38,7 @@
 #include "pfile.h"
 #include "player.h"
 #include "portal.h"
+#include "quests.h"
 #include "tables/itemdat.h"
 #include "tables/misdat.h"
 #include "tables/monstdat.h"
@@ -305,5 +313,188 @@ TEST_F(CustomTownSaves, OldSaveLoadsInTristramAndATownRoundTrips)
 	EXPECT_EQ(GetCurrentTownId(), TristramTownId);
 	EXPECT_EQ(MyPlayer->_pCurrentTownId, TristramTownId);
 }
+
+
+// ------------------------------------------------------------------ quest pieces (a trophy on a wall once its quest is done)
+
+TEST(CustomTownQuestPieces, QuestNames)
+{
+	EXPECT_EQ(ParseTownQuestName("butcher"), std::optional<int8_t>(Q_BUTCHER));
+	EXPECT_EQ(ParseTownQuestName("skeletonking"), std::optional<int8_t>(Q_SKELKING));
+	EXPECT_EQ(ParseTownQuestName("leoric"), std::optional<int8_t>(Q_SKELKING));
+	EXPECT_EQ(ParseTownQuestName("warlord"), std::optional<int8_t>(Q_WARLORD));
+	EXPECT_EQ(ParseTownQuestName("lazarus"), std::optional<int8_t>(Q_BETRAYER));
+	EXPECT_EQ(ParseTownQuestName("diablo"), std::optional<int8_t>(Q_DIABLO));
+	EXPECT_FALSE(ParseTownQuestName("nakrul").has_value()); // Hellfire's are not offered
+}
+
+TEST(CustomTownQuestPieces, PieceChangesOnlyOnceTheQuestIsDone)
+{
+	TownConfig config;
+	config.questPieces = { { { 33, 29 }, 109, Q_BUTCHER }, { { 33, 30 }, 110, Q_SKELKING } };
+	const auto savedButcher = Quests[Q_BUTCHER]._qactive;
+	const auto savedKing = Quests[Q_SKELKING]._qactive;
+	dPiece[33][29] = 7;
+	dPiece[33][30] = 8;
+	Quests[Q_BUTCHER]._qactive = QUEST_ACTIVE;
+	Quests[Q_SKELKING]._qactive = QUEST_NOTAVAIL;
+	ApplyTownQuestPieces(config);
+	EXPECT_EQ(dPiece[33][29], 7);
+	EXPECT_EQ(dPiece[33][30], 8);
+	Quests[Q_BUTCHER]._qactive = QUEST_DONE;
+	ApplyTownQuestPieces(config);
+	EXPECT_EQ(dPiece[33][29], 109);
+	EXPECT_EQ(dPiece[33][30], 8);
+	Quests[Q_BUTCHER]._qactive = savedButcher;
+	Quests[Q_SKELKING]._qactive = savedKing;
+}
+
+// ------------------------------------------------------------------ the example mod's room (mods/risingsun, from the source tree)
+
+#ifdef DEVILUTIONX_RISINGSUN_DIR
+std::vector<uint16_t> ReadWords(const std::string &path)
+{
+	std::ifstream in(path, std::ios::binary);
+	std::vector<uint16_t> words;
+	uint8_t b[2];
+	while (in.read(reinterpret_cast<char *>(b), 2))
+		words.push_back(static_cast<uint16_t>(b[0] | (b[1] << 8)));
+	return words;
+}
+
+/** The room as the game sees it: the .dun's megatiles at its sector (init.lua: x 30, y 26), pieces from the .til, solidity from the .sol. */
+class RisingSunRoom : public ::testing::Test {
+protected:
+	static constexpr Point Origin = { 30, 26 };
+	// these mirror mods/risingsun/lua/mods/risingsun/init.lua
+	static constexpr Point Arrival = { 35, 40 };
+	static constexpr Point Door = { 35, 41 };
+	static constexpr Point Ogden = { 31, 34 };
+	static constexpr Point Ladder = { 30, 36 };
+	static constexpr std::array<Point, 4> PortalSpots = { { { 33, 39 }, { 34, 39 }, { 37, 39 }, { 38, 39 } } };
+
+	std::vector<uint16_t> dun, til;
+	std::vector<uint8_t> sol;
+
+	void SetUp() override
+	{
+		const std::string dir = DEVILUTIONX_RISINGSUN_DIR "/levels/risingsun/";
+		dun = ReadWords(dir + "tavern.dun");
+		til = ReadWords(dir + "tavern.til");
+		std::ifstream in(dir + "tavern.sol", std::ios::binary);
+		sol.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+		ASSERT_GE(dun.size(), 2U);
+		ASSERT_EQ(dun.size(), 2U + dun[0] * dun[1]);
+	}
+
+	int Piece(Point p) const
+	{
+		const int dx = p.x - Origin.x, dy = p.y - Origin.y;
+		if (dx < 0 || dy < 0 || dx >= 2 * dun[0] || dy >= 2 * dun[1])
+			return 0;
+		const int mega = dun[2 + (dy / 2) * dun[0] + dx / 2];
+		if (mega == 0)
+			return 0; // emptyPiece
+		return til[(mega - 1) * 4 + (dy % 2) * 2 + (dx % 2)];
+	}
+
+	bool Floor(Point p) const
+	{
+		const int piece = Piece(p);
+		return piece != 0 && static_cast<size_t>(piece) < sol.size() && (sol[piece] & 1) == 0;
+	}
+
+	/** Squares reached from `start` with the game's moves: 8 ways, a diagonal step needs both squares beside it free; NPC squares are taken. */
+	std::set<std::pair<int, int>> Reach(Point start) const
+	{
+		std::set<std::pair<int, int>> seen { { start.x, start.y } };
+		std::vector<Point> todo { start };
+		auto free = [&](Point p) { return Floor(p) && p != Ogden; };
+		while (!todo.empty()) {
+			const Point p = todo.back();
+			todo.pop_back();
+			for (int dx = -1; dx <= 1; dx++) {
+				for (int dy = -1; dy <= 1; dy++) {
+					const Point n = p + Displacement { dx, dy };
+					if ((dx == 0 && dy == 0) || !free(n) || seen.count({ n.x, n.y }) != 0)
+						continue;
+					if (dx != 0 && dy != 0 && !(free(p + Displacement { dx, 0 }) && free(p + Displacement { 0, dy })))
+						continue;
+					seen.insert({ n.x, n.y });
+					todo.push_back(n);
+				}
+			}
+		}
+		return seen;
+	}
+};
+
+TEST_F(RisingSunRoom, PiecesAndSolidityAgree)
+{
+	ASSERT_FALSE(til.empty());
+	for (const uint16_t piece : til)
+		EXPECT_LT(piece, sol.size());
+	EXPECT_NE(sol[0] & 1, 0) << "piece 0 (outside the room) must be solid";
+}
+
+TEST_F(RisingSunRoom, EverythingIsReachableFromTheDoor)
+{
+	EXPECT_TRUE(Floor(Arrival));
+	EXPECT_NE(Arrival, Door) << "the arrival square must not be the trigger";
+	const auto reached = Reach(Arrival);
+	EXPECT_EQ(reached.count({ Door.x, Door.y }), 1U) << "the way out";
+	EXPECT_EQ(reached.count({ Ladder.x, Ladder.y }), 1U) << "the ladder's foot";
+	for (const Point spot : PortalSpots)
+		EXPECT_TRUE(Floor(spot)) << spot;
+	int floors = 0;
+	for (int x = 0; x < 2 * dun[0]; x++) {
+		for (int y = 0; y < 2 * dun[1]; y++) {
+			const Point p = Origin + Displacement { x, y };
+			if (Floor(p) && p != Ogden) {
+				floors++;
+				EXPECT_EQ(reached.count({ p.x, p.y }), 1U) << "floor square cut off: " << p;
+			}
+		}
+	}
+	EXPECT_GT(floors, 60);
+}
+
+TEST_F(RisingSunRoom, OgdenStandsOnFloorAndCanBeTalkedTo)
+{
+	EXPECT_TRUE(Floor(Ogden));
+	const auto reached = Reach(Arrival);
+	int beside = 0;
+	for (int dx = -1; dx <= 1; dx++)
+		for (int dy = -1; dy <= 1; dy++)
+			if ((dx != 0 || dy != 0) && reached.count({ Ogden.x + dx, Ogden.y + dy }) != 0)
+				beside++;
+	EXPECT_GT(beside, 0);
+}
+
+TEST_F(RisingSunRoom, TrophySlotsHaveFilledPiecesLikeTheirSquares)
+{
+	// init.lua questPieces: the trophy wall's slots (33, 29..33) and their filled pieces 109..113
+	std::ifstream in(DEVILUTIONX_RISINGSUN_DIR "/levels/risingsun/tavern.min", std::ios::binary | std::ios::ate);
+	const size_t pieces = static_cast<size_t>(in.tellg()) / (16 * 2);
+	ASSERT_EQ(pieces, sol.size());
+	for (int k = 0; k < 5; k++) {
+		const Point slot = { 33, 29 + k };
+		const int filled = 109 + k;
+		ASSERT_LT(static_cast<size_t>(filled), pieces);
+		EXPECT_TRUE(Floor(slot)) << "the slots are the side aisle's squares";
+		EXPECT_EQ(sol[filled], sol[Piece(slot)]) << "a trophy must not change what the square blocks";
+	}
+}
+
+TEST_F(RisingSunRoom, TwoLongTablesWithATwoSquareAisle)
+{
+	for (int y = 28; y <= 37; y++) {
+		EXPECT_FALSE(Floor({ 34, y })) << "west table at y " << y;
+		EXPECT_FALSE(Floor({ 37, y })) << "east table at y " << y;
+		EXPECT_TRUE(Floor({ 35, y })) << "aisle at y " << y;
+		EXPECT_TRUE(Floor({ 36, y })) << "aisle at y " << y;
+	}
+}
+#endif
 
 } // namespace

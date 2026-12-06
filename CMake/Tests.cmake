@@ -113,6 +113,9 @@ foreach(test_target ${tests})
   target_link_libraries(${test_target} PRIVATE test_main)
 endforeach()
 
+# custom_towns_test checks the example mod's room (mods/risingsun) from the source tree
+target_compile_definitions(custom_towns_test PRIVATE DEVILUTIONX_RISINGSUN_DIR="${PROJECT_SOURCE_DIR}/mods/risingsun")
+
 foreach(test_target ${standalone_tests})
   target_link_libraries(${test_target} PRIVATE GTest::gtest_main)
   target_include_directories(${test_target} PRIVATE "${PROJECT_SOURCE_DIR}/Source")

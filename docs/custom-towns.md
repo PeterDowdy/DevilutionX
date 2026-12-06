@@ -5,7 +5,14 @@ walk-over transitions. Tristram stays the default: with no mod that registers a 
 triggers, same saves).
 
 The example is `mods/risingsun`: Ogden's tavern, the Rising Sun, as an interior. Standing in its doorway in Tristram takes the
-hero inside; the street door inside takes them back out to the same spot. Ogden stands inside at the end of his bar.
+hero inside; the street door inside (the room's only door) takes them back out to the same spot. The room is a long, candle-lit
+hall from the street door to a large fireplace, with two long low tables down it and a 2-square aisle between them, and a small
+wing with Ogden's bar (Ogden stands behind its end) and a ladder up to a hatch (no upper floor yet: its link is in `init.lua`,
+commented out). A trophy wall on the hall's west wall shows a boss's trophy once its quest is done (`questPieces`: the Butcher's
+Cleaver, King Leoric's sword and crown, the Warlord of Blood's blade, Lazarus' staff, Diablo's horn).
+
+A town has no placed lights: towns are drawn fully lit (`dLight` 0 on every square), so an interior's candle and fire light is
+baked into its tileset's art.
 
 ## How it fits together
 
@@ -52,6 +59,7 @@ Mods are run again whenever the mod list changes; the registry first forgets eve
 | `entries` | `{ type, x, y, warpFrom?, fromTown? }`: `main` (respawn, a hero loaded without a position), `prev` (up from level 1), `twarpup` (`warpFrom` = 5, 9, 13, 17, 21), `townswitch` (`fromTown` = the town left) |
 | `triggers` | `{ x, y, kind, label? }`: `nextlevel` (dungeon level 1), `townwarp` (`level`, optional `warp` = catacombs/caves/hell/nest/crypt gate), `town` (`town` = destination id) |
 | `portals` | up to 8 `{ x, y }`, one town portal spot per player; with fewer, the others reuse them in turn (Tristram's) |
+| `questPieces` | `{ x, y, piece, quest }`: once the quest is done, square x, y is built with that piece (0-based `.min` entry) instead of the sectors' one. `quest` is a name (`butcher`, `skeletonking`/`leoric`, `warlord`, `lazarus`/`betrayer`, `diablo`, `lachdanan`/`veil`, `gharbad`/`garbud`, `snotspill`/`ltbanner`, `zhar`, `anvil`, `blood`, `blind`, `pwater`, `schamb`, `rock`, `mushroom`) or a quest id. Applied when the town is built (entering it, loading a save); quest state is saved and synced in multiplayer, so no message of its own (none) |
 | `npcs` | `{ role, x, y, name?, anim?, frames?, delay?, gossip? }`; role = smith, healer, deadguy, tavern, storyteller, drunk, witch, barmaid, boy, cow, farmer, girl, cowfarmer (Tristram's NPCs when empty) |
 | `automap` | `{ path, x, y }`: a `.dun` of automap tiles (as `levels\towndata\automap.dun`) at automap square x, y (none) |
 | `music` | a music track path for this town (the stock town music) |
@@ -78,7 +86,7 @@ The palette is `assets.palette` (Tristram's `levels\towndata\town.pal` unless se
 A town's pillars are `tile/<hdTileset>/<piece>.png` in the pack (scale x 64 wide, scale x 256 tall for 8-row pillars), with
 `image tile/<hdTileset>/<piece>.png palettes/levels/towndata/town.pal` lines in hd.txt; props are `prop/<hdTileset>/...` and
 `tileperiod`/`tilehash`/`propfloor` lines name the tileset the same way. `hdTileset` defaults to `town`/`hftown` (Tristram's art)
-while the town uses Tristram's pieces, else `town<id>`. The example's key is `tavern`: `tile/tavern/1.png` .. `tile/tavern/120.png`.
+while the town uses Tristram's pieces, else `town<id>`. The example's key is `tavern`: `tile/tavern/1.png` .. `tile/tavern/108.png`.
 
 ## Saves
 
