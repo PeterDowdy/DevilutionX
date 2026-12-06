@@ -1,6 +1,7 @@
 #include "levels/town.h"
 
 #include <cstdint>
+#include <utility>
 
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
@@ -210,6 +211,7 @@ void DrlgTPass3()
 	for (const auto &sector : config->sectors) {
 		FillSector(sector.filePath.c_str(), sector.x, sector.y, config->emptyPiece);
 	}
+	ApplyTownQuestPieces(*config);
 
 	if (!config->automapPath.empty()) {
 		auto dunData = LoadFileInMem<uint16_t>(config->automapPath.c_str());
@@ -262,6 +264,33 @@ void DrlgTPass3()
 }
 
 } // namespace
+
+std::optional<int8_t> ParseTownQuestName(std::string_view name)
+{
+	// Diablo's quests (tables/questdat.hpp quest_id), by the names a mod uses
+	static constexpr std::pair<std::string_view, quest_id> Names[] = {
+		{ "rock", Q_ROCK }, { "mushroom", Q_MUSHROOM }, { "garbud", Q_GARBUD }, { "gharbad", Q_GARBUD }, { "zhar", Q_ZHAR },
+		{ "veil", Q_VEIL }, { "lachdanan", Q_VEIL }, { "diablo", Q_DIABLO }, { "butcher", Q_BUTCHER }, { "ltbanner", Q_LTBANNER },
+		{ "snotspill", Q_LTBANNER }, { "blind", Q_BLIND }, { "blood", Q_BLOOD }, { "anvil", Q_ANVIL }, { "warlord", Q_WARLORD },
+		{ "skeletonking", Q_SKELKING }, { "leoric", Q_SKELKING }, { "pwater", Q_PWATER }, { "schamb", Q_SCHAMB },
+		{ "betrayer", Q_BETRAYER }, { "lazarus", Q_BETRAYER },
+	};
+	for (const auto &[n, q] : Names) {
+		if (n == name)
+			return q;
+	}
+	return std::nullopt;
+}
+
+void ApplyTownQuestPieces(const TownConfig &config)
+{
+	for (const TownQuestPiece &qp : config.questPieces) {
+		if (qp.quest < 0 || qp.quest >= MAXQUESTS || !InDungeonBounds(qp.position))
+			continue;
+		if (Quests[qp.quest]._qactive == QUEST_DONE)
+			dPiece[qp.position.x][qp.position.y] = qp.piece;
+	}
+}
 
 bool OpensHive(Point position)
 {

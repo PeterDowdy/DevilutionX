@@ -90,6 +90,19 @@ struct TownNpc {
 };
 
 /**
+ * @brief A square whose piece changes with a quest: once the quest is done (Quests[quest]._qactive == QUEST_DONE) the square
+ * gets `piece` instead of what the sectors gave it, when the town is built (a trophy on a wall, a mended fence). Quest state is
+ * what single player saves and multiplayer already syncs, so every player in a game sees the same squares; no message of its own.
+ */
+struct TownQuestPiece {
+	Point position;
+	/** 0-based .min entry of the town's own tileset */
+	uint16_t piece;
+	/** quest_id (tables/questdat.hpp) */
+	int8_t quest;
+};
+
+/**
  * @brief Dungeon entrance / town warp trigger (see InitTownTriggers)
  */
 struct TownTrigger {
@@ -197,6 +210,8 @@ struct TownConfig {
 	uint16_t fillPiece = 426;
 	/** @brief The piece a sector's empty (0) tile gets; Tristram's 218. */
 	uint16_t emptyPiece = 218;
+	/** @brief Squares that take another piece once a quest is done (see TownQuestPiece). */
+	std::vector<TownQuestPiece> questPieces;
 
 	/**
 	 * @brief Gets the spawn point for a given entry type and warp source (the dungeon level for ENTRY_TWARPUP, the

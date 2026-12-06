@@ -11,6 +11,7 @@
 #include "interfac.h"
 #include "levels/gendung.h"
 #include "levels/gendung_defs.hpp"
+#include "levels/town.h"
 #include "levels/town_data.h"
 #include "lua/metadoc.hpp"
 #include "msg.h"
@@ -195,6 +196,25 @@ std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 		}
 	}
 
+	if (sol::optional<sol::table> questPieces = config["questPieces"]) {
+		for (const auto &kv : *questPieces) {
+			sol::table t = kv.second.as<sol::table>();
+			sol::optional<int> qx = t["x"];
+			sol::optional<int> qy = t["y"];
+			sol::optional<int> piece = t["piece"];
+			std::optional<int8_t> quest;
+			if (sol::optional<std::string> name = t["quest"])
+				quest = ParseTownQuestName(*name);
+			else if (sol::optional<int> id = t["quest"])
+				quest = static_cast<int8_t>(*id);
+			if (!qx || !qy || !piece || !quest) {
+				LogError("registerTown: questPieces[] needs x, y, piece and a known quest");
+				continue;
+			}
+			townConfig.questPieces.push_back({ { *qx, *qy }, static_cast<uint16_t>(*piece), *quest });
+		}
+	}
+
 	if (sol::optional<sol::table> npcs = config["npcs"]) {
 		for (const auto &kv : *npcs) {
 			sol::table t = kv.second.as<sol::table>();
@@ -366,6 +386,8 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "Optional music: path of the town's music track (default: the stock town music).\n"
 	    "Optional fillPiece, emptyPiece: the pieces (0-based .min entries) for squares outside the sectors (default 426) and\n"
 	    "  for a sector's empty tiles (default 218); a town with its own tileset names a solid blank piece of its own.\n"
+	    "Optional questPieces: array of { x, y, piece, quest }: once the quest (\"butcher\", \"skeletonking\", \"warlord\",\n"
+	    "  \"lazarus\", \"diablo\", ... or a quest id) is done, square x, y gets that piece (0-based .min entry) when the town is built.\n"
 	    "Optional npcs: array of tables { role, x, y, name?, anim?, frames?, delay?, gossip? }.\n"
 	    "  role selects the behavior: smith, healer, deadguy, tavern, storyteller, drunk, witch, barmaid, boy, cow, farmer, girl, cowfarmer.\n"
 	    "  Omitted fields fall back to Tristram's data for that role. gossip is a list of speech ids such as \"TEXT_PEPIN2\".\n"
