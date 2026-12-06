@@ -1,0 +1,271 @@
+#pragma once
+
+#include <array>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "engine/point.hpp"
+#include "interfac.h"
+#include "levels/gendung_defs.hpp"
+
+namespace devilution {
+
+/** @brief Town id reserved for Tristram. */
+inline constexpr uint8_t TristramTownId = 0;
+
+/**
+ * @brief Inclusive range of town ids mods may register.
+ *
+ * 99 at most: a town's level state is saved under a two-digit name ("tempt07", see loadsave.cpp) and multiplayer keys a
+ * town's level as TownMultiplayerLevelBase + id (msg.cpp), both of which need the id to stay small.
+ */
+inline constexpr int MinModTownId = 1;
+inline constexpr int MaxTownId = 99;
+
+/** @brief Town portal spell anchor slots; must match MAXPORTAL in portal.h (one per player, MAX_PLRS 8). */
+inline constexpr size_t NumTownPortalSlots = 8;
+
+/**
+ * @brief Tristram's town portal spots (one per player slot): players 1-4 on the original row (57..63, 40), players 5-8 three
+ * rows further south (57..63, 43), where the squares and the arrival squares one down and right are open floor.
+ */
+inline constexpr std::array<Point, NumTownPortalSlots> DefaultTristramPortalPositions = { {
+	Point { 57, 40 },
+	Point { 59, 40 },
+	Point { 61, 40 },
+	Point { 63, 40 },
+	Point { 57, 43 },
+	Point { 59, 43 },
+	Point { 61, 43 },
+	Point { 63, 43 },
+} };
+
+/**
+ * @brief World position for the town portal missile / portal entry for player slot `portalIndex`.
+ */
+Point GetPortalTownPosition(size_t portalIndex);
+
+/**
+ * @brief Represents a town sector (map piece)
+ */
+struct TownSector {
+	std::string filePath;
+	int x, y;
+};
+
+/**
+ * @brief Represents a town entry/spawn point
+ */
+struct TownEntryPoint {
+	lvl_entry entryType;
+	Point viewPosition;
+	/** Source level for ENTRY_TWARPUP; for ENTRY_TOWNSWITCH the town id travelled from; -1 for any. */
+	int warpFromLevel;
+};
+
+/**
+ * @brief An NPC placed in a town.
+ *
+ * `role` selects the built-in behavior (see ParseTownerRole in towners.h). Optional fields that are
+ * left unset fall back to the Tristram towners.tsv row for that role.
+ */
+/** @brief A mod's change to where a town's NPC of a role stands (TownRegistry::PlaceNpc): a new square, or none (removed). */
+struct TownNpcPlacement {
+	std::string role;
+	std::optional<Point> position;
+};
+
+struct TownNpc {
+	std::string role; // e.g. "healer", "smith", "storyteller"
+	Point position;
+	std::optional<std::string> name;
+	std::optional<std::string> animPath;
+	std::optional<uint8_t> animFrames;
+	std::optional<int16_t> animDelay;
+	/** Speech ids by enum name, e.g. "TEXT_PEPIN2". */
+	std::optional<std::vector<std::string>> gossip;
+};
+
+/**
+ * @brief Dungeon entrance / town warp trigger (see InitTownTriggers)
+ */
+struct TownTrigger {
+	Point position;
+	interface_mode msg;
+	/** For WM_DIABTOWNWARP the dungeon level; for WM_DIABTOWNSWITCH the destination town id; unused for other message types */
+	int level = 0;
+	/** If set, trigger is only active when IsWarpOpen(*warpGate) */
+	std::optional<dungeon_type> warpGate;
+	/** Text shown when the cursor is over the trigger (outside Tristram's own stairs); empty picks a default ("To <town>"). */
+	std::string label;
+};
+
+/**
+ * @brief Paths for town tile graphics: dungeon CEL, mega TIL, special CELs, SOL, and palette.
+ *
+ * Defaults match Tristram (Hellfire `nlevels\\` where applicable). On load failure, the engine
+ * retries Tristram’s defaults, then the retail (vanilla Diablo) fallbacks via
+ * LoadTownAssetWithFallback. Lua `assets` only sets the instance fields; the retail
+ * chain is not configurable.
+ */
+struct TownAssets {
+	std::string dungeonCelPath = R"(nlevels\towndata\town.cel)";
+	std::string megaTilePath = R"(nlevels\towndata\town.til)";
+	/** @brief Piece/min data for SetDungeonMicros (mega-tile → micro CEL frames). */
+	std::string pieceMinPath = R"(nlevels\towndata\town.min)";
+	std::string specialCelsPath = R"(levels\towndata\towns)";
+	std::string solPath = R"(nlevels\towndata\town.sol)";
+	std::string palettePath = R"(levels\towndata\town.pal)";
+	/**
+	 * @brief Sub-tile count per mega-tile for SetDungeonMicros.
+	 * Must match the CEL and MIN format: 16 for town.cel/min, 10 for L1/l2/l3/l6, 12 for L4.
+	 */
+	uint_fast8_t microTileLen = 16;
+	/**
+	 * @brief The town's own loading screen, without extension: `<path>.cel` (640x480) and
+	 * `<path>.pal`, and optionally `<path>w.clx` for widescreen. Empty uses the stock screens.
+	 */
+	std::string loadingScreenPath;
+	/**
+	 * @brief The HD pack's name for this town's tileset: its pillars are `tile/<hdTileset>/<pillar>.png` and its props
+	 * `prop/<hdTileset>/...` (see engine/render/hd.hpp). Empty: "town"/"hftown" as for Tristram when the town uses
+	 * Tristram's pieces (pieceMinPath unchanged), else "town<id>" (e.g. "town7").
+	 */
+	std::string hdTileset;
+
+	/** @brief Retail (DIABDAT.MPQ) fallback paths for vanilla Diablo (no Hellfire nlevels). */
+	static constexpr char RetailDungeonCel[] = R"(levels\towndata\town.cel)";
+	static constexpr char RetailMegaTile[] = R"(levels\towndata\town.til)";
+	static constexpr char RetailPieceMin[] = R"(levels\towndata\town.min)";
+	static constexpr char RetailSol[] = R"(levels\towndata\town.sol)";
+};
+
+/**
+ * @brief Loads a town asset with a 3-tier fallback: activePath → hellfireFallback → retailFallback.
+ *
+ * Skips hellfireFallback if it matches activePath. Skips retailFallback if nullptr.
+ * The `load` callable must accept `const char*` and return a type with `.has_value()`.
+ */
+template <typename LoadFn>
+auto LoadTownAssetWithFallback(
+    const std::string &activePath,
+    const char *hellfireFallback,
+    const char *retailFallback,
+    LoadFn &&load) -> decltype(load(static_cast<const char *>(nullptr)))
+{
+	auto result = load(activePath.c_str());
+	if (result.has_value())
+		return result;
+	if (activePath != hellfireFallback) {
+		result = load(hellfireFallback);
+		if (result.has_value())
+			return result;
+	}
+	if (retailFallback != nullptr)
+		return load(retailFallback);
+	return result;
+}
+
+/**
+ * @brief Complete configuration for a town
+ */
+struct TownConfig {
+	std::string name;
+	/** @brief Stable town id. Each value maps to one town. 0 is Tristram. */
+	uint8_t townId = TristramTownId;
+	Point dminPosition = { 10, 10 };
+	Point dmaxPosition = { 84, 84 };
+	TownAssets assets;
+	std::vector<TownSector> sectors;
+	std::vector<TownEntryPoint> entries;
+	std::vector<TownTrigger> triggers;
+	/** When empty, the default towners.tsv NPCs are used. */
+	std::vector<TownNpc> npcs;
+	std::array<Point, NumTownPortalSlots> portalPositions = DefaultTristramPortalPositions;
+	/**
+	 * @brief A .dun whose tile layer is the automap's walls and roads (as levels\towndata\automap.dun is for Tristram),
+	 * placed with its top-left at automapOrigin (in automap squares, 0..39). Empty: no automap lines for this town.
+	 */
+	std::string automapPath;
+	Point automapOrigin = { 0, 0 };
+	/** @brief The town's music (a .wav/.ogg path in the game data or a mod); empty plays the stock town track. */
+	std::string musicPath;
+	/** @brief The piece (0-based .min entry) every square outside the sectors gets; Tristram's 426 is solid ground. */
+	uint16_t fillPiece = 426;
+	/** @brief The piece a sector's empty (0) tile gets; Tristram's 218. */
+	uint16_t emptyPiece = 218;
+
+	/**
+	 * @brief Gets the spawn point for a given entry type and warp source (the dungeon level for ENTRY_TWARPUP, the
+	 * town travelled from for ENTRY_TOWNSWITCH). Without a matching entry: the town's ENTRY_MAIN, else (75, 68).
+	 */
+	Point GetEntryPoint(lvl_entry entry, int warpFrom = -1) const;
+};
+
+/**
+ * @brief Registry for managing multiple town configurations
+ */
+class TownRegistry {
+private:
+	/** @brief What mods added to a town (AddTrigger/AddEntry); applied again whenever that town is registered anew. */
+	struct Additions {
+		std::vector<TownTrigger> triggers;
+		std::vector<TownEntryPoint> entries;
+		std::vector<TownNpcPlacement> npcPlacements;
+	};
+	std::unordered_map<uint8_t, TownConfig> towns;
+	std::unordered_map<uint8_t, Additions> additions;
+	std::optional<uint8_t> currentTownId;
+
+public:
+	/** @brief Registers or replaces the town stored at config.townId (with what mods added to that id). */
+	void RegisterTown(const TownConfig &config);
+	/**
+	 * @brief Adds a trigger to a town, also to one registered later or again (Tristram is registered anew for every game):
+	 * how a mod links its town to Tristram.
+	 */
+	void AddTrigger(uint8_t townId, const TownTrigger &trigger);
+	/** @brief Adds an entry point to a town, kept as AddTrigger keeps triggers. */
+	void AddEntry(uint8_t townId, const TownEntryPoint &entry);
+	/**
+	 * @brief Moves the town's NPC of this role to `position`, or removes it (nullopt); applies to the town's own NPCs and to the
+	 * default ones (towners.tsv). How a mod moves Ogden into his tavern. The last call for a role wins.
+	 */
+	void PlaceNpc(uint8_t townId, std::string_view role, std::optional<Point> position);
+	/** @brief The NPC placements mods asked for in this town (PlaceNpc), in call order. */
+	const std::vector<TownNpcPlacement> &GetNpcPlacements(uint8_t townId) const;
+	/** @brief Forgets every mod town and what mods added (before the active mods run again); Tristram stays, as built in. */
+	void ResetModTowns();
+	const TownConfig &GetTown(uint8_t townId) const;
+	TownConfig &GetTown(uint8_t townId);
+	bool HasTown(uint8_t townId) const;
+	/** @brief The ids of the registered towns, in increasing order. */
+	std::vector<uint8_t> GetTownIds() const;
+	void SetCurrentTown(uint8_t townId);
+	const std::optional<uint8_t> &GetCurrentTown() const;
+};
+
+TownRegistry &GetTownRegistry();
+
+/**
+ * @brief Returns the current town config, or nullptr if no town is set / registered.
+ */
+const TownConfig *GetCurrentTownConfig();
+
+/**
+ * @brief Town used for DTYPE_TOWN tile loading (CEL/TIL/SOL/palette): current town if registered, else Tristram.
+ */
+const TownConfig &GetActiveTownConfigForTileLoad();
+
+/** @brief The id of the town the game is in or returns to (the current town, Tristram when none is set). */
+uint8_t GetCurrentTownId();
+
+/** @brief The display name of a town ("Tristram" for an unknown id). */
+std::string_view GetTownName(uint8_t townId);
+
+void InitializeTristram();
+
+} // namespace devilution

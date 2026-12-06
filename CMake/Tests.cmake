@@ -16,6 +16,7 @@ set(tests
   assets_test
   automap_test
   cursor_test
+  custom_towns_test
   dead_test
   diablo_test
   drlg_common_test
@@ -40,6 +41,7 @@ set(tests
   stores_test
   tile_properties_test
   timedemo_test
+  town_registry_test
   townerdat_test
   writehero_test
   vendor_test

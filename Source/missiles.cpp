@@ -63,6 +63,7 @@
 #include "inv.h"
 #include "levels/dun_tile.hpp"
 #include "levels/tile_properties.hpp"
+#include "levels/town_data.h"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "monster.h"
@@ -2111,10 +2112,12 @@ void AddTownPortal(Missile &missile, AddMissileParameter &parameter)
 	}
 	PutMissile(missile);
 	if (missile.sourcePlayer() == MyPlayer && !missile._miDelFlag && leveltype != DTYPE_TOWN) {
+		// The town the portal leads to (where the hero came from) goes in the high byte of the level
+		const uint16_t town = static_cast<uint16_t>(GetCurrentTownId() << 8);
 		if (!setlevel) {
-			NetSendCmdLocParam3(true, CMD_ACTIVATEPORTAL, missile.position.tile, currlevel, leveltype, 0);
+			NetSendCmdLocParam3(true, CMD_ACTIVATEPORTAL, missile.position.tile, currlevel | town, leveltype, 0);
 		} else {
-			NetSendCmdLocParam3(true, CMD_ACTIVATEPORTAL, missile.position.tile, setlvlnum, leveltype, 1);
+			NetSendCmdLocParam3(true, CMD_ACTIVATEPORTAL, missile.position.tile, static_cast<uint16_t>(setlvlnum) | town, leveltype, 1);
 		}
 	}
 }

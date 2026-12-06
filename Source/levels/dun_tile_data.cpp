@@ -1,8 +1,10 @@
 #include "levels/dun_tile_data.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <memory>
 #include <optional>
@@ -21,10 +23,13 @@
 #include "levels/dun_tile.hpp"
 #include "levels/gendung_defs.hpp"
 #include "levels/reencode_dun_cels.hpp"
+#include "levels/town_data.h"
 #include "utils/algorithm/container.hpp"
 #include "utils/bitset2d.hpp"
 #include "utils/endian_swap.hpp"
+#include "utils/log.hpp"
 #include "utils/status_macros.hpp"
+#include "utils/str_cat.hpp"
 
 namespace devilution {
 
@@ -72,12 +77,15 @@ std::unique_ptr<uint16_t[]> LoadMinData(size_t &tileCount)
 {
 	switch (leveltype) {
 	case DTYPE_TOWN: {
-		auto min = LoadFileInMemWithStatus<uint16_t>("nlevels\\towndata\\town.min", &tileCount);
-		if (!min.has_value()) {
-			return LoadFileInMem<uint16_t>("levels\\towndata\\town.min", &tileCount);
-		} else {
-			return std::move(*min);
-		}
+		const TownAssets &active = GetActiveTownConfigForTileLoad().assets;
+		const TownAssets &tristram = GetTownRegistry().GetTown(TristramTownId).assets;
+		LogVerbose("LoadMinData (town): {}", active.pieceMinPath);
+		auto min = LoadTownAssetWithFallback(
+		    active.pieceMinPath, tristram.pieceMinPath.c_str(), TownAssets::RetailPieceMin,
+		    [&tileCount](const char *p) { return LoadFileInMemWithStatus<uint16_t>(p, &tileCount); });
+		if (!min.has_value())
+			app_fatal("LoadMinData");
+		return std::move(*min);
 	}
 	case DTYPE_CATHEDRAL:
 		return LoadFileInMem<uint16_t>("levels\\l1data\\l1.min", &tileCount);
@@ -97,10 +105,18 @@ std::unique_ptr<uint16_t[]> LoadMinData(size_t &tileCount)
 }
 
 /** The studio's name for the tileset LoadMinData loads (see pixel-hd-studio games/diablo/catalog.py). */
-std::string_view HdTilesetName()
+std::string HdTilesetName()
 {
 	switch (leveltype) {
-	case DTYPE_TOWN: return FindAsset("nlevels\\towndata\\town.min").ok() ? "hftown" : "town";
+	case DTYPE_TOWN: {
+		// A town of a mod: its own name, or Tristram's while it uses Tristram's pieces, else "town<id>" (TownAssets::hdTileset)
+		const TownConfig &town = GetActiveTownConfigForTileLoad();
+		if (!town.assets.hdTileset.empty())
+			return town.assets.hdTileset;
+		if (town.townId != TristramTownId && town.assets.pieceMinPath != GetTownRegistry().GetTown(TristramTownId).assets.pieceMinPath)
+			return StrCat("town", static_cast<int>(town.townId));
+		return FindAsset("nlevels\\towndata\\town.min").ok() ? "hftown" : "town";
+	}
 	case DTYPE_CATHEDRAL: return "l1";
 	case DTYPE_CATACOMBS: return "l2";
 	case DTYPE_CAVES: return "l3";
@@ -116,11 +132,15 @@ std::string_view HdTilesetName()
 std::expected<void, std::string> LoadLevelSOLData()
 {
 	switch (leveltype) {
-	case DTYPE_TOWN:
-		if (!LoadIntegralFileInMemWithStatus("nlevels\\towndata\\town.sol", SOLData).has_value()) {
-			RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("levels\\towndata\\town.sol", SOLData));
-		}
+	case DTYPE_TOWN: {
+		const TownAssets &active = GetActiveTownConfigForTileLoad().assets;
+		const TownAssets &tristram = GetTownRegistry().GetTown(TristramTownId).assets;
+		LogVerbose("LoadLevelSOLData (town): {}", active.solPath);
+		RETURN_IF_ERROR(LoadTownAssetWithFallback(
+		    active.solPath, tristram.solPath.c_str(), TownAssets::RetailSol,
+		    [](const char *p) { return LoadIntegralFileInMemWithStatus(p, SOLData); }));
 		break;
+	}
 	case DTYPE_CATHEDRAL:
 		RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("levels\\l1data\\l1.sol", SOLData));
 		// Fix incorrectly marked arched tiles
@@ -182,12 +202,15 @@ std::expected<void, std::string> LoadLevelSOLData()
 
 void SetDungeonMicros(std::unique_ptr<std::byte[]> &dungeonCels, uint_fast8_t &microTileLen)
 {
+	// Clear the DPieceMicros array so if other towns have less tiles, they don't break with segfault
+	std::memset(DPieceMicros, 0, sizeof(DPieceMicros));
+
 	microTileLen = 10;
 	size_t blocks = 10;
 
 	if (leveltype == DTYPE_TOWN) {
-		microTileLen = 16;
-		blocks = 16;
+		microTileLen = GetActiveTownConfigForTileLoad().assets.microTileLen;
+		blocks = microTileLen;
 	} else if (leveltype == DTYPE_HELL) {
 		microTileLen = 12;
 		blocks = 16;
@@ -197,9 +220,14 @@ void SetDungeonMicros(std::unique_ptr<std::byte[]> &dungeonCels, uint_fast8_t &m
 	const std::unique_ptr<uint16_t[]> levelPieces = LoadMinData(tileCount);
 	hd::SetTileset(HdTilesetName(), microTileLen / 2);
 
+	const size_t pieceCount = tileCount / blocks;
+	if (pieceCount > MAXTILES) {
+		LogWarn("Tileset has {} level pieces but the engine supports at most {}; extra pieces will be ignored.",
+		    pieceCount, MAXTILES);
+	}
 	ankerl::unordered_dense::map<uint16_t, DunFrameInfo> frameToTypeMap;
 	frameToTypeMap.reserve(4096);
-	for (size_t levelPieceId = 0; levelPieceId < tileCount / blocks; levelPieceId++) {
+	for (size_t levelPieceId = 0; levelPieceId < std::min(pieceCount, static_cast<size_t>(MAXTILES)); levelPieceId++) {
 		uint16_t *pieces = &levelPieces[blocks * levelPieceId];
 		for (uint32_t block = 0; block < blocks; block++) {
 			const LevelCelBlock levelCelBlock { Swap16LE(pieces[blocks - 2 + (block & 1) - (block & 0xE)]) };
@@ -220,7 +248,7 @@ void SetDungeonMicros(std::unique_ptr<std::byte[]> &dungeonCels, uint_fast8_t &m
 
 	std::vector<std::pair<uint16_t, uint16_t>> celBlockAdjustments = ComputeCelBlockAdjustments(frameToTypeList);
 	if (celBlockAdjustments.size() == 0) return;
-	for (size_t levelPieceId = 0; levelPieceId < tileCount / blocks; levelPieceId++) {
+	for (size_t levelPieceId = 0; levelPieceId < std::min(pieceCount, static_cast<size_t>(MAXTILES)); levelPieceId++) {
 		for (uint32_t block = 0; block < blocks; block++) {
 			LevelCelBlock &levelCelBlock = DPieceMicros[levelPieceId].mt[block];
 			const uint16_t frame = levelCelBlock.frame();

@@ -142,6 +142,9 @@ struct PlayerNetPack {
 	int32_t pIFMaxDam;
 	int32_t pILMinDam;
 	int32_t pILMaxDam;
+
+	/** The town the player is in, or returns to from the dungeon (Player::_pCurrentTownId; 0 is Tristram). */
+	uint8_t townId;
 };
 #pragma pack(pop)
 

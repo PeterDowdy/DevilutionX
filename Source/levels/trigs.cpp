@@ -14,11 +14,13 @@
 #include "cursor.h"
 #include "diablo_msg.hpp"
 #include "game_mode.hpp"
+#include "levels/town_data.h"
 #include "multi.h"
 #include "utils/algorithm/container.hpp"
 #include "utils/format.hpp"
 #include "utils/is_of.hpp"
 #include "utils/language.h"
+#include "utils/log.hpp"
 #include "utils/utf8.hpp"
 
 namespace devilution {
@@ -29,6 +31,7 @@ TriggerStruct trigs[MAXTRIGGERS];
 int TWarpFrom;
 
 namespace {
+
 /** Specifies the dungeon piece IDs which constitute stairways leading down to the cathedral from town. */
 const uint16_t TownDownList[] = { 715, 714, 718, 719, 720, 722, 723, 724, 725, 726 };
 /** Specifies the dungeon piece IDs which constitute stairways leading down to the catacombs from town. */
@@ -109,44 +112,26 @@ bool IsWarpOpen(dungeon_type type)
 void InitTownTriggers()
 {
 	numtrigs = 0;
-
-	// Cathedral
-	trigs[numtrigs].position = { 25, 29 };
-	trigs[numtrigs]._tmsg = WM_DIABNEXTLVL;
-	numtrigs++;
-
-	if (IsWarpOpen(DTYPE_CATACOMBS)) {
-		trigs[numtrigs].position = { 49, 21 };
-		trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
-		trigs[numtrigs]._tlvl = 5;
-		numtrigs++;
-	}
-	if (IsWarpOpen(DTYPE_CAVES)) {
-		trigs[numtrigs].position = { 17, 69 };
-		trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
-		trigs[numtrigs]._tlvl = 9;
-		numtrigs++;
-	}
-	if (IsWarpOpen(DTYPE_HELL)) {
-		trigs[numtrigs].position = { 41, 80 };
-		trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
-		trigs[numtrigs]._tlvl = 13;
-		numtrigs++;
-	}
-	if (IsWarpOpen(DTYPE_NEST)) {
-		trigs[numtrigs].position = { 80, 62 };
-		trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
-		trigs[numtrigs]._tlvl = 17;
-		numtrigs++;
-	}
-	if (IsWarpOpen(DTYPE_CRYPT)) {
-		trigs[numtrigs].position = { 36, 24 };
-		trigs[numtrigs]._tmsg = WM_DIABTOWNWARP;
-		trigs[numtrigs]._tlvl = 21;
-		numtrigs++;
-	}
-
 	trigflag = false;
+
+	const TownConfig *config = GetCurrentTownConfig();
+	if (config == nullptr) {
+		LogError("InitTownTriggers: current town not registered");
+		return;
+	}
+
+	for (const TownTrigger &trigger : config->triggers) {
+		if (trigger.warpGate.has_value() && !IsWarpOpen(*trigger.warpGate))
+			continue;
+		if (numtrigs >= MAXTRIGGERS) {
+			LogError("InitTownTriggers: more than MAXTRIGGERS ({})", MAXTRIGGERS);
+			break;
+		}
+		trigs[numtrigs].position = trigger.position;
+		trigs[numtrigs]._tmsg = trigger.msg;
+		trigs[numtrigs]._tlvl = trigger.level;
+		numtrigs++;
+	}
 }
 
 void InitL1Triggers()
@@ -347,7 +332,56 @@ void InitVPTriggers()
 	trigs[0]._tmsg = WM_DIABRTNLVL;
 }
 
-bool ForceTownTrig()
+/** @brief The hover text of a town trigger: its own label, else what it leads to. */
+std::string TownTriggerLabel(const TownTrigger &trigger)
+{
+	if (!trigger.label.empty())
+		return trigger.label;
+	switch (trigger.msg) {
+	case WM_DIABNEXTLVL:
+		return std::string(_("Down to dungeon"));
+	case WM_DIABTOWNWARP:
+		switch (trigger.level) {
+		case 5: return std::string(_("Down to catacombs"));
+		case 9: return std::string(_("Down to caves"));
+		case 13: return std::string(_("Down to hell"));
+		case 17: return std::string(_("Down to Hive"));
+		case 21: return std::string(_("Down to Crypt"));
+		default: return FormatRuntime(_("Down to level {:d}"), trigger.level);
+		}
+	case WM_DIABTOWNSWITCH:
+		return FormatRuntime(_("To {:s}"), GetTownName(static_cast<uint8_t>(trigger.level)));
+	default:
+		return {};
+	}
+}
+
+/**
+ * @brief Hover for the triggers of the town's configuration (TownConfig::triggers): the cursor on a trigger's square or one
+ * next to it. In Tristram only the town links, as its stairs and warps are found by their pieces (ForceTristramTrig).
+ */
+bool ForceConfiguredTownTrig(bool tristram)
+{
+	const TownConfig *config = GetCurrentTownConfig();
+	if (config == nullptr)
+		return false;
+	for (const TownTrigger &trigger : config->triggers) {
+		if (tristram && trigger.msg != WM_DIABTOWNSWITCH)
+			continue;
+		if (trigger.warpGate.has_value() && !IsWarpOpen(*trigger.warpGate))
+			continue;
+		if (trigger.msg == WM_DIABTOWNSWITCH && !GetTownRegistry().HasTown(static_cast<uint8_t>(trigger.level)))
+			continue;
+		if (cursPosition.WalkingDistance(trigger.position) > 1)
+			continue;
+		InfoString = TownTriggerLabel(trigger);
+		cursPosition = trigger.position;
+		return true;
+	}
+	return false;
+}
+
+bool ForceTristramTrig()
 {
 	for (const uint16_t tileId : TownDownList) {
 		if (dPiece[cursPosition.x][cursPosition.y] == tileId) {
@@ -408,6 +442,14 @@ bool ForceTownTrig()
 	}
 
 	return false;
+}
+
+bool ForceTownTrig()
+{
+	const bool tristram = GetCurrentTownId() == TristramTownId;
+	if (tristram && ForceTristramTrig())
+		return true;
+	return ForceConfiguredTownTrig(tristram);
 }
 
 bool ForceL1Trig()
@@ -927,6 +969,10 @@ void CheckTriggers()
 		case WM_DIABTWARPUP:
 			TWarpFrom = currlevel;
 			StartNewLvl(myPlayer, trigs[i]._tmsg, 0);
+			break;
+		case WM_DIABTOWNSWITCH:
+			if (GetTownRegistry().HasTown(static_cast<uint8_t>(trigs[i]._tlvl)))
+				StartNewLvl(myPlayer, trigs[i]._tmsg, trigs[i]._tlvl);
 			break;
 		default:
 			app_fatal("Unknown trigger msg");

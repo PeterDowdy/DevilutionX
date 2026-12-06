@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "levels/gendung.h"
 #include "utils/attributes.h"
@@ -74,6 +75,10 @@ void snd_deinit();
 _music_id GetLevelMusic(dungeon_type dungeonType);
 void music_stop();
 void music_start(_music_id nTrack);
+/**
+ * @brief The track TMUSIC_TOWN plays for the town the game is in (empty: the stock town music). Returns whether it changed.
+ */
+bool SetTownMusic(std::string_view path);
 void sound_disable_music(bool disable);
 int sound_get_or_set_music_volume(int volume);
 int sound_get_or_set_sound_volume(int volume);
