@@ -34,6 +34,13 @@
 #include "towners.h"
 #include "utils/log.hpp"
 #include "utils/ui_fwd.h"
+// "ui": the dialogues drawn see-through over the game view
+#include "automap.h"
+#include "diablo_msg.hpp"
+#include "help.h"
+#include "minitext.h"
+#include "plrmsg.h"
+#include "stores.h"
 
 #ifdef USE_SDL3
 #include <SDL3/SDL_events.h>
@@ -601,6 +608,30 @@ void AfterGameTick()
 			}
 			LogInfo("HD showcase: mset {} u{} g{} f{} placed {} posed {} frames {}", Int(command, 0), unique, static_cast<int>(graphic), frame, placed, posed,
 			    monsterType.getAnimData(graphic).frames);
+		}
+	} else if (command.verb == "ui" && !command.args.empty()) {
+		// ui store <TalkID> | qtext <speech id> | msg <diablo_message> | chat <words> | help | minimap | close: open (or close) a dialogue
+		// whose box is drawn see-through over the game view (DrawHalfTransparentRectTo)
+		const std::string &what = command.args[0];
+		if (what == "store") StartStore(static_cast<TalkID>(Int(command, 1)));
+		if (what == "qtext") InitQTextMsg(static_cast<_speech_id>(Int(command, 1)));
+		if (what == "msg") InitDiabloMsg(static_cast<diablo_message>(Int(command, 1)), 1000000);
+		if (what == "chat") {
+			std::string text;
+			for (size_t i = 1; i < command.args.size(); ++i)
+				text += (i > 1 ? " " : "") + command.args[i];
+			EventPlrMsg(text);
+		}
+		if (what == "help") DisplayHelp();
+		if (what == "minimap") {
+			SetAutomapType(AutomapType::Minimap);
+			AutomapActive = true;
+		}
+		if (what == "close") {
+			if (IsPlayerInStore()) StartStore(TalkID::None);
+			qtextflag = false;
+			HelpFlag = false;
+			AutomapActive = false;
 		}
 	} else if (command.verb == "quit") {
 		diablo_quit(0);
