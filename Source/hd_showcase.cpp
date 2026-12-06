@@ -550,6 +550,13 @@ void AfterGameTick()
 			InitCorpses(); // (a type new to the level needs its corpse: its deaths would draw corpse -1)
 			LogInfo("HD showcase: spawn {} x{} (placed {})", Int(command, 0), count, placed);
 		}
+	} else if (command.verb == "looks") {
+		// looks: the HD looks of the level's monsters and corpses composed ahead, as a level load does (monster-variants: after "spawn" / "mset",
+		// which add monsters a level load never saw), and what they took
+		const auto start = SDL_GetTicks();
+		PreloadHdMonsterLooks();
+		const hd::LookUse use = hd::Looks();
+		LogInfo("HD showcase: looks ahead {} waiting {} waiting_bytes {} taken {} on_draw {} ({} ms)", use.ahead, use.waiting, use.waitingBytes, use.taken, use.onDraw, SDL_GetTicks() - start);
 	} else if (command.verb == "score") {
 #ifdef DEVILUTIONX_SCORING
 		ScoreBoardFlag = command.args.empty() || command.args[0] != "off";

@@ -3517,6 +3517,7 @@ std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	LoadGameLevelResetCursor();
 	SetRndSeedForDungeonLevel();
 	NaKrulTomeSequence = 0;
+	hd::SetLookLevel(setlevel ? 1000 + static_cast<int>(setlvlnum) : static_cast<int>(currlevel), firstflag); // (the corpses' HD looks noted from now on are this level's)
 
 	IncProgress();
 
