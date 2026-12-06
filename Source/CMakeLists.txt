@@ -358,6 +358,7 @@ add_devilutionx_object_library(libdevilutionx_primitive_render
 )
 target_link_dependencies(libdevilutionx_primitive_render
   PUBLIC
+  libdevilutionx_hd
   libdevilutionx_palette_blending
   libdevilutionx_surface
 )
