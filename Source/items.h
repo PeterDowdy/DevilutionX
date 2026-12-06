@@ -509,6 +509,8 @@ hd::ItemGraphic HdItemGraphic(const Item &item, bool dropped);
  * client in a game knows alike, so all of them draw a hero with the same art. Also notes what the hero holds (CalcPlrInv).
  */
 hd::HeldItem HdHeldItem(const Player &player);
+/** The HD art the hero's animations (those loaded) draw with what it holds now, loaded ahead of their draws (hd::PreloadHeroArt). */
+void HdPreloadHeroArt(const Player &player);
 bool IsItemAvailable(int i);
 void ClearUniqueItemFlags();
 void InitItemGFX();
