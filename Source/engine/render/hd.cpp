@@ -467,6 +467,34 @@ struct QueuedIcon {
 std::vector<QueuedIcon> QueuedIcons;
 
 /**
+ * Zoom (BeforeZoom, AfterZoom): the game draws the view at half size into the top-left of the PalSurface, then doubles it in place. What the
+ * half-size view was (its indices, the plane and what is kept behind it, its effect layers) is kept here, composed in HD on its own at each
+ * present (ZoomFrame), and the doubled view's pixels (marked FreeZoomed) show that picture at twice its size.
+ */
+constexpr uint8_t FreeZoomed = 3; ///< PixelProvenance::free of a pixel of the doubled view (image 0)
+struct ZoomCapture {
+	uint32_t gen = 0;      ///< which capture (TakeSnapshot copies a new one)
+	int pitch = 0, rows = 0; ///< the rows 0 .. rows of the PalSurface, its pitch and width
+	int width = 0;
+	int srcX = 0, srcY = 0, srcW = 0, srcH = 0; ///< the half-size view
+	int dstX = 0, dstY = 0, dstW = 0, dstH = 0; ///< the doubled view
+	std::vector<uint8_t> pixels, behindIdx, behind2Idx, blendLit;
+	std::vector<PixelProvenance> plane, behind, behind2;
+	std::vector<Overlay> overlays;
+	SDL_Surface *pal = nullptr; ///< over ``pixels`` (made when composed)
+};
+ZoomCapture ZoomLive;
+/** The half-size view composed in HD (ComposeZoom), rows 0 .. rows, the PalSurface's width times Scale wide; ZoomReady while the frame's main rows compose. */
+std::vector<uint32_t> ZoomFrame;
+bool ZoomReady = false;
+
+/** Whether ``p``, the provenance of a pixel that holds ``index``, is a pixel of the doubled view (Zoom) that still shows. */
+bool IsZoomed(const PixelProvenance &p, uint8_t index)
+{
+	return p.image == 0 && p.free == FreeZoomed && p.written == index;
+}
+
+/**
  * What composing a frame reads besides its PalSurface and the images: the provenance plane and what is kept behind its pixels, the game
  * view's rectangle (Stale), the effect layers, the queued icons and the draws' notes. While Present composes the frame itself, the live ones
  * (LiveSource); while the main thread already draws the next frame (DEVILUTIONX_HD_PIPELINE, see Present), copies of the frame's own.
@@ -488,6 +516,7 @@ struct ComposeSource {
 	const std::unordered_map<uint32_t, uint8_t> *drawLights = nullptr;
 	const std::unordered_map<uint32_t, DrawOutlineInfo> *drawOutlines = nullptr;
 	const std::unordered_set<uint32_t> *chromaticLocal = nullptr;
+	ZoomCapture *zoom = nullptr; ///< the zoomed view's half-size picture (ZoomLive, or the snapshot's copy)
 
 	/** Stale, for this frame's game view. */
 	[[nodiscard]] bool Stale(const PixelProvenance &p, int x, int y) const
@@ -1386,6 +1415,7 @@ ComposeSource LiveSource()
 	s.drawLights = &DrawLights;
 	s.drawOutlines = &DrawOutlines;
 	s.chromaticLocal = &ChromaticLocalDraws;
+	s.zoom = &ZoomLive;
 	return s;
 }
 
@@ -3110,17 +3140,39 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 		const uint8_t *lut = stable && grade != nullptr && im.idx.empty() ? channelLuts.For(grade, floorFactor) : nullptr;
 		return SampleBlock(im, pp, px, py, cc, grade, d, stride, und, floorFactor, lv, oc, stable ? pc : nullptr, lut);
 	};
+	// The HD block of a pixel of the doubled view (x, y) (IsZoomed): its half-size view's picture (ZoomFrame) at twice its size, into ``out``
+	const ZoomCapture *zoom = Src.zoom;
+	const auto zoomed = [&](const PixelProvenance &q, uint8_t index, int x, int y) {
+		return ZoomReady && IsZoomed(q, index) && !Src.Stale(q, x, y);
+	};
+	const auto zoomBlock = [&](int x, int y, uint32_t *out, int stride) {
+		const int zStride = zoom->width * n;
+		// Zoom doubles from the bottom right: an odd width or height leaves the first column or row a single pixel
+		const int d = x - zoom->dstX + (zoom->dstW & 1), r = y - zoom->dstY + (zoom->dstH & 1);
+		for (int j = 0; j < n; ++j) {
+			const int v = zoom->srcY * n + std::clamp((r * n + j) / 2, 0, zoom->srcH * n - 1);
+			const uint32_t *row = &ZoomFrame[static_cast<size_t>(v) * zStride];
+			for (int i = 0; i < n; ++i)
+				out[static_cast<size_t>(j) * stride + i] = row[zoom->srcX * n + std::clamp((d * n + i) / 2, 0, zoom->srcW * n - 1)];
+		}
+	};
 	// The HD block of what was behind the pixel at ``at`` (BehindProv / BehindIdx), graded as its own draw, or its plain colour, into ``under``
 	const auto behindBlock = [&](size_t at, int x, int y, uint32_t *under) {
 		const uint8_t behind = Src.behindIdx[at];
 		const SDL_Color bc = live[behind];
 		const PixelProvenance &bp = Src.behind[at];
+		if (zoomed(bp, behind, x, y)) { // the doubled view behind (a box or the cursor over it)
+			zoomBlock(x, y, under, n);
+			return;
+		}
 		if (haveBehind2 && IsTint(bp, behind) && !Src.Stale(bp, x, y)) { // a see-through box behind: its own behind, darkened (Tint)
 			const uint8_t b2 = Src.behind2Idx[at];
 			const SDL_Color b2c = live[b2];
 			const PixelProvenance &bp2 = Src.behind2[at];
 			const HdImage *b2Img = bp2.image != 0 && bp2.written == b2 && !Src.Stale(bp2, x, y) ? &Images[bp2.image] : nullptr;
-			if (b2Img == nullptr || b2Img->w == 0
+			if (zoomed(bp2, b2, x, y))
+				zoomBlock(x, y, under, n);
+			else if (b2Img == nullptr || b2Img->w == 0
 			    || !Sample(*b2Img, bp2, x, y, b2c, GradeOf(bp2, Src.behind2, Src.behind2Idx, pal->pitch, w, pal->h, x, y, live, behind2Scratch, behind2Cache), under, n, nullptr, FloorFactorOf(bp2, behind2FloorCache), live, &behind2OutlineCache, &behind2PalCache, &behind2Scratch))
 				FillBlock(under, n, n, 0xFF000000U | (b2c.r << 16) | (b2c.g << 8) | b2c.b);
 			TintBlock(under, n * n, live[bp.source], bp.light);
@@ -3155,6 +3207,10 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 			uint32_t *dst = &frameBuf[static_cast<size_t>(y) * n * outW + static_cast<size_t>(x) * n];
 			const PixelProvenance *p = havePlane ? &Src.plane[at] : nullptr; // (PrepareRows cleared the pixels drawn before the view was drawn anew)
 			const HdImage *img = p != nullptr && p->image != 0 && p->written == index ? &Images[p->image] : nullptr;
+			if (img == nullptr && p != nullptr && zoomed(*p, index, x, y)) {
+				zoomBlock(x, y, dst, outW);
+				continue;
+			}
 			if (img == nullptr && p != nullptr && haveBehind && IsTint(*p, index) && !Src.Stale(*p, x, y)) {
 				// A see-through box (Tint): the HD block of what was behind it, blended half with the box's colour as often as the box went over it
 				uint32_t under[64];
@@ -3372,6 +3428,11 @@ void Collect()
 	}
 	for (const Offscreen &o : Offscreens)
 		mark(o.plane);
+	mark(ZoomLive.plane); // (the zoomed view's half-size picture, composed at every present)
+	mark(ZoomLive.behind);
+	mark(ZoomLive.behind2);
+	for (const Overlay &o : ZoomLive.overlays)
+		if (o.fx < shown.size()) shown[o.fx] = 1;
 	for (const Overlay &o : Overlays)
 		shown[o.fx] = 1;
 	std::vector<uint32_t> keep;
@@ -3733,6 +3794,54 @@ ComposePool &GetComposePool()
 	return pool;
 }
 
+void ComposePass(SDL_Surface *pal, uint32_t *frameBuf, int frameStride);
+
+/** Copies the capture ``from`` into ``to`` (its own surface aside). */
+void CopyZoom(ZoomCapture &to, const ZoomCapture &from)
+{
+	SDL_Surface *const keep = to.pal;
+	to = from;
+	to.pal = keep;
+}
+
+/** Composes the zoomed view's half-size picture (Src.zoom) into ZoomFrame, as a frame of its own, for the doubled view's pixels (IsZoomed). */
+void ComposeZoom(SDL_Surface *pal)
+{
+	ZoomReady = false;
+	ZoomCapture *zoom = Src.zoom;
+	if (zoom == nullptr || zoom->rows <= 0 || zoom->pitch != pal->pitch || zoom->width != pal->w || zoom->srcW <= 0 || zoom->srcH <= 0
+	    || zoom->pixels.size() != static_cast<size_t>(zoom->pitch) * zoom->rows || zoom->plane.size() != zoom->pixels.size())
+		return;
+	if (zoom->pal != nullptr && (zoom->pal->pixels != zoom->pixels.data() || zoom->pal->h != zoom->rows || zoom->pal->w != zoom->width)) {
+		SDL_FreeSurface(zoom->pal);
+		zoom->pal = nullptr;
+	}
+	if (zoom->pal == nullptr) zoom->pal = SDL_CreateRGBSurfaceWithFormatFrom(zoom->pixels.data(), zoom->width, zoom->rows, 8, zoom->pitch, SDL_PIXELFORMAT_INDEX8);
+	if (zoom->pal == nullptr) return;
+	const SDL_Palette *palette = pal->format->palette;
+	SDL_SetPaletteColors(zoom->pal->format->palette, palette->colors, 0, std::min(palette->ncolors, zoom->pal->format->palette->ncolors));
+	static const std::vector<QueuedIcon> NoIcons;
+	const ComposeSource main = Src;
+	const size_t size = zoom->plane.size();
+	Src.plane = zoom->plane.data();
+	Src.pitch = zoom->pitch;
+	Src.height = zoom->rows;
+	Src.size = size;
+	const bool behind = zoom->behind.size() == size && zoom->behindIdx.size() == size;
+	Src.behind = behind ? zoom->behind.data() : nullptr;
+	Src.behindIdx = behind ? zoom->behindIdx.data() : nullptr;
+	const bool behind2 = behind && zoom->behind2.size() == size && zoom->behind2Idx.size() == size;
+	Src.behind2 = behind2 ? zoom->behind2.data() : nullptr;
+	Src.behind2Idx = behind2 ? zoom->behind2Idx.data() : nullptr;
+	Src.blendLit = zoom->blendLit.size() == size ? zoom->blendLit.data() : nullptr;
+	Src.overlays = &zoom->overlays;
+	Src.icons = &NoIcons;
+	ZoomFrame.resize(static_cast<size_t>(zoom->width) * Scale * zoom->rows * Scale);
+	ComposePass(zoom->pal, ZoomFrame.data(), zoom->width * Scale);
+	Src = main;
+	ZoomReady = true;
+}
+
 /** Composes the frame ``pal`` (with Src, set by the caller) into ``frameBuf`` (``frameStride`` pixels a row), or into Frame. */
 void Compose(SDL_Surface *pal, uint32_t *frameBuf = nullptr, int frameStride = 0)
 {
@@ -3741,6 +3850,14 @@ void Compose(SDL_Surface *pal, uint32_t *frameBuf = nullptr, int frameStride = 0
 		frameBuf = Frame.data();
 		frameStride = pal->w * Scale;
 	}
+	ComposeZoom(pal); // (the zoomed view's picture first: the frame's doubled view shows it)
+	ComposePass(pal, frameBuf, frameStride);
+	ZoomReady = false;
+}
+
+/** Compose's work on one picture (the frame, or the zoomed view's half-size picture). */
+void ComposePass(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
+{
 	ComposePool &pool = GetComposePool();
 	const int threads = pool.numThreads;
 	const int rows = (pal->h + threads - 1) / threads;
@@ -3851,6 +3968,7 @@ struct Snapshot {
 	std::vector<PixelProvenance> plane, behind, behind2;
 	std::vector<uint8_t> behindIdx, behind2Idx, blendLit;
 	bool havePlane = false, haveBehind = false, haveBehind2 = false, haveBlendLit = false;
+	ZoomCapture zoom; ///< the last ZoomLive copied (by its gen)
 	std::vector<Overlay> overlays;
 	std::vector<QueuedIcon> icons;
 	std::unordered_map<uint32_t, uint8_t> drawLights;
@@ -4018,8 +4136,10 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	snap.drawLights = DrawLights;
 	snap.drawOutlines = DrawOutlines;
 	snap.chromaticLocal = ChromaticLocalDraws;
+	if (snap.zoom.gen != ZoomLive.gen) CopyZoom(snap.zoom, ZoomLive);
 	ComposeSource &s = snap.src;
 	s = live0;
+	s.zoom = &snap.zoom;
 	s.plane = snap.havePlane ? snap.plane.data() : nullptr;
 	s.behind = snap.haveBehind ? snap.behind.data() : nullptr;
 	s.behindIdx = snap.haveBehind ? snap.behindIdx.data() : nullptr;
@@ -5546,6 +5666,69 @@ bool Tint(const Surface &out, Rectangle rect, uint8_t color, const uint8_t *lut)
 	return true;
 }
 
+void BeforeZoom(const Surface &out, Rectangle src)
+{
+	if (!Active || out.surface != Target || !OnMainThread() || !EnsurePlane()) return;
+	ZoomCapture &z = ZoomLive;
+	z.srcX = out.region.x + src.position.x;
+	z.srcY = out.region.y + src.position.y;
+	z.srcW = src.size.width;
+	z.srcH = src.size.height;
+	z.pitch = PlanePitch;
+	z.width = Target->w;
+	z.rows = std::clamp(z.srcY + z.srcH, 0, PlaneHeight);
+	const size_t n = static_cast<size_t>(z.pitch) * z.rows;
+	const auto *pixels = static_cast<const uint8_t *>(Target->pixels);
+	z.pixels.assign(pixels, pixels + n);
+	z.plane.assign(Plane.begin(), Plane.begin() + n);
+	const bool behind = BehindProv.size() == Plane.size();
+	if (behind) {
+		z.behind.assign(BehindProv.begin(), BehindProv.begin() + n);
+		z.behindIdx.assign(BehindIdx.begin(), BehindIdx.begin() + n);
+	} else {
+		z.behind.clear();
+		z.behindIdx.clear();
+	}
+	if (behind && Behind2Prov.size() == Plane.size()) {
+		z.behind2.assign(Behind2Prov.begin(), Behind2Prov.begin() + n);
+		z.behind2Idx.assign(Behind2Idx.begin(), Behind2Idx.begin() + n);
+	} else {
+		z.behind2.clear();
+		z.behind2Idx.clear();
+	}
+	if (BlendLit.size() == Plane.size())
+		z.blendLit.assign(BlendLit.begin(), BlendLit.begin() + n);
+	else
+		z.blendLit.clear();
+	z.overlays = Overlays; // (the view's effect layers go with its picture)
+	z.dstW = z.dstH = 0;
+	++z.gen;
+}
+
+void AfterZoom(const Surface &out, Rectangle dst)
+{
+	ZoomCapture &z = ZoomLive;
+	if (!Active || out.surface != Target || !OnMainThread() || !EnsurePlane() || z.rows == 0) return;
+	z.dstX = out.region.x + dst.position.x;
+	z.dstY = out.region.y + dst.position.y;
+	z.dstW = dst.size.width;
+	z.dstH = dst.size.height;
+	const uint32_t serial = ++NextSerial;
+	const auto *pixels = static_cast<const uint8_t *>(Target->pixels);
+	const int x0 = std::max(z.dstX, 0), x1 = std::min(z.dstX + z.dstW, Target->w);
+	const int y0 = std::max(z.dstY, 0), y1 = std::min(z.dstY + z.dstH, PlaneHeight);
+	for (int y = y0; y < y1; ++y) {
+		for (int x = x0; x < x1; ++x) {
+			const size_t at = static_cast<size_t>(y) * PlanePitch + x;
+			PixelProvenance p {};
+			p.free = FreeZoomed;
+			p.written = pixels[at];
+			p.serial = serial;
+			Plane[at] = p;
+		}
+	}
+}
+
 void MarkOffThread(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t light, const uint8_t *lights, uint8_t color)
 {
 	const OffThreadDraw &d = OffThread;
@@ -5583,6 +5766,12 @@ void ForgetView(const Surface &out)
 	if (!Active || out.surface != Target || !EnsurePlane()) return;
 	// Not cleared here (a few MB every frame): the pixels drawn before now are told apart by their serial (Stale) and cleared as the frame
 	// is composed
+	ZoomLive.rows = 0; // (a zoomed view captures its picture anew: BeforeZoom)
+	ZoomLive.plane.clear();
+	ZoomLive.behind.clear();
+	ZoomLive.behind2.clear();
+	ZoomLive.overlays.clear();
+	++ZoomLive.gen;
 	ViewX0 = std::max(out.region.x, 0);
 	ViewY0 = std::max(out.region.y, 0);
 	ViewX1 = std::min(out.region.x + out.region.w, Target->w);
@@ -6430,6 +6619,8 @@ uint8_t LightLevelOf(const uint8_t * /*table*/) { return 0; }
 void KeepBehind(const uint8_t * /*dst*/, unsigned /*n*/) { }
 void MarkBlend(const uint8_t * /*dst*/, const uint8_t * /*lit*/, unsigned /*n*/) { }
 bool Tint(const Surface & /*out*/, Rectangle /*rect*/, uint8_t /*color*/, const uint8_t * /*lut*/) { return false; }
+void BeforeZoom(const Surface & /*out*/, Rectangle /*src*/) { }
+void AfterZoom(const Surface & /*out*/, Rectangle /*dst*/) { }
 std::atomic<bool> OffThreadTracking { false };
 void MarkOffThread(const uint8_t * /*dst*/, const uint8_t * /*src*/, unsigned /*n*/, uint8_t /*light*/, const uint8_t * /*lights*/, uint8_t /*color*/) { }
 bool Enabled() { return false; }

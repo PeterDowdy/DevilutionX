@@ -406,6 +406,17 @@ void MarkBlend(const uint8_t *dst, const uint8_t *lit, unsigned n);
  */
 bool Tint(const Surface &out, Rectangle rect, uint8_t color, const uint8_t *lut);
 
+/**
+ * Zoom: the game draws the view at half size into the top-left of the PalSurface (``src``, in ``out``'s coordinates) and doubles it in place
+ * over ``dst``. BeforeZoom, before the doubling, keeps what the half-size view is (its indices, provenance, what is behind its pixels and its
+ * effect layers); AfterZoom marks the doubled view's pixels. At presentation the half-size view is composed in HD as a frame of its own, and
+ * each pixel of the doubled view that still holds what the doubling wrote shows that picture at twice its size (each HD pixel 2 x 2), so the
+ * zoomed view is the HD picture enlarged, not the 1997 one; what is drawn over it later (the panels, boxes, the cursor) as usual. Kept until
+ * the view is drawn anew (ForgetView). Without a pack, nothing.
+ */
+void BeforeZoom(const Surface &out, Rectangle src);
+void AfterZoom(const Surface &out, Rectangle dst);
+
 /** Whether an HD pack is loaded. */
 bool Enabled();
 
