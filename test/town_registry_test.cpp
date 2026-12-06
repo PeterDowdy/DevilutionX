@@ -55,10 +55,11 @@ TEST(TownRegistry, RegisterTown_HasTown_GetTown_RoundTrip)
 	EXPECT_EQ(registry.GetTown(TestTownAlphaId).name, "Testburg");
 }
 
-TEST(TownRegistry, GetTown_ThrowsForUnregistered)
+TEST(TownRegistry, HasTown_FalseForUnregistered)
 {
+	// The fork builds without exceptions (GetTown on an unknown id would abort): callers check HasTown first.
 	TownRegistry registry;
-	EXPECT_THROW(static_cast<void>(registry.GetTown(UnknownTownId)), std::out_of_range);
+	EXPECT_FALSE(registry.HasTown(UnknownTownId));
 }
 
 TEST(TownRegistry, SetCurrentTown_GetCurrentTown_RoundTrip)

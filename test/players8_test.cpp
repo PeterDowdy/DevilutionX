@@ -8,6 +8,7 @@
 #include "engine/lighting_defs.hpp"
 #include "engine/palette.h"
 #include "engine/player_colors.hpp"
+#include "levels/town_data.h"
 #include "monster.h"
 #include "multi.h"
 #include "player.h"

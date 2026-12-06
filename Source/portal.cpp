@@ -15,6 +15,7 @@
 namespace devilution {
 
 static_assert(MAXPORTAL == MAX_PLRS, "one town portal per player");
+static_assert(NumTownPortalSlots == MAXPORTAL, "a town has a portal spot per portal");
 
 /** In-game state of portals. */
 Portal Portals[MAXPORTAL];
@@ -25,15 +26,6 @@ namespace {
 size_t portalindex;
 
 } // namespace
-
-Point GetPortalTownPosition(size_t playerId)
-{
-	// Rows of four, two squares apart: players 1-4 on the original row (57..63, 40), players 5-8 three rows
-	// further south (57..63, 43), where the squares and the arrival squares one down and right are open floor.
-	const int column = static_cast<int>(playerId % 4);
-	const int row = static_cast<int>(playerId / 4);
-	return { 57 + (2 * column), 40 + (3 * row) };
-}
 
 void InitPortals()
 {
