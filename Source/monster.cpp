@@ -3978,10 +3978,13 @@ void PreloadHdMonsterLooks()
 		if (monster.isUnique() || monster.levelType >= LevelMonsterTypeCount) continue;
 		seeds[monster.levelType].push_back(monster.rndItemSeed);
 	}
+	// standing and walking before the level starts (what shows first), the rest in the background while it plays
 	for (size_t t = 0; t < LevelMonsterTypeCount; t++) {
 		if (seeds[t].empty()) continue;
-		for (const AnimStruct &anim : LevelMonsterTypes[t].anims)
-			if (anim.sprites) hd::PreloadLooks(*anim.sprites, seeds[t]);
+		for (const MonsterGraphic graphic : { MonsterGraphic::Stand, MonsterGraphic::Walk, MonsterGraphic::Attack, MonsterGraphic::GotHit, MonsterGraphic::Death, MonsterGraphic::Special }) {
+			const AnimStruct &anim = LevelMonsterTypes[t].getAnimData(graphic);
+			if (anim.sprites) hd::PreloadLooks(*anim.sprites, seeds[t], /*background=*/graphic != MonsterGraphic::Stand && graphic != MonsterGraphic::Walk);
+		}
 	}
 	for (int x = 0; x < MAXDUNX; x++) {
 		for (int y = 0; y < MAXDUNY; y++) {
