@@ -909,6 +909,8 @@ GameplayOptions::GameplayOptions()
     , theoQuest("Theo Quest", OptionEntryFlags::CantChangeInGame | OptionEntryFlags::OnlyHellfire, N_("Theo Quest"), N_("Enable Little Girl quest."), false)
     , cowQuest("Cow Quest", OptionEntryFlags::CantChangeInGame | OptionEntryFlags::OnlyHellfire, N_("Cow Quest"), N_("Enable Jersey's quest. Lester the farmer is replaced by the Complete Nut."), false)
     , friendlyFire("Friendly Fire", OptionEntryFlags::CantChangeInMultiPlayer, N_("Friendly Fire"), N_("Allow arrow/spell damage between players in multiplayer even when the friendly mode is on."), true)
+    , friendlyFireAreaOnly("Friendly Fire Area Only", OptionEntryFlags::CantChangeInMultiPlayer, N_("Area-Only Friendly Fire"), N_("Disable friendly fire for arrows and non-area spells while preserving friendly fire for area spells (Fire Wall, Fireball, Flash, Nova, Flame Wave, Apocalypse, Inferno, etc.)."), false)
+    , friendlyProjectilePassThroughPenalty("Ally Pass-Through Penalty", OptionEntryFlags::CantChangeInMultiPlayer, N_("Ally Pass-Through Penalty"), N_("Reduces friendly projectile damage by 25% (multiplicative) for each allied player it passes through."), false)
     , multiplayerFullQuests("MultiplayerFullQuests", OptionEntryFlags::CantChangeInMultiPlayer, N_("Full quests in Multiplayer"), N_("Enables the full/uncut singleplayer version of quests."), false)
 #ifdef DEVILUTIONX_SCORING
     , scoring("Scoring", OptionEntryFlags::CantChangeInMultiPlayer, N_("Scoring"), N_("Multiplayer games you host keep a score and a leader board (kills, uniques, gold, potions, identifying). Point values are in the [Scoring] section of diablo.ini."), false)
@@ -957,6 +959,8 @@ std::vector<OptionEntryBase *> GameplayOptions::GetEntries()
 	return {
 		&tickRate,
 		&friendlyFire,
+		&friendlyFireAreaOnly,
+		&friendlyProjectilePassThroughPenalty,
 		&multiplayerFullQuests,
 #ifdef DEVILUTIONX_SCORING
 		&scoring,

@@ -7,6 +7,12 @@
 
 namespace devilution {
 
+enum FriendlyFireMode : uint8_t {
+	FriendlyFireOff = 0,
+	FriendlyFireAll = 1,
+	FriendlyFireAreaOnly = 2,
+};
+
 struct GameData {
 	int32_t size;
 	/**
@@ -21,7 +27,11 @@ struct GameData {
 	uint8_t scoring;
 	/** The host's [Scoring] point values differ from the defaults (shown in the game list as "custom"). */
 	uint8_t scoringCustom;
-	uint8_t reserved;
+	/**
+	 * Reduce friendly projectile damage by 25% (multiplicative) for each allied player it passes through.
+	 * Was a reserved byte: 0 means off, which is what older builds send.
+	 */
+	uint8_t bAllyPassThroughPenalty;
 	/** Branding id (e.g. "DRTL"/"HRTL"/"DXMD") for display only. A mod may change it via its manifest. */
 	uint32_t programid;
 	uint8_t versionMajor;
@@ -32,6 +42,7 @@ struct GameData {
 	uint8_t bRunInTown;
 	uint8_t bTheoQuest;
 	uint8_t bCowQuest;
+	/** FriendlyFireMode: 0 = Off, 1 = All, 2 = Area spells only. */
 	uint8_t bFriendlyFire;
 	uint8_t fullQuests;
 	/** Used to initialise the seed table for dungeon levels so players in multiplayer games generate the same layout */

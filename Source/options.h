@@ -614,6 +614,10 @@ struct GameplayOptions : OptionCategoryBase {
 	OptionEntryBoolean cowQuest;
 	/** @brief Will players still damage other players in non-PvP mode. */
 	OptionEntryBoolean friendlyFire;
+	/** @brief Disable friendly fire for arrows and non-area spells while preserving it for area spells. */
+	OptionEntryBoolean friendlyFireAreaOnly;
+	/** @brief Reduce friendly projectile damage by 25% (multiplicative) per allied player passed through. */
+	OptionEntryBoolean friendlyProjectilePassThroughPenalty;
 	/** @brief Enables the full/uncut singleplayer version of quests. */
 	OptionEntryBoolean multiplayerFullQuests;
 #ifdef DEVILUTIONX_SCORING
