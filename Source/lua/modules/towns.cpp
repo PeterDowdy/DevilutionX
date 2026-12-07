@@ -236,6 +236,20 @@ std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 				npc.animFrames = static_cast<uint8_t>(*v);
 			if (sol::optional<int> v = t["delay"])
 				npc.animDelay = static_cast<int16_t>(*v);
+			if (sol::optional<sol::table> order = t["order"]) {
+				std::vector<uint8_t> frames;
+				for (const auto &f : *order)
+					frames.push_back(static_cast<uint8_t>(f.second.as<int>()));
+				npc.animOrder = std::move(frames);
+			}
+			if (sol::optional<sol::table> after = t["drawAfter"]) {
+				sol::optional<int> ax = (*after)["x"];
+				sol::optional<int> ay = (*after)["y"];
+				if (ax && ay)
+					npc.drawAfter = Point { *ax, *ay };
+				else
+					LogError("registerTown: npcs[].drawAfter needs x and y");
+			}
 			if (sol::optional<sol::table> gossip = t["gossip"]) {
 				std::vector<std::string> ids;
 				for (const auto &g : *gossip)
@@ -391,6 +405,10 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "Optional npcs: array of tables { role, x, y, name?, anim?, frames?, delay?, gossip? }.\n"
 	    "  role selects the behavior: smith, healer, deadguy, tavern, storyteller, drunk, witch, barmaid, boy, cow, farmer, girl, cowfarmer.\n"
 	    "  Omitted fields fall back to Tristram's data for that role. gossip is a list of speech ids such as \"TEXT_PEPIN2\".\n"
+	    "  anim, frames, delay: the NPC's sprite in this town (a CEL path such as \"towners\\\\twnf\\\\twnflean\", its frame count and\n"
+	    "  ticks per frame); also order: its frame sequence (0-based frames, as towners.tsv's animOrder). Also drawAfter = { x, y }: the\n"
+	    "  sprite is drawn when that later square is drawn (at the NPC's own place), so it can overlap what stands there, e.g. arms on a\n"
+	    "  counter; the sprite must leave out what that square hides.\n"
 	    "  A renamed NPC is addressed by its name in menus (\"Talk to ...\"). Without npcs, the default Tristram NPCs are used.",
 	    LuaRegisterTown);
 

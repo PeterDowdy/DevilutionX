@@ -85,6 +85,13 @@ struct TownNpc {
 	std::optional<std::string> animPath;
 	std::optional<uint8_t> animFrames;
 	std::optional<int16_t> animDelay;
+	/** Frame sequence of the animation (0-based frames), like towners.tsv's animOrder; without it the frames play in order. */
+	std::optional<std::vector<uint8_t>> animOrder;
+	/**
+	 * Draw the NPC's sprite when this (later) square is drawn instead of its own, at its own place on screen, so that it can overlap
+	 * what stands there (forearms on a counter). The sprite must leave out what that square's pillar hides (the counter's front).
+	 */
+	std::optional<Point> drawAfter;
 	/** Speech ids by enum name, e.g. "TEXT_PEPIN2". */
 	std::optional<std::vector<std::string>> gossip;
 };

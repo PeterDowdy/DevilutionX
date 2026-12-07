@@ -81,6 +81,7 @@ endif()
 set(risingsun_mod
   manifest.ini
   lua/mods/risingsun/init.lua
+  towners/twnf/twnflean.cel
   levels/risingsun/tavern.cel
   levels/risingsun/tavern.dun
   levels/risingsun/tavern.min
