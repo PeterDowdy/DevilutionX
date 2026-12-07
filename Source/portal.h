@@ -15,7 +15,8 @@ namespace devilution {
 // Defined in player.h, forward declared here to allow for functions which operate in the context of a player.
 struct Player;
 
-#define MAXPORTAL 4
+/** One town portal per player: equals MAX_PLRS (checked in portal.cpp). Saves keep four records (loadsave.cpp). */
+#define MAXPORTAL 8
 
 struct Portal {
 	bool open;

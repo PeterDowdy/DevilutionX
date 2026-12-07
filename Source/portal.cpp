@@ -14,6 +14,9 @@
 
 namespace devilution {
 
+static_assert(MAXPORTAL == MAX_PLRS, "one town portal per player");
+static_assert(NumTownPortalSlots == MAXPORTAL, "one town portal spot per portal (levels/town_data.h)");
+
 /** In-game state of portals. */
 Portal Portals[MAXPORTAL];
 

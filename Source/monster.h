@@ -28,6 +28,7 @@
 #include "tables/monstdat.h"
 #include "tables/spelldat.h"
 #include "tables/textdat.h"
+#include "utils/attributes.h"
 #include "utils/fixed_point.hpp"
 #include "utils/language.h"
 
@@ -274,7 +275,8 @@ struct Monster { // note: missing field _mAFNum
 	UniqueMonsterType uniqueType;
 	uint8_t uniqTrans;
 	int8_t corpseId;
-	int8_t whoHit;
+	/** Bit mask of the players who hit this monster (bit = player id); unsigned so player 8 is bit 7, not a sign. */
+	uint8_t whoHit;
 	uint8_t minDamage;
 	uint8_t maxDamage;
 	uint8_t minDamageSpecial;
@@ -492,7 +494,7 @@ struct Monster { // note: missing field _mAFNum
 };
 
 extern size_t LevelMonsterTypeCount;
-extern Monster Monsters[MaxMonsters];
+extern DVL_API_FOR_TEST Monster Monsters[MaxMonsters];
 extern unsigned ActiveMonsters[MaxMonsters];
 extern size_t ActiveMonsterCount;
 extern int MonsterKillCounts[NUM_MAX_MTYPES];

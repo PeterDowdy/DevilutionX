@@ -84,6 +84,8 @@ private:
 			request = std::move(*pkt);
 		}
 		net::buffer_t info(sizeof(GameData), 0);
+		const net::buffer_t tag = net::ProtocolJoinTag();
+		info.insert(info.end(), tag.begin(), tag.end());
 		std::expected<std::unique_ptr<net::packet>, net::PacketError> accept
 		    = factory.make_packet<net::PT_JOIN_ACCEPT>(net::PLR_MASTER, net::PLR_BROADCAST, *request->Cookie(), static_cast<net::plr_t>(1), info);
 		if (!accept.has_value()) return;
