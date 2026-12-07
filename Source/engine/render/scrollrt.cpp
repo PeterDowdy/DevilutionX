@@ -1224,6 +1224,7 @@ void Zoom(const Surface &out)
 	const int srcHeight = (out.h() + 1) / 2;
 	const int doubleableHeight = out.h() / 2;
 
+	hd::BeforeZoom(out, { { 0, 0 }, { srcWidth, srcHeight } }); // (the HD layer keeps the half-size view, to show it in HD at twice its size)
 	uint8_t *src = out.at(srcWidth - 1, srcHeight - 1);
 	uint8_t *dst = out.at(viewportOffsetX + viewportWidth - 1, out.h() - 1);
 	const bool oddViewportWidth = (viewportWidth % 2) == 1;
@@ -1254,6 +1255,7 @@ void Zoom(const Surface &out)
 	if ((out.h() % 2) == 1) {
 		memcpy(dst - out.pitch() + 1, dst + 1, viewportWidth);
 	}
+	hd::AfterZoom(out, { { viewportOffsetX, 0 }, { viewportWidth, out.h() } });
 }
 
 Displacement tileOffset;
@@ -1376,7 +1378,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 
 	if (*GetOptions().Graphics.zoom) {
 		Zoom(fullOut.subregionY(0, gnViewportHeight));
-		hd::NewScene(); // the view was drawn at half size and doubled: effect layers have no place in it
+		hd::NewScene(); // the view was drawn at half size and doubled: its effect layers went with its half-size picture (hd::BeforeZoom)
 	}
 
 #ifdef DUN_RENDER_STATS

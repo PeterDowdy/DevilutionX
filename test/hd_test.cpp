@@ -24,6 +24,7 @@
 #include "engine/clx_sprite.hpp"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/hd_archive.hpp"
+#include "engine/render/primitive_render.hpp"
 #include "engine/surface.hpp"
 #include "utils/palette_blending.hpp"
 #include "utils/png.h"
@@ -369,6 +370,150 @@ TEST(HdTest, ASeeThroughDrawOverAFreeSilhouetteKeepsWhatWasBehindTheSilhouette)
 	    "beside the hole: half the back art over the front art");
 	SDL_FreeSurface(frame);
 	SDL_FreeSurface(pal);
+}
+
+/** ``art`` blended half with ``box`` ``times`` times over, per channel as the HD layer does (BlendColors: (a + b) / 2, rounded down). */
+SDL_Color Boxed(SDL_Color art, SDL_Color box, int times)
+{
+	for (int i = 0; i < times; ++i)
+		art = { static_cast<uint8_t>((art.r + box.r) / 2), static_cast<uint8_t>((art.g + box.g) / 2), static_cast<uint8_t>((art.b + box.b) / 2), 255 };
+	return art;
+}
+
+TEST(HdTest, ASeeThroughBoxDarkensTheHdPictureNotThe1997One)
+{
+	// A dialogue's backdrop (a store, a towner's text, the help) is no art: DrawHalfTransparentRectTo blends what is under it with black. Its
+	// pixels held nothing the layer drew, so the box showed the 1997 picture, darkened, instead of the HD one
+	SDL_Surface *pal = nullptr;
+	std::array<uint8_t, 2> under {};
+	SDL_Surface *frame = DrawFreeScenario("tint", true, 60, &pal, [&under](SDL_Surface *s) {
+		under = { static_cast<uint8_t *>(s->pixels)[5 * s->pitch + 9], static_cast<uint8_t *>(s->pixels)[5 * s->pitch + 18] };
+		const Surface out(s);
+		DrawHalfTransparentRectTo(out, 8, 4, 4, 4);           // over the first sprite, once
+		for (int i = 0; i < 3; ++i)
+			DrawHalfTransparentRectTo(out, 16, 4, 4, 4);       // over the second, three times (the info boxes)
+		DrawHalfTransparentRectTo(out, 24, 4, 2, 2, Unique); // a box of a colour (the party panel's red) over nothing drawn in HD
+		static_cast<uint8_t *>(s->pixels)[7 * s->pitch + 11] = Own; // a draw without HD over the box (its text)
+	});
+	ASSERT_NE(frame, nullptr);
+	const std::array<SDL_Color, 256> colors = Palette();
+	const SDL_Color black = colors[0];
+	EXPECT_EQ(static_cast<uint8_t *>(pal->pixels)[5 * pal->pitch + 9], paletteTransparencyLookup[0][under[0]]) << "the PalSurface as without HD";
+	EXPECT_EQ(static_cast<uint8_t *>(pal->pixels)[5 * pal->pitch + 18], paletteTransparencyLookup[0][paletteTransparencyLookup[0][paletteTransparencyLookup[0][under[1]]]])
+	    << "the PalSurface as without HD, three boxes";
+	SDL_Color c = Boxed(FrontArt, black, 1);
+	ExpectColor(At(frame, 18, 10), c.r, c.g, c.b, "the HD art under the box, darkened");
+	ExpectColor(At(frame, 16, 8), c.r, c.g, c.b, "the art a free silhouette adds, under the box");
+	c = Boxed(FrontArt, black, 3);
+	ExpectColor(At(frame, 32, 10), c.r, c.g, c.b, "the HD art under three boxes");
+	c = Boxed(BackArt, black, 3);
+	ExpectColor(At(frame, 34, 10), c.r, c.g, c.b, "the back art in the front sprite's hole, under three boxes");
+	c = Boxed(Background, colors[Unique], 1);
+	ExpectColor(At(frame, 48, 8), c.r, c.g, c.b, "a box of a colour over a pixel without HD");
+	const SDL_Color own = colors[Own];
+	ExpectColor(At(frame, 22, 14), own.r, own.g, own.b, "a draw without HD over the box shows as drawn");
+	ExpectColor(At(frame, 24, 8), Background.r, Background.g, Background.b, "beside the box");
+	SDL_FreeSurface(frame);
+	SDL_FreeSurface(pal);
+}
+
+TEST(HdTest, ArtDrawnOverASeeThroughBoxShowsTheDarkenedHdPictureWhereItIsTransparent)
+{
+	// What is drawn over a dialogue's box (a sprite of its own, the cursor's item) keeps the box as what is behind it, and the box what was
+	// behind the box: where that art is transparent, the darkened HD picture shows, not the 1997 one
+	SDL_Surface *pal = nullptr;
+	static std::vector<uint8_t> over;
+	over = Sprite();
+	SDL_Surface *frame = DrawFreeScenario("tintover", true, 68, &pal, [](SDL_Surface *s) {
+		const Surface out(s);
+		DrawHalfTransparentRectTo(out, 8, 4, 4, 4);
+		hd::RegisterSpriteList("tintover\\Front.CL2", 0, ClxSpriteList { over.data() }); // the front art: a hole at lo (9, 5)
+		ClxDraw(out, { 8, 7 }, ClxSpriteList { over.data() }[0]);
+	});
+	ASSERT_NE(frame, nullptr);
+	const SDL_Color c = Boxed(FrontArt, Palette()[0], 1);
+	ExpectColor(At(frame, 18, 10), c.r, c.g, c.b, "the hole: the first sprite's art under the box, darkened");
+	ExpectColor(At(frame, 19, 11), c.r, c.g, c.b, "the hole, its last pixel");
+	ExpectColor(At(frame, 16, 8), FrontArt.r, FrontArt.g, FrontArt.b, "the art drawn over the box");
+	SDL_FreeSurface(frame);
+	SDL_FreeSurface(pal);
+}
+
+TEST(HdTest, TheZoomedViewShowsItsHdPictureAtTwiceItsSize)
+{
+	// Zoom draws the view at half size and doubles it in place (scrollrt.cpp Zoom): the doubled pixels held nothing the layer drew, so the
+	// whole zoomed view showed the 1997 picture enlarged. Now it shows the half-size view's HD picture, each HD pixel 2 x 2
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_zoom";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	constexpr SDL_Color A = { 200, 40, 40, 255 };
+	constexpr SDL_Color B = { 40, 40, 200, 255 };
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		// 8 x 8 for a 4 x 4 sprite: HD columns A, B, A, B, ... (each original pixel A on its left, B on its right)
+		fs::create_directories(pack / "sprite/zoom/a");
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
+		for (int y = 0; y < 8; ++y)
+			for (int x = 0; x < 8; ++x) {
+				const SDL_Color c = (x % 2) == 0 ? A : B;
+				static_cast<uint32_t *>(s->pixels)[y * (s->pitch / 4) + x] = 0xFF000000U | (c.r << 16) | (c.g << 8) | c.b;
+			}
+		IMG_SavePNG(s, (pack / "sprite/zoom/a/0.0.png").string().c_str());
+		SDL_FreeSurface(s);
+		index << "image sprite/zoom/a/0.0.png palettes/test.pal\n";
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 36, 18, 8, SDL_PIXELFORMAT_INDEX8); // (a size no other test uses)
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, BackgroundIndex);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+	static std::vector<uint8_t> sprite;
+	sprite = Sprite();
+	hd::RegisterSpriteList("zoom\\A.CL2", 0, ClxSpriteList { sprite.data() });
+	const Surface view = out.subregionY(0, 16);
+	hd::ForgetView(view);
+	ClxDraw(view, { 0, 7 }, ClxSpriteList { sprite.data() }[0]); // the half-size view: the sprite at (0..3, 4..7)
+	// Zoom's doubling of the 8 x 8 half-size view over 16 x 16
+	hd::BeforeZoom(view, { { 0, 0 }, { 8, 8 } });
+	std::vector<uint8_t> half(64);
+	for (int y = 0; y < 8; ++y)
+		for (int x = 0; x < 8; ++x)
+			half[y * 8 + x] = view[{ x, y }];
+	for (int y = 0; y < 16; ++y)
+		for (int x = 0; x < 16; ++x)
+			view[{ x, y }] = half[(y / 2) * 8 + x / 2];
+	hd::AfterZoom(view, { { 0, 0 }, { 16, 16 } });
+	DrawHalfTransparentRectTo(out, 4, 12, 2, 2); // a box over the zoomed view
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	ASSERT_NE(frame, nullptr);
+	// The sprite's first original pixel (0, 4) is zoomed to (0..1, 8..9): HD (0..3, 16..19), its left half A over two HD columns, then B
+	ExpectColor(At(frame, 0, 16), A.r, A.g, A.b, "the zoomed art's first HD column, doubled");
+	ExpectColor(At(frame, 1, 17), A.r, A.g, A.b, "the zoomed art's first HD column, doubled (2)");
+	ExpectColor(At(frame, 2, 16), B.r, B.g, B.b, "the zoomed art's second HD column, doubled");
+	ExpectColor(At(frame, 3, 19), B.r, B.g, B.b, "the zoomed art's second HD column, doubled (2)");
+	ExpectColor(At(frame, 14, 30), B.r, B.g, B.b, "the zoomed art's last pixel");
+	ExpectColor(At(frame, 16, 16), Background.r, Background.g, Background.b, "beside the zoomed sprite");
+	const SDL_Color boxedA = Boxed(A, colors[0], 1);
+	const SDL_Color boxedB = Boxed(B, colors[0], 1);
+	ExpectColor(At(frame, 8, 24), boxedA.r, boxedA.g, boxedA.b, "a box over the zoomed view darkens its HD picture");
+	ExpectColor(At(frame, 10, 24), boxedB.r, boxedB.g, boxedB.b, "a box over the zoomed view darkens its HD picture (2)");
+	EXPECT_EQ((view[{ 2, 9 }]), Own) << "the PalSurface as Zoom doubled it";
+	SDL_FreeSurface(frame);
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
 }
 
 TEST(HdTest, FreeSilhouetteGivesWayToLaterDraws)
