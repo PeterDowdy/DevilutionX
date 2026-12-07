@@ -25,6 +25,7 @@
 #include "appfat.h"
 #include "effects.h"
 #include "engine/assets.hpp"
+#include "levels/town_data.h"
 #include "lua/lua_event.hpp"
 #include "lua/modules/audio.hpp"
 #include "lua/modules/floatingnumbers.hpp"
@@ -37,6 +38,7 @@
 #include "lua/modules/render.hpp"
 #include "lua/modules/system.hpp"
 #include "lua/modules/towners.hpp"
+#include "lua/modules/towns.hpp"
 #include "options.h"
 #include "plrmsg.h"
 #include "stores.h"
@@ -244,6 +246,8 @@ void LuaReloadActiveMods()
 	CurrentLuaState->commonPackages["devilutionx.events"] = CurrentLuaState->events;
 
 	ClearTownerDialogOptions();
+	// The active mods register their towns again below; a mod switched off takes its towns with it.
+	GetTownRegistry().ResetModTowns();
 
 	gbIsHellfire = false;
 	UnloadModArchives();
@@ -312,6 +316,7 @@ void LuaInitialize()
 	    "devilutionx.player", LuaPlayerModule(lua),
 	    "devilutionx.render", LuaRenderModule(lua),
 	    "devilutionx.towners", LuaTownersModule(lua),
+	    "devilutionx.towns", LuaTownsModule(lua),
 	    "devilutionx.hellfire", LuaHellfireModule(lua),
 	    "devilutionx.system", LuaSystemModule(lua),
 	    "devilutionx.floatingnumbers", LuaFloatingNumbersModule(lua),

@@ -35,9 +35,11 @@
 #include "engine/random.hpp"
 #include "engine/world_tile.hpp"
 #include "gamemenu.h"
+#include "interfac.h"
 #include "items/validation.h"
 #include "levels/crypt.h"
 #include "levels/town.h"
+#include "levels/town_data.h"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "missiles.h"
@@ -264,6 +266,7 @@ struct DPortal {
 	uint8_t level;
 	uint8_t ltype;
 	uint8_t setlvl;
+	uint8_t townId; ///< the town the portal's town end is in (Portal::townId)
 };
 
 struct MultiQuests {
@@ -281,6 +284,7 @@ struct DJunk {
 #pragma pack(pop)
 
 constexpr size_t MaxMultiplayerLevels = NUMLEVELS + SL_LAST;
+static_assert(MaxMultiplayerLevels < TownMultiplayerLevelBase && TownMultiplayerLevelBase + MaxTownId < 0xFF, "town level ids are their own");
 constexpr size_t MaxChunks = MaxMultiplayerLevels + 4;
 
 uint32_t sgdwOwnerWait;
@@ -347,6 +351,14 @@ uint8_t GetLevelForMultiplayer(uint8_t level, bool isSetLevel)
 	if (isSetLevel)
 		return level + NUMLEVELS;
 	return level;
+}
+
+/** @brief The multiplayer level id of a level, a town other than Tristram counting as a level of its own. */
+uint8_t GetLevelForMultiplayer(uint8_t level, bool isSetLevel, uint8_t townId)
+{
+	if (!isSetLevel && level == 0 && townId != TristramTownId && townId <= MaxTownId)
+		return TownMultiplayerLevelBase + townId;
+	return GetLevelForMultiplayer(level, isSetLevel);
 }
 
 /** @brief Gets a delta level. */
@@ -1188,13 +1200,14 @@ void DeltaPutItem(const TCmdPItem &message, Point position, const Player &player
 	}
 }
 
-void DeltaOpenPortal(size_t pnum, Point position, uint8_t bLevel, dungeon_type bLType, bool bSetLvl)
+void DeltaOpenPortal(size_t pnum, Point position, uint8_t bLevel, dungeon_type bLType, bool bSetLvl, uint8_t townId)
 {
 	sgJunk.portal[pnum].x = position.x;
 	sgJunk.portal[pnum].y = position.y;
 	sgJunk.portal[pnum].level = bLevel;
 	sgJunk.portal[pnum].ltype = bLType;
 	sgJunk.portal[pnum].setlvl = bSetLvl ? 1 : 0;
+	sgJunk.portal[pnum].townId = townId;
 }
 
 void NetSendCmdGItem2(bool usonly, _cmd_id bCmd, uint8_t mast, uint8_t pnum, const TCmdGItem &item)
@@ -2037,7 +2050,11 @@ size_t OnNewLevel(const TCmdParam2 &message, Player &player)
 		auto mode = static_cast<interface_mode>(eventIdx);
 
 		const auto levelId = static_cast<uint8_t>(Swap16LE(message.wParam2));
-		if (!IsValidLevel(levelId, mode == WM_DIABSETLVL)) {
+		if (mode == WM_DIABTOWNSWITCH) {
+			// levelId is the destination town
+			if (levelId > MaxTownId || !GetTownRegistry().HasTown(levelId))
+				return sizeof(message);
+		} else if (!IsValidLevel(levelId, mode == WM_DIABSETLVL)) {
 			return sizeof(message);
 		}
 
@@ -2352,9 +2369,12 @@ size_t OnPlayerJoinLevel(const TCmdLocParam2 &message, Player &player)
 		return sizeof(message);
 	}
 
-	const auto playerLevel = static_cast<uint8_t>(Swap16LE(message.wParam1));
+	// wParam1: the level in the low byte, the player's town in the high byte (their level when it is 0)
+	const uint16_t levelParam = Swap16LE(message.wParam1);
+	const auto playerLevel = static_cast<uint8_t>(levelParam & 0xFF);
+	const auto townId = static_cast<uint8_t>(levelParam >> 8);
 	const bool isSetLevel = message.wParam2 != 0;
-	if (!IsValidLevel(playerLevel, isSetLevel) || !InDungeonBounds(position)) {
+	if (!IsValidLevel(playerLevel, isSetLevel) || !InDungeonBounds(position) || townId > MaxTownId) {
 		return sizeof(message);
 	}
 
@@ -2381,6 +2401,7 @@ size_t OnPlayerJoinLevel(const TCmdLocParam2 &message, Player &player)
 			player.setLevel(static_cast<_setlevels>(playerLevel));
 		else
 			player.setLevel(playerLevel);
+		player._pCurrentTownId = townId;
 		ResetPlayerGFX(player);
 		if (player.isOnActiveLevel()) {
 			SyncInitPlr(player);
@@ -2404,19 +2425,25 @@ size_t OnPlayerJoinLevel(const TCmdLocParam2 &message, Player &player)
 size_t OnActivatePortal(const TCmdLocParam3 &message, Player &player)
 {
 	const Point position { message.x, message.y };
-	const auto level = static_cast<uint8_t>(Swap16LE(message.wParam1));
+	// wParam1: the level in the low byte, the town the portal's town end is in in the high byte
+	const uint16_t levelParam = Swap16LE(message.wParam1);
+	const auto level = static_cast<uint8_t>(levelParam & 0xFF);
+	const auto townId = static_cast<uint8_t>(levelParam >> 8);
 	const uint16_t dungeonTypeIdx = Swap16LE(message.wParam2);
 	const bool isSetLevel = message.wParam3 != 0;
 
 	if (gbBufferMsgs == 1) {
 		BufferMessage(player, &message, sizeof(message));
-	} else if (InDungeonBounds(position) && IsValidLevel(level, isSetLevel) && dungeonTypeIdx <= DTYPE_LAST) {
+	} else if (InDungeonBounds(position) && IsValidLevel(level, isSetLevel) && dungeonTypeIdx <= DTYPE_LAST && townId <= MaxTownId) {
 		auto dungeonType = static_cast<dungeon_type>(dungeonTypeIdx);
 
-		ActivatePortal(player, position, level, dungeonType, isSetLevel);
+		ActivatePortal(player, position, level, dungeonType, isSetLevel, townId);
 		if (&player != MyPlayer) {
 			if (leveltype == DTYPE_TOWN) {
-				AddPortalInTown(player);
+				if (PortalInCurrentTown(player.getId()))
+					AddPortalInTown(player);
+				else
+					RemovePortalMissile(player);
 			} else if (player.isOnActiveLevel()) {
 				bool addPortal = true;
 				for (auto &missile : Missiles) {
@@ -2432,7 +2459,7 @@ size_t OnActivatePortal(const TCmdLocParam3 &message, Player &player)
 				RemovePortalMissile(player);
 			}
 		}
-		DeltaOpenPortal(player.getId(), position, level, dungeonType, isSetLevel);
+		DeltaOpenPortal(player.getId(), position, level, dungeonType, isSetLevel, townId);
 	}
 
 	return sizeof(message);
@@ -2518,6 +2545,29 @@ size_t OnSetVitality(const TCmdParam1 &message, Player &player)
 			SetPlrVit(player, value);
 	} else {
 		BufferMessage(player, &message, sizeof(message));
+	}
+
+	return sizeof(message);
+}
+
+size_t OnTownTravel(const TCmdParam1 &message, Player & /*player*/)
+{
+	const uint16_t townIdParam = Swap16LE(message.wParam1);
+	if (townIdParam > MaxTownId) {
+		LogError("Network: town id {} is out of range", townIdParam);
+		return sizeof(message);
+	}
+	const auto townId = static_cast<uint8_t>(townIdParam);
+
+	// gbBufferMsgs != 0 means we are buffering a game-state replay; skip the SDL
+	// event so we do not queue a second town switch while one is already in flight.
+	if (gbBufferMsgs == 0) {
+		if (GetTownRegistry().HasTown(townId)) {
+			LogInfo("Network: Received town travel to {}", townId);
+			QueueTownSwitch(townId);
+		} else {
+			LogError("Network: Unknown town id {}", townId);
+		}
 	}
 
 	return sizeof(message);
@@ -2935,7 +2985,8 @@ void DeltaSyncJunk()
 			    { sgJunk.portal[i].x, sgJunk.portal[i].y },
 			    sgJunk.portal[i].level,
 			    (dungeon_type)sgJunk.portal[i].ltype,
-			    sgJunk.portal[i].setlvl != 0);
+			    sgJunk.portal[i].setlvl != 0,
+			    sgJunk.portal[i].townId <= MaxTownId ? sgJunk.portal[i].townId : TristramTownId);
 		}
 	}
 
@@ -2999,7 +3050,7 @@ void DeltaSaveLevel()
 		localLevel = GetLevelForMultiplayer(static_cast<uint8_t>(setlvlnum), setlevel);
 		MyPlayer->_pSLvlVisited[static_cast<uint8_t>(setlvlnum)] = true;
 	} else {
-		localLevel = GetLevelForMultiplayer(currlevel, setlevel);
+		localLevel = GetLevelForMultiplayer(currlevel, setlevel, GetCurrentTownId());
 		MyPlayer->_pLvlVisited[currlevel] = true;
 	}
 	DeltaLeaveSync(localLevel);
@@ -3007,12 +3058,12 @@ void DeltaSaveLevel()
 
 uint8_t GetLevelForMultiplayer(const Player &player)
 {
-	return GetLevelForMultiplayer(player.plrlevel, player.plrIsOnSetLevel);
+	return GetLevelForMultiplayer(player.plrlevel, player.plrIsOnSetLevel, player._pCurrentTownId);
 }
 
 bool IsValidLevelForMultiplayer(uint8_t level)
 {
-	return level <= MaxMultiplayerLevels;
+	return level <= MaxMultiplayerLevels || (level > TownMultiplayerLevelBase && level <= TownMultiplayerLevelBase + MaxTownId);
 }
 
 bool IsValidLevel(uint8_t level, bool isSetLevel)
@@ -3393,6 +3444,15 @@ void NetSendCmdString(uint32_t pmask, const char *pszStr)
 	multi_send_msg_packet(pmask, reinterpret_cast<std::byte *>(&cmd), strlen(cmd.str) + 2);
 }
 
+void NetSendCmdTownTravel(uint32_t pmask, uint8_t townId)
+{
+	TCmdParam1 cmd;
+
+	cmd.bCmd = CMD_TOWNTRAVEL;
+	cmd.wParam1 = Swap16LE(static_cast<uint16_t>(townId));
+	multi_send_msg_packet(pmask, reinterpret_cast<std::byte *>(&cmd), sizeof(cmd));
+}
+
 void delta_close_portal(const Player &player)
 {
 	memset(&sgJunk.portal[player.getId()], 0xFF, sizeof(sgJunk.portal[player.getId()]));
@@ -3536,6 +3596,8 @@ size_t ParseCmd(uint8_t pnum, const TCmd *pCmd, size_t maxCmdSize)
 		return OnDeactivatePortal(*pCmd, player);
 	case CMD_RETOWN:
 		return OnRestartTown(*pCmd, player);
+	case CMD_TOWNTRAVEL:
+		return HandleCmd(OnTownTravel, player, pCmd, maxCmdSize);
 	case CMD_SETSTR:
 		return HandleCmd(OnSetStrength, player, pCmd, maxCmdSize);
 	case CMD_SETMAG:

@@ -558,6 +558,7 @@ static void DrawDungeon(const Surface & /*out*/, const Lightmap & /*lightmap*/, 
 void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, Point targetBufferPosition, int lightTableIndex)
 {
 	const uint16_t levelPieceId = dPiece[tilePosition.x][tilePosition.y];
+	if (levelPieceId >= MAXTILES) return;
 	if (hd::HasProps() && hd::PropFloorOnly(levelPieceId)) return; // what stands on it is the HD pack's props (DrawHdProps); its floor is drawn with the floor
 	const MICROS *pMap = &DPieceMicros[levelPieceId];
 	const hd::PillarScope hdPillar(out, targetBufferPosition, levelPieceId, MicroTileLen / 2, tilePosition);
@@ -701,6 +702,7 @@ void DrawFloorTile(const Surface &out, const Lightmap &lightmap, Point tilePosit
 #endif
 
 	const uint16_t levelPieceId = dPiece[tilePosition.x][tilePosition.y];
+	if (levelPieceId >= MAXTILES) return;
 	const hd::PillarScope hdPillar(out, targetBufferPosition, levelPieceId, MicroTileLen / 2, tilePosition);
 	{
 		const LevelCelBlock levelCelBlock { DPieceMicros[levelPieceId].mt[0] };

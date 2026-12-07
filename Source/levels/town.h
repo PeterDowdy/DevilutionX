@@ -5,6 +5,10 @@
  */
 #pragma once
 
+#include <cstdint>
+#include <optional>
+#include <string_view>
+
 #include "interfac.h"
 #include "levels/gendung.h"
 
@@ -54,5 +58,11 @@ void CleanTownFountain();
  * @param entry Method of entry
  */
 void CreateTown(lvl_entry entry);
+
+struct TownConfig;
+/** @brief The quest of a TownQuestPiece by name ("butcher", "skeletonking", "warlord", "lazarus", "diablo", ...); nullopt if unknown. */
+std::optional<int8_t> ParseTownQuestName(std::string_view name);
+/** @brief Gives the town's quest squares (TownConfig::questPieces) their piece for quests that are done; part of building a town. */
+void ApplyTownQuestPieces(const TownConfig &config);
 
 } // namespace devilution

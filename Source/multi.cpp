@@ -34,6 +34,7 @@
 #include "nthread.h"
 #include "options.h"
 #include "pfile.h"
+#include "levels/town_data.h"
 #include "player.h"
 #include "players/validation.hpp"
 #include "plrmsg.h"
@@ -458,6 +459,9 @@ void SetupLocalPositions()
 	myPlayer.position.tile = spawns[MyPlayerId];
 	myPlayer.position.future = myPlayer.position.tile;
 	myPlayer.setLevel(currlevel);
+	// Every multiplayer game starts in Tristram (the spawns above are Tristram's)
+	myPlayer._pCurrentTownId = TristramTownId;
+	GetTownRegistry().SetCurrentTown(TristramTownId);
 	myPlayer._pLvlChanging = true;
 	myPlayer.pLvlLoad = 0;
 	myPlayer._pmode = PM_NEWLVL;

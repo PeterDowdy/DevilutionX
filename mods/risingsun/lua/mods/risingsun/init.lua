@@ -1,0 +1,62 @@
+-- The Rising Sun: Ogden's tavern as a town map of its own (docs/custom-towns.md).
+-- Tristram's tavern door takes the hero inside; the street door inside (the room's only door) takes them back to the same spot.
+-- The room: a long candle-lit hall running from the street door to a large fireplace, two long low tables down it with a
+-- 2-square aisle between them, and a small wing off the west side with Ogden's bar and a ladder up to a hatch.
+-- Ogden stands in the wing behind the end of his bar (his square in Tristram was the doorway).
+-- Light: towns are drawn fully lit (dLight 0 everywhere) and a town has no placed lights, so the candle and fire light is baked
+-- into the tileset's art.
+local towns = require("devilutionx.towns")
+
+local TAVERN = 1
+
+towns.register({
+  townId = TAVERN,
+  name = "The Rising Sun",
+  -- The interior's own tileset (built by work/tavern3d in the remaster repo: a 3D room rendered with Diablo's camera,
+  -- 1x pillars quantised to town.pal); Tristram's palette.
+  assets = {
+    dungeonCel = "levels\\risingsun\\tavern.cel",
+    megaTile = "levels\\risingsun\\tavern.til",
+    min = "levels\\risingsun\\tavern.min",
+    sol = "levels\\risingsun\\tavern.sol",
+    microTileLen = 16,
+    hdTileset = "tavern",
+  },
+  -- Piece 0 of the tileset is blank and solid: everything outside the room
+  fillPiece = 0,
+  emptyPiece = 0,
+  bounds = { min = { x = 28, y = 24 }, max = { x = 41, y = 44 } },
+  -- the hall is squares 33..38 x 26..41, the wing 30..32 x 34..37; the .dun covers 30..39 x 26..41
+  sectors = { { path = "levels\\risingsun\\tavern.dun", x = 30, y = 26 } },
+  entries = {
+    { type = "main", x = 35, y = 40 },
+    { type = "townswitch", x = 35, y = 40 },
+  },
+  triggers = {
+    { kind = "town", town = 0, x = 35, y = 41, label = "Out to Tristram" },
+    -- The ladder in the wing (its foot at 30, 36) leads up to a hatch. There is no upper floor yet; when there is one, register it
+    -- (e.g. townId 2) and switch this on, with a townswitch entry fromTown = 2 next to the ladder (e.g. 31, 36):
+    -- { kind = "town", town = 2, x = 30, y = 36, label = "Up the ladder" },
+  },
+  -- Town portals never end here (a portal returns to the town it was opened from, and the dungeon is entered from Tristram),
+  -- but every town names its spots.
+  -- The trophy wall: five plaques on the hall's west wall (squares 33, 29..33). Once a quest is done, its slot's square is built
+  -- with the piece that shows the trophy (pieces 109..113 of the tileset; the empty plaques are the room's own pieces).
+  -- Quest state is saved and synced, so the wall is the same for every player in a game; it is built when the room is entered.
+  questPieces = {
+    { x = 33, y = 29, piece = 109, quest = "butcher" },      -- the Butcher's Cleaver
+    { x = 33, y = 30, piece = 110, quest = "skeletonking" }, -- King Leoric's sword and crown
+    { x = 33, y = 31, piece = 111, quest = "warlord" },      -- the Warlord of Blood's Executioner's Blade
+    { x = 33, y = 32, piece = 112, quest = "lazarus" },      -- Arch-Bishop Lazarus' staff
+    { x = 33, y = 33, piece = 113, quest = "diablo" },       -- Diablo's horn
+  },
+  portals = { { x = 33, y = 39 }, { x = 34, y = 39 }, { x = 37, y = 39 }, { x = 38, y = 39 } },
+  npcs = {
+    { role = "tavern", x = 31, y = 34 },
+  },
+})
+
+-- Tristram: Ogden moves inside, and his doorway becomes the way in
+towns.removeNpc(0, "tavern")
+towns.addTrigger(0, { kind = "town", town = TAVERN, x = 55, y = 62, label = "Enter the Rising Sun" })
+towns.addEntry(0, { type = "townswitch", fromTown = TAVERN, x = 55, y = 63 })
