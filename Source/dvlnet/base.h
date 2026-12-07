@@ -89,12 +89,29 @@ protected:
 	[[nodiscard]] bool IsConnected(plr_t player) const;
 	virtual bool IsGameHost() = 0;
 
+	/**
+	 * @brief Whether this client may drop other players for everyone (SNetDropPlayer). Peer-to-peer: every peer decides
+	 * for itself. A client-server game (TCP) overrides it: only the host may.
+	 */
+	virtual bool MayDropOthers()
+	{
+		return true;
+	}
+
+	/** @brief Whether a PT_DISCONNECT from `source` about `target` is obeyed (see MayDropOthers). */
+	virtual bool AcceptsDisconnect(plr_t /*source*/, plr_t /*target*/)
+	{
+		return true;
+	}
+
 private:
 	std::array<PlayerState, MAX_PLRS> playerStateTable_;
 	bool awaitingSequenceNumber_ = true;
 	uint32_t lastEchoTime = 0;
 
 	plr_t GetOwner();
+	/** The player that sends a joiner the level data: the first connected one other than this client (as multi.cpp HandleTurnUpperBit picks it). */
+	[[nodiscard]] plr_t LevelDataSender() const;
 	bool AllTurnsArrived();
 	std::expected<void, PacketError> MakeReady(seq_t sequenceNumber);
 	std::expected<void, PacketError> SendTurnIfReady(turn_t turn);

@@ -11,6 +11,7 @@
 #include <format>
 #include <list>
 #include <memory>
+#include <vector>
 
 #ifdef USE_SDL3
 #include <SDL3/SDL_timer.h>
@@ -34,9 +35,11 @@
 #include "engine/random.hpp"
 #include "engine/world_tile.hpp"
 #include "gamemenu.h"
+#include "interfac.h"
 #include "items/validation.h"
 #include "levels/crypt.h"
 #include "levels/town.h"
+#include "levels/town_data.h"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "missiles.h"
@@ -235,8 +238,10 @@ struct DSpawnedMonster {
 	int16_t golemSpellLevel;
 };
 
+constexpr int MaxDeltaItems = MAXITEMS * 2;
+
 struct DLevel {
-	TCmdPItem item[MAXITEMS];
+	TCmdPItem item[MaxDeltaItems];
 	ankerl::unordered_dense::map<WorldTilePosition, DObjectStr> object;
 	ankerl::unordered_dense::map<size_t, DSpawnedMonster> spawnedMonsters;
 	DMonsterStr monster[MaxMonsters];
@@ -278,6 +283,14 @@ constexpr size_t MaxChunks = MaxMultiplayerLevels + 4;
 
 uint32_t sgdwOwnerWait;
 uint32_t sgdwRecvOffset;
+/**
+ * A joiner waits for the level data (msg_wait_resync) at most this long without any of it arriving, then gives up ("Unable to get level
+ * data") instead of waiting forever when the request or its answer is lost (the sender's connection gone, a stale request).
+ */
+constexpr uint32_t LevelDataTimeoutMs = 30000;
+uint32_t LevelDataMessages;      ///< level data messages received (OnLevelData), from anyone
+uint32_t LevelDataMessagesSeen;  ///< LevelDataMessages when WaitForTurns last saw it change
+uint32_t LevelDataLastProgress;  ///< SDL_GetTicks() then (or when the wait began)
 int sgnCurrMegaPlayer;
 ankerl::unordered_dense::map<uint8_t, DLevel> DeltaLevels;
 uint8_t sbLastCmd;
@@ -299,6 +312,11 @@ ankerl::unordered_dense::map<uint8_t, LocalLevel> LocalLevels;
 DJunk sgJunk;
 uint8_t sgbDeltaChunks;
 std::list<TMegaPkt> MegaPktList;
+/**
+ * @brief Size of every record BufferMessage wrote into MegaPktList, in order, so that PrePacket can step over one
+ * message it must not run (its sender is not valid yet) instead of dropping everything buffered after it.
+ */
+std::vector<size_t> BufferedRecordSizes;
 Item ItemLimbo;
 
 /** @brief Last sent player command for the local player. */
@@ -422,16 +440,21 @@ void GetNextPacket()
 void FreePackets()
 {
 	MegaPktList.clear();
+	BufferedRecordSizes.clear();
 }
 
 void PrePacket()
 {
 	uint8_t playerId = std::numeric_limits<uint8_t>::max();
+	size_t record = 0;
+	size_t skipped = 0;
 	for (TMegaPkt &pkt : MegaPktList) {
 		std::byte *data = pkt.data;
 		size_t remainingBytes = sizeof(pkt.data) - pkt.spaceLeft;
 		while (remainingBytes > 0) {
 			auto cmdId = static_cast<_cmd_id>(*data);
+			const size_t recordSize = record < BufferedRecordSizes.size() ? BufferedRecordSizes[record] : 0;
+			record++;
 
 			if (cmdId == FAKE_CMD_SETID) {
 				auto *cmd = reinterpret_cast<TFakeCmdPlr *>(data);
@@ -456,8 +479,16 @@ void PrePacket()
 
 			if (IsNoneOf(cmdId, CMD_SEND_PLRINFO, CMD_ACK_PLRINFO)) {
 				if (!IsNetPlayerValid(playerId)) {
-					Log("Source of network message is no longer valid");
-					return;
+					// The sender's player info has not arrived (yet): skip this one message, as a live message from
+					// an unknown sender is skipped, and go on with the rest (other players' info among them).
+					if (recordSize == 0 || recordSize > remainingBytes) {
+						Log("Source of network message is no longer valid");
+						return;
+					}
+					skipped++;
+					data += recordSize;
+					remainingBytes -= recordSize;
+					continue;
 				}
 			}
 
@@ -470,6 +501,8 @@ void PrePacket()
 			remainingBytes -= size;
 		}
 	}
+	if (skipped > 0)
+		Log("Skipped {} buffered network messages from players whose info had not arrived", skipped);
 }
 
 void BufferMessage(const void *message, size_t messageSize)
@@ -480,6 +513,7 @@ void BufferMessage(const void *message, size_t messageSize)
 	TMegaPkt &currMegaPkt = MegaPktList.back();
 	memcpy(currMegaPkt.data + sizeof(currMegaPkt.data) - currMegaPkt.spaceLeft, message, messageSize);
 	currMegaPkt.spaceLeft -= messageSize;
+	BufferedRecordSizes.push_back(messageSize);
 }
 
 void BufferMessage(uint8_t pnum, const void *message, size_t messageSize)
@@ -523,8 +557,15 @@ int WaitForTurns()
 		nthread_recv_turns();
 	}
 
-	if (gbGameDestroyed)
+	if (gbGameDestroyed || SNetConnectionLost())
 		return 100;
+	if (LevelDataMessages != LevelDataMessagesSeen) {
+		LevelDataMessagesSeen = LevelDataMessages;
+		LevelDataLastProgress = SDL_GetTicks();
+	} else if (SDL_GetTicks() - LevelDataLastProgress > LevelDataTimeoutMs) {
+		LogError("No level data arrived for {} seconds: giving up joining the game", LevelDataTimeoutMs / 1000);
+		return 100; // (sgbDeltaChunks != MaxChunks: msg_wait_resync reports the failure)
+	}
 	if (gbDeltaSender >= Players.size()) {
 		sgbDeltaChunks = 0;
 		sgbRecvCmd = CMD_DLEVEL_END;
@@ -540,7 +581,7 @@ int WaitForTurns()
 
 std::byte *DeltaExportItem(std::byte *dst, const TCmdPItem *src)
 {
-	for (int i = 0; i < MAXITEMS; i++, src++) {
+	for (int i = 0; i < MaxDeltaItems; i++, src++) {
 		if (src->bCmd == CMD_INVALID) {
 			*dst++ = std::byte { 0xFF };
 		} else {
@@ -555,7 +596,7 @@ std::byte *DeltaExportItem(std::byte *dst, const TCmdPItem *src)
 const std::byte *DeltaImportItem(const std::byte *src, const std::byte *end, TCmdPItem *dst)
 {
 	size_t size = 0;
-	for (int i = 0; i < MAXITEMS; i++, dst++) {
+	for (int i = 0; i < MaxDeltaItems; i++, dst++) {
 		if (&src[size] >= end)
 			return nullptr;
 		if (src[size] == std::byte { 0xFF }) {
@@ -871,7 +912,7 @@ void DeltaLoadMonsters(const DLevel &deltaLevel)
 				ChangeLightXY(monster.lightId, position);
 		}
 
-		monster.hitPoints = Swap32LE(deltaMonster.hitPoints);
+		monster.hitPoints = Fixed26_6::fromRaw(Swap32LE(deltaMonster.hitPoints));
 		monster.whoHit = deltaMonster.mWhoHit;
 		if (deltaMonster.hitPoints != 0)
 			continue;
@@ -970,6 +1011,7 @@ size_t OnLevelData(const TCmdPlrInfoHdr &message, size_t maxCmdSize, const Playe
 	if (!ValidateCmdSize(wBytes + sizeof(message), maxCmdSize, player.getId()))
 		return maxCmdSize;
 
+	++LevelDataMessages; // (progress for WaitForTurns' time limit)
 	if (gbDeltaSender != player.getId()) {
 		if (message.bCmd != CMD_DLEVEL_END && (message.bCmd != CMD_DLEVEL || wOffset != 0)) {
 			return wBytes + sizeof(message);
@@ -1032,7 +1074,7 @@ void DeltaLeaveSync(uint8_t bLevel)
 		DMonsterStr &delta = deltaLevel.monster[ma];
 		delta.position = monster.position.tile;
 		delta.menemy = encode_enemy(monster);
-		delta.hitPoints = monster.hitPoints;
+		delta.hitPoints = monster.hitPoints.raw();
 		delta.mactive = monster.activeForTicks;
 		delta.mWhoHit = monster.whoHit;
 	}
@@ -1923,7 +1965,7 @@ size_t OnResurrect(const TCmdParam1 &message, Player &caster)
 		return sizeof(message);
 	}
 
-	if (playerIdx >= Players.size())
+	if (playerIdx >= Players.size() || !caster.isOnActiveLevel())
 		return sizeof(message);
 
 	Player &target = Players[playerIdx];
@@ -2054,9 +2096,9 @@ size_t OnMonstDamage(const TCmdMonDamage &message, Player &player)
 				Monster &monster = Monsters[monsterIdx];
 				monster.tag(player);
 				if (monster.hitPoints > 0) {
-					monster.hitPoints -= Swap32LE(message.dwDam);
-					if ((monster.hitPoints >> 6) < 1)
-						monster.hitPoints = 1 << 6;
+					monster.hitPoints -= Fixed26_6::fromRaw(Swap32LE(message.dwDam));
+					if (monster.hitPoints.whole() < 1)
+						monster.hitPoints = Fixed26_6::fromInt(1);
 					delta_monster_hp(monster, player);
 				}
 			}
@@ -2091,7 +2133,7 @@ size_t OnPlayerDamage(const TCmdDamage &message, Player &player)
 	Player &target = Players[message.bPlr];
 	if (&target == MyPlayer && leveltype != DTYPE_TOWN && gbBufferMsgs != 1) {
 		if (player.isOnActiveLevel() && damage <= 192000 && !target.hasNoLife()) {
-			ApplyPlrDamage(message.damageType, target, 0, 0, static_cast<int>(damage), DeathReason::Player);
+			ApplyPlrDamage(message.damageType, target, Fixed26_6::fromRaw(static_cast<int>(damage)), 0, DeathReason::Player);
 		}
 	}
 
@@ -2471,6 +2513,29 @@ size_t OnSetVitality(const TCmdParam1 &message, Player &player)
 	return sizeof(message);
 }
 
+size_t OnTownTravel(const TCmdParam1 &message, Player & /*player*/)
+{
+	const uint16_t townIdParam = Swap16LE(message.wParam1);
+	if (townIdParam > MaxTownId) {
+		LogError("Network: town id {} is out of range", townIdParam);
+		return sizeof(message);
+	}
+	const auto townId = static_cast<uint8_t>(townIdParam);
+
+	// gbBufferMsgs != 0 means we are buffering a game-state replay; skip the SDL
+	// event so we do not queue a second town switch while one is already in flight.
+	if (gbBufferMsgs == 0) {
+		if (GetTownRegistry().HasTown(townId)) {
+			LogInfo("Network: Received town travel to {}", townId);
+			QueueTownSwitch(townId);
+		} else {
+			LogError("Network: Unknown town id {}", townId);
+		}
+	}
+
+	return sizeof(message);
+}
+
 size_t OnString(const TCmd &cmd, size_t maxCmdSize, Player &player)
 {
 	const auto &message = reinterpret_cast<const TCmdString &>(cmd);
@@ -2738,9 +2803,17 @@ bool msg_wait_resync()
 	sgbRecvCmd = CMD_DLEVEL_END;
 	gbBufferMsgs = 1;
 	sgdwOwnerWait = SDL_GetTicks();
+	LevelDataMessagesSeen = LevelDataMessages;
+	LevelDataLastProgress = SDL_GetTicks();
 	success = UiProgressDialog(WaitForTurns);
 	gbBufferMsgs = 0;
 	if (!success) {
+		FreePackets();
+		return false;
+	}
+
+	if (SNetConnectionLost()) {
+		UiErrorOkDialog(PROJECT_NAME, _("Connection to the game was lost"), /*error=*/false);
 		FreePackets();
 		return false;
 	}
@@ -2834,8 +2907,8 @@ void delta_monster_hp(const Monster &monster, const Player &player)
 		return;
 
 	DMonsterStr *pD = &GetDeltaLevel(player).monster[monster.getId()];
-	if (SwapSigned32LE(pD->hitPoints) > monster.hitPoints)
-		pD->hitPoints = SwapSigned32LE(monster.hitPoints);
+	if (SwapSigned32LE(pD->hitPoints) > monster.hitPoints.raw())
+		pD->hitPoints = SwapSigned32LE(monster.hitPoints.raw());
 }
 
 void delta_sync_monster(const TSyncMonster &monsterSync, uint8_t level)
@@ -3323,6 +3396,15 @@ void NetSendCmdString(uint32_t pmask, const char *pszStr)
 	multi_send_msg_packet(pmask, reinterpret_cast<std::byte *>(&cmd), strlen(cmd.str) + 2);
 }
 
+void NetSendCmdTownTravel(uint32_t pmask, uint8_t townId)
+{
+	TCmdParam1 cmd;
+
+	cmd.bCmd = CMD_TOWNTRAVEL;
+	cmd.wParam1 = Swap16LE(static_cast<uint16_t>(townId));
+	multi_send_msg_packet(pmask, reinterpret_cast<std::byte *>(&cmd), sizeof(cmd));
+}
+
 void delta_close_portal(const Player &player)
 {
 	memset(&sgJunk.portal[player.getId()], 0xFF, sizeof(sgJunk.portal[player.getId()]));
@@ -3466,6 +3548,8 @@ size_t ParseCmd(uint8_t pnum, const TCmd *pCmd, size_t maxCmdSize)
 		return OnDeactivatePortal(*pCmd, player);
 	case CMD_RETOWN:
 		return OnRestartTown(*pCmd, player);
+	case CMD_TOWNTRAVEL:
+		return HandleCmd(OnTownTravel, player, pCmd, maxCmdSize);
 	case CMD_SETSTR:
 		return HandleCmd(OnSetStrength, player, pCmd, maxCmdSize);
 	case CMD_SETMAG:

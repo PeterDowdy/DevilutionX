@@ -20,6 +20,7 @@
 #include "data/record_reader.hpp"
 #include "data/value_reader.hpp"
 #include "items.h"
+#include "lua/lua_event.hpp"
 #include "player.h"
 #include "sound_effect_enums.h"
 #include "tables/textdat.h"
@@ -166,6 +167,15 @@ std::expected<PlayerClassFlag, std::string> ParsePlayerClassFlag(std::string_vie
 	return std::unexpected("Unknown enum value");
 }
 
+std::expected<PlayerClassAvailabilityFlag, std::string> ParsePlayerClassAvailabilityFlag(std::string_view value)
+{
+	const std::optional<PlayerClassAvailabilityFlag> enumValueOpt = magic_enum::enum_cast<PlayerClassAvailabilityFlag>(value);
+	if (enumValueOpt.has_value()) {
+		return enumValueOpt.value();
+	}
+	return std::unexpected("Unknown enum value");
+}
+
 void LoadClassData(std::string_view classPath, ClassAttributes &attributes, PlayerCombatData &combat)
 {
 	const std::string filename = StrCat("txtdata\\classes\\", classPath, "\\attributes.tsv");
@@ -176,6 +186,7 @@ void LoadClassData(std::string_view classPath, ClassAttributes &attributes, Play
 	ValueReader reader { dataFile, filename };
 
 	reader.readEnumList("classFlags", attributes.classFlags, ParsePlayerClassFlag);
+	reader.readEnumList("classAvailabilityFlags", attributes.classAvailabilityFlags, ParsePlayerClassAvailabilityFlag);
 	reader.readInt("baseStr", attributes.baseStr);
 	reader.readInt("baseMag", attributes.baseMag);
 	reader.readInt("baseDex", attributes.baseDex);
@@ -234,6 +245,12 @@ void LoadClassSpriteData(std::string_view classPath, PlayerSpriteData &spriteDat
 	reader.readString("classPath", spriteData.classPath);
 	reader.readChar("classChar", spriteData.classChar);
 	reader.readString("trn", spriteData.trn);
+	reader.readInt("partyOffsetTownX", spriteData.partyOffsetTown.x);
+	reader.readInt("partyOffsetTownY", spriteData.partyOffsetTown.y);
+	reader.readInt("partyOffsetDungeonX", spriteData.partyOffsetDungeon.x);
+	reader.readInt("partyOffsetDungeonY", spriteData.partyOffsetDungeon.y);
+	reader.readInt("partyOffsetDeadX", spriteData.partyOffsetDead.x);
+	reader.readInt("partyOffsetDeadY", spriteData.partyOffsetDead.y);
 	reader.readInt("stand", spriteData.stand);
 	reader.readInt("walk", spriteData.walk);
 	reader.readInt("attack", spriteData.attack);
@@ -385,6 +402,7 @@ void LoadPlayerDataFiles()
 {
 	ReloadExperienceData();
 	LoadClassDat();
+	lua::PlayerDataLoaded();
 	LoadClassesAttributes();
 }
 

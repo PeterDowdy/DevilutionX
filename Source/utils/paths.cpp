@@ -108,6 +108,8 @@ const std::string &PrefPath()
 		prefPath = std::string();
 #elif defined(__IPHONEOS__)
 		prefPath = FromSDL(IOSGetPrefPath());
+#elif defined(PSP) || defined(__wii__)
+		prefPath = BasePath();
 #elif defined(NXDK)
 		prefPath = NxdkGetPrefPath();
 #else
@@ -129,6 +131,8 @@ const std::string &ConfigPath()
 		configPath = std::string();
 #elif defined(__IPHONEOS__)
 		configPath = FromSDL(IOSGetPrefPath());
+#elif defined(PSP) || defined(__wii__)
+		configPath = BasePath();
 #elif defined(NXDK)
 		configPath = NxdkGetPrefPath();
 #else
@@ -151,7 +155,7 @@ const std::string &AssetsPath()
 #elif defined(NXDK)
 		assetsPath.emplace("D:\\assets\\");
 #elif defined(__3DS__) || defined(__SWITCH__)
-		assetsPath.emplace("romfs:/");
+		assetsPath.emplace("romfs:/assets/");
 #elif defined(__APPLE__) && (defined(USE_SDL1) || defined(USE_SDL3))
 		// In `Info.plist` we have
 		//

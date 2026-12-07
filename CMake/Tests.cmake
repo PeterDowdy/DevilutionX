@@ -1,6 +1,16 @@
 include(GoogleTest)
 include(functions/copy_files)
 
+# With vcpkg on Windows, every executable and DLL gets a post-link step that
+# copies its DLL dependencies next to it. All the test binaries share the build
+# directory, so rather than running one such step after each of them is linked,
+# deploy the DLLs for all of them in a single step at the end (see below).
+set(_deploy_test_dlls OFF)
+if(WIN32 AND VCPKG_APPLOCAL_DEPS AND Z_VCPKG_EXECUTABLE)
+  set(_deploy_test_dlls ON)
+  set(VCPKG_APPLOCAL_DEPS OFF)
+endif()
+
 add_library(libdevilutionx_so SHARED)
 set_target_properties(libdevilutionx_so PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
@@ -16,6 +26,7 @@ set(tests
   assets_test
   automap_test
   cursor_test
+  custom_items_test
   dead_test
   diablo_test
   drlg_common_test
@@ -23,9 +34,13 @@ set(tests
   drlg_l2_test
   drlg_l3_test
   drlg_l4_test
+  dvlnet_join_test
+  dvlnet_leave_test
   effects_test
+  game_controls_test
   inv_test
   items_test
+  lua_events_test
   math_test
   missiles_test
   multi_logging_test
@@ -34,9 +49,11 @@ set(tests
   quests_test
   reencode_dun_cels_test
   scrollrt_test
+  shrines_test
   stores_test
   tile_properties_test
   timedemo_test
+  town_registry_test
   townerdat_test
   writehero_test
   vendor_test
@@ -48,12 +65,20 @@ set(tests
   spell_ui_test
   char_panel_test
   game_menu_test
+  lua_game_api_test
 )
+# Virtual hotplug tests exercise SDL2's real device handles, not mocked input.
+if(NOT USE_SDL1 AND NOT USE_SDL3 AND SDL2_VERSION VERSION_GREATER_EQUAL "2.0.14")
+  list(APPEND tests controller_hotplug_test)
+endif()
+
 set(standalone_tests
+  cl2_to_clx_test
   codec_test
   crawl_test
   data_file_test
   file_util_test
+  fixed_point_test
   format_int_test
   ini_test
   mod_identity_test
@@ -70,6 +95,12 @@ set(standalone_tests
 )
 if(NOT USE_SDL1)
   list(APPEND standalone_tests text_render_integration_test)
+endif()
+if(NOT UNPACKED_MPQS)
+  list(APPEND standalone_tests pcx_to_clx_test)
+endif()
+if(NOT NONET AND NOT DISABLE_TCP)
+  list(APPEND tests dvlnet_connection_test)
 endif()
 set(benchmarks
   clx_render_benchmark
@@ -90,8 +121,30 @@ foreach(test_target ${tests} ${standalone_tests} ${benchmarks})
   endif()
 endforeach()
 
+if(_deploy_test_dlls)
+  unset(VCPKG_APPLOCAL_DEPS)
+  set(_deploy_test_dlls_commands)
+  foreach(target libdevilutionx_so ${tests} ${standalone_tests} ${benchmarks})
+    list(APPEND _deploy_test_dlls_commands
+      COMMAND "${Z_VCPKG_EXECUTABLE}" z-applocal
+        "--target-binary=$<TARGET_FILE:${target}>"
+        "--installed-bin-dir=${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}$<$<CONFIG:Debug>:/debug>/bin"
+    )
+  endforeach()
+  add_custom_command(
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/test_dlls.stamp"
+    ${_deploy_test_dlls_commands}
+    COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_CURRENT_BINARY_DIR}/test_dlls.stamp"
+    DEPENDS libdevilutionx_so ${tests} ${standalone_tests} ${benchmarks}
+    VERBATIM
+  )
+  add_custom_target(test_dlls ALL DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/test_dlls.stamp")
+endif()
+
+# Discover the tests when they are run, not right after each one is linked:
+# a test cannot run before its DLLs are deployed.
 foreach(test_target ${tests} ${standalone_tests})
-  gtest_discover_tests(${test_target})
+  gtest_discover_tests(${test_target} DISCOVERY_MODE PRE_TEST)
 endforeach()
 
 foreach(test_target ${tests})
@@ -114,7 +167,30 @@ target_sources(app_fatal_for_testing INTERFACE $<TARGET_OBJECTS:app_fatal_for_te
 add_library(language_for_testing OBJECT test/language_for_testing.cpp)
 target_sources(language_for_testing INTERFACE $<TARGET_OBJECTS:language_for_testing>)
 
+target_link_dependencies(cl2_to_clx_test
+  PRIVATE
+  DevilutionX::SDL
+  app_fatal_for_testing
+  language_for_testing
+  libdevilutionx_cl2_to_clx
+  libdevilutionx_clx_render
+  libdevilutionx_log
+  libdevilutionx_surface
+)
 target_link_dependencies(codec_test PRIVATE libdevilutionx_codec app_fatal_for_testing)
+if(NOT UNPACKED_MPQS)
+  target_link_dependencies(pcx_to_clx_test
+    PRIVATE
+    DevilutionX::SDL
+    app_fatal_for_testing
+    language_for_testing
+    libdevilutionx_clx_render
+    libdevilutionx_log
+    libdevilutionx_pcx_to_clx
+    libdevilutionx_surface
+    libdevilutionx_surface_to_pcx
+  )
+endif()
 
 add_custom_target(clx_render_benchmark_resources
   DEPENDS

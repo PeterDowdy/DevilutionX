@@ -117,13 +117,30 @@ std::expected<void, PacketError> base::HandleConnect(packet &pkt)
 
 std::expected<void, PacketError> base::HandleTurn(packet &pkt)
 {
+	if (pkt.Source() >= MAX_PLRS)
+		return {};
 	const plr_t src = pkt.Source();
 	PlayerState &playerState = playerStateTable_[src];
 	std::deque<turn_t> &turnQueue = playerState.turnQueue;
 	return pkt.Turn().transform([&](turn_t &&turn) {
 		turnQueue.push_back(turn);
-		MakeReady(turn.SequenceNumber);
+		// A joiner numbers its turns from a turn it hears (MakeReady), and asks for the level data with its first turn (the upper bit,
+		// multi.cpp HandleTurnUpperBit). The player that answers drops a turn numbered before its own current turn as stale (SNetReceiveTurns),
+		// and the other players can be a turn or two behind it: numbered from one of theirs, the request was dropped and the joiner waited
+		// for the level data forever. So the numbering comes from the turns of the player that sends the level data.
+		const plr_t sender = LevelDataSender();
+		if (sender == PLR_BROADCAST || src == sender)
+			MakeReady(turn.SequenceNumber);
 	});
+}
+
+plr_t base::LevelDataSender() const
+{
+	for (plr_t i = 0; i < Players.size(); ++i) {
+		if (i != plr_self && IsConnected(i))
+			return i;
+	}
+	return PLR_BROADCAST;
 }
 
 std::expected<void, PacketError> base::HandleDisconnect(packet &pkt)
@@ -131,6 +148,10 @@ std::expected<void, PacketError> base::HandleDisconnect(packet &pkt)
 	std::expected<plr_t, PacketError> newPlayer = pkt.NewPlayer();
 	if (!newPlayer.has_value())
 		return std::unexpected(newPlayer.error());
+	if (!AcceptsDisconnect(pkt.Source(), *newPlayer)) {
+		LogVerbose("Ignoring player {} dropping player {}: only the host or the player itself can", pkt.Source(), *newPlayer);
+		return {};
+	}
 	if (*newPlayer == plr_self)
 		return std::unexpected("We were dropped by the owner?");
 	if (IsConnected(*newPlayer)) {
@@ -190,6 +211,8 @@ void base::ClearMsg(plr_t plr)
 
 std::expected<void, PacketError> base::Connect(plr_t player)
 {
+	if (player >= MAX_PLRS)
+		return {};
 	PlayerState &playerState = playerStateTable_[player];
 	const bool wasConnected = playerState.isConnected;
 	playerState.isConnected = true;
@@ -201,6 +224,8 @@ std::expected<void, PacketError> base::Connect(plr_t player)
 
 bool base::IsConnected(plr_t player) const
 {
+	if (player >= MAX_PLRS)
+		return false;
 	const PlayerState &playerState = playerStateTable_[player];
 	return playerState.isConnected;
 }
@@ -371,6 +396,12 @@ bool base::SNetSendTurn(char *data, size_t size)
 	if (size != sizeof(int32_t))
 		ABORT();
 
+	// Not in a game (yet, or any more: SNetLeaveGame resets plr_self). The network thread (nthread) goes on sending turns until the game
+	// stops it (NetClose), and a fatal error or the end of the game (app_fatal, DoEnding) leaves the game first, on another thread: the
+	// turn used to go into playerStateTable_[PLR_BROADCAST], past the end of the table (heap overflow).
+	if (plr_self == PLR_BROADCAST)
+		return true;
+
 	turn_t turn;
 	turn.SequenceNumber = next_turn;
 	std::memcpy(&turn.Value, data, size);
@@ -401,7 +432,7 @@ std::expected<void, PacketError> base::SendTurnIfReady(turn_t turn)
 
 std::expected<void, PacketError> base::SendFirstTurnIfReady(plr_t player)
 {
-	if (awaitingSequenceNumber_)
+	if (awaitingSequenceNumber_ || plr_self == PLR_BROADCAST) // (no own turns out of a game: see SNetSendTurn)
 		return {};
 
 	const PlayerState &playerState = playerStateTable_[plr_self];
@@ -432,6 +463,8 @@ std::expected<void, PacketError> base::MakeReady(seq_t sequenceNumber)
 	next_turn = sequenceNumber;
 	awaitingSequenceNumber_ = false;
 
+	if (plr_self == PLR_BROADCAST) // (no own turns out of a game: see SNetSendTurn)
+		return {};
 	PlayerState &playerState = playerStateTable_[plr_self];
 	std::deque<turn_t> &turnQueue = playerState.turnQueue;
 	for (turn_t &turn : turnQueue) {
@@ -500,6 +533,10 @@ bool base::SNetLeaveGame(net::leaveinfo_t type)
 bool base::SNetDropPlayer(int playerid, net::leaveinfo_t flags)
 {
 	const auto plr = static_cast<plr_t>(playerid);
+	if (plr != plr_self && !MayDropOthers()) {
+		// Not ours to decide: the host drops a player that stopped (and closes its connection); until then wait.
+		return false;
+	}
 	std::expected<std::unique_ptr<packet>, PacketError> pkt
 	    = pktfty->make_packet<PT_DISCONNECT>(
 	        plr_self,
@@ -550,6 +587,10 @@ bool base::SNetGetOwnerTurnsWaiting(uint32_t *turns)
 
 bool base::SNetGetTurnsInTransit(uint32_t *turns)
 {
+	if (plr_self == PLR_BROADCAST) { // (no own turns out of a game: see SNetSendTurn)
+		*turns = 0;
+		return true;
+	}
 	const PlayerState &playerState = playerStateTable_[plr_self];
 	const std::deque<turn_t> &turnQueue = playerState.turnQueue;
 	*turns = static_cast<uint32_t>(turnQueue.size());

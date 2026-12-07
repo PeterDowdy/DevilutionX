@@ -23,11 +23,13 @@
 #include <config.h>
 
 #include "appfat.h"
+#include "control/control_text_prompt.hpp"
 #include "effects.h"
 #include "engine/assets.hpp"
 #include "lua/lua_event.hpp"
 #include "lua/modules/audio.hpp"
 #include "lua/modules/floatingnumbers.hpp"
+#include "lua/modules/game.hpp"
 #include "lua/modules/hellfire.hpp"
 #include "lua/modules/i18n.hpp"
 #include "lua/modules/items.hpp"
@@ -37,9 +39,11 @@
 #include "lua/modules/render.hpp"
 #include "lua/modules/system.hpp"
 #include "lua/modules/towners.hpp"
+#include "lua/modules/towns.hpp"
 #include "options.h"
 #include "plrmsg.h"
 #include "stores.h"
+#include "tables/shrinedat.hpp"
 #include "utils/console.h"
 #include "utils/log.hpp"
 #include "utils/str_cat.hpp"
@@ -244,6 +248,7 @@ void LuaReloadActiveMods()
 	CurrentLuaState->commonPackages["devilutionx.events"] = CurrentLuaState->events;
 
 	ClearTownerDialogOptions();
+	DiscardTextPrompt();
 
 	gbIsHellfire = false;
 	UnloadModArchives();
@@ -275,6 +280,7 @@ void LuaReloadActiveMods()
 	LoadMonsterData();
 	LoadItemData();
 	LoadObjectData();
+	LoadShrineData();
 	LoadQuestData();
 
 	lua::LoadModsComplete();
@@ -304,6 +310,7 @@ void LuaInitialize()
 	    "devilutionx.dev", LuaDevModule(lua),
 #endif
 	    "devilutionx.version", PROJECT_VERSION,
+	    "devilutionx.game", LuaGameModule(lua),
 	    "devilutionx.i18n", LuaI18nModule(lua),
 	    "devilutionx.items", LuaItemModule(lua),
 	    "devilutionx.log", LuaLogModule(lua),
@@ -312,6 +319,7 @@ void LuaInitialize()
 	    "devilutionx.player", LuaPlayerModule(lua),
 	    "devilutionx.render", LuaRenderModule(lua),
 	    "devilutionx.towners", LuaTownersModule(lua),
+	    "devilutionx.towns", LuaTownsModule(lua),
 	    "devilutionx.hellfire", LuaHellfireModule(lua),
 	    "devilutionx.system", LuaSystemModule(lua),
 	    "devilutionx.floatingnumbers", LuaFloatingNumbersModule(lua),
@@ -337,6 +345,7 @@ void LuaShutdown()
 	// Must clear before destroying the Lua state: registered callbacks
 	// capture sol::function handles that reference CurrentLuaState.
 	ClearTownerDialogOptions();
+	DiscardTextPrompt();
 	CurrentLuaState = std::nullopt;
 }
 

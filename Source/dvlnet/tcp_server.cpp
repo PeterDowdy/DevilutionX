@@ -70,6 +70,10 @@ void tcp_server::HandleReceive(const scc &con, const asio::error_code &ec,
     size_t bytesRead)
 {
 	if (ec || bytesRead == 0) {
+		// A client that leaves closes its connection after its PT_DISCONNECT; one that crashed or lost the network closes it (or breaks
+		// it) without: either way the player leaves (DropConnection tells the others)
+		if (con->plr != PLR_BROADCAST)
+			LogInfo("Player {} closed the connection to this game{}{}", con->plr, ec ? ": " : "", ec ? ec.message() : "");
 		DropConnection(con);
 		return;
 	}
@@ -158,6 +162,14 @@ std::expected<void, PacketError> tcp_server::HandleReceiveNewPlayer(const scc &c
 
 std::expected<void, PacketError> tcp_server::HandleReceivePacket(packet &pkt)
 {
+	if (pkt.Type() == PT_DISCONNECT) {
+		// Only the host or the player itself may drop a player; another client's drop is not passed on.
+		std::expected<plr_t, PacketError> target = pkt.NewPlayer();
+		if (!target.has_value())
+			return std::unexpected(target.error());
+		if (*target != pkt.Source() && pkt.Source() != HostPlayer)
+			return {};
+	}
 	return SendPacket(pkt);
 }
 
@@ -197,22 +209,36 @@ std::expected<void, PacketError> tcp_server::StartSend(const scc &con, buffer_t 
 	std::expected<buffer_t, PacketError> frame = frame_queue::MakeFrame(pktData, flags);
 	if (!frame.has_value())
 		return std::unexpected(frame.error());
-	std::unique_ptr<buffer_t> framePtr = std::make_unique<buffer_t>(*frame);
-	const asio::mutable_buffer buf = asio::buffer(*framePtr);
+	// One write in flight per socket: a second async_write started while the first is only partly written (the
+	// client is not reading, e.g. while it loads a level) interleaves the two frames and corrupts the stream.
+	con->sendQueue.push_back(*std::move(frame));
+	if (con->sendQueue.size() == 1)
+		StartWrite(con);
+	return {};
+}
+
+void tcp_server::StartWrite(const scc &con)
+{
+	const asio::mutable_buffer buf = asio::buffer(con->sendQueue.front());
 	asio::async_write(con->socket, buf,
-	    [this, con, frame = std::move(framePtr)](const asio::error_code &ec, size_t bytesSent) {
+	    [this, con](const asio::error_code &ec, size_t bytesSent) {
 		    HandleSend(con, ec, bytesSent);
 	    });
-	return {};
 }
 
 void tcp_server::HandleSend(const scc &con, const asio::error_code &ec,
     size_t /*bytesSent*/)
 {
 	if (ec) {
+		con->sendQueue.clear();
 		Log("Network error: {}", ec.message());
 		DropConnection(con);
+		return;
 	}
+	if (!con->sendQueue.empty())
+		con->sendQueue.pop_front();
+	if (!con->sendQueue.empty())
+		StartWrite(con);
 }
 
 void tcp_server::StartAccept()
@@ -262,6 +288,8 @@ void tcp_server::HandleTimeout(const scc &con, const asio::error_code &ec)
 		con->timeout -= 1;
 	if (con->timeout <= 0) {
 		con->timeout = 0;
+		if (con->plr != PLR_BROADCAST)
+			LogInfo("Player {} timed out: dropped from this game", con->plr);
 		DropConnection(con);
 		return;
 	}

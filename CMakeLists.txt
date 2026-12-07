@@ -191,9 +191,9 @@ endif()
 
 # By default, devilutionx.mpq and mods/hf.mpq are built only if smpq is installed and MPQ support is enabled.
 if(SUPPORTS_MPQ AND NOT UNPACKED_MPQS)
-  if(BUILD_ASSETS_MPQ OR (CPACK STREQUAL "ON" AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")))
+  if(BUILD_ASSETS_MPQ OR BUILD_MOD_MPQS OR (CPACK STREQUAL "ON" AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT SRC_DIST))
     find_program(SMPQ smpq REQUIRED)
-  elseif(NOT DEFINED BUILD_ASSETS_MPQ AND NOT SRC_DIST)
+  elseif((NOT DEFINED BUILD_ASSETS_MPQ OR NOT DEFINED BUILD_MOD_MPQS) AND NOT SRC_DIST)
     find_program(SMPQ smpq)
   endif()
   if(SMPQ)
@@ -201,9 +201,11 @@ if(SUPPORTS_MPQ AND NOT UNPACKED_MPQS)
   else()
     set(_has_smpq OFF)
   endif()
-  option(BUILD_ASSETS_MPQ "If true, assets are packaged into devilutionx.mpq and mods/hf to hf.mpq." ${_has_smpq})
+  option(BUILD_ASSETS_MPQ "If true, assets are packaged into devilutionx.mpq." ${_has_smpq})
+  option(BUILD_MOD_MPQS "If true, mods/hf assets are packaged into to hf.mpq." ${_has_smpq})
 else()
-  set(BUILD_ASSETS_MPQS OFF)
+  set(BUILD_ASSETS_MPQ OFF)
+  set(BUILD_MOD_MPQS OFF)
 endif()
 
 # === Option overrides ===
@@ -278,7 +280,7 @@ endif()
 # referenced (magic_enum's per-enum name tables are the visible casualty: the
 # string_views survive with correct lengths but point at collected storage, so
 # every enum name reads as garbage). Excluded here for the same reason as PS4.
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT PS4 AND NOT AMIGA)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT PS4 AND NOT AMIGA AND NOT PSP)
   add_compile_options("$<$<NOT:$<CONFIG:Debug>>:-ffunction-sections;-fdata-sections>")
   if(APPLE)
     add_link_options("$<$<NOT:$<CONFIG:Debug>>:LINKER:-dead_strip>")
@@ -294,6 +296,12 @@ endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
   # -fipa-pta and -fdevirtualize-at-ltrans improve performance.
   add_compile_options("$<$<NOT:$<CONFIG:Debug>>:-fipa-pta;-fdevirtualize-at-ltrans>")
+
+  # Silence "parameter passing for argument of type ... changed in GCC X.Y" notes.
+  # These only matter when linking objects built with different GCC versions.
+  # Also passed to the linker because with LTO, code generation (and thus this note) happens at link time.
+  add_compile_options(-Wno-psabi)
+  add_link_options(-Wno-psabi)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -481,9 +489,21 @@ if(APPLE)
   install (TARGETS ${BIN_TARGET} DESTINATION ./)
 
   if(MACOSX_STANDALONE_APP_BUNDLE)
+      # sdl2-compat (what Homebrew now installs as "sdl2") loads SDL3 with dlopen() at runtime,
+      # so fixup_bundle can't see it. Put SDL3 next to SDL2 in the bundle, which is the first
+      # place sdl2-compat looks for it. sdl2-compat versions start at 2.32.50.
+      if(NOT USE_SDL1 AND NOT USE_SDL3 AND SDL2_VERSION VERSION_GREATER_EQUAL 2.32.50)
+        find_package(SDL3 REQUIRED CONFIG COMPONENTS SDL3-shared)
+        set(_bundle_sdl3 "${CMAKE_BINARY_DIR}/${MACOSX_BUNDLE_BUNDLE_NAME}.app/Contents/Frameworks/libSDL3.dylib")
+        install(CODE "
+          file(MAKE_DIRECTORY \"${CMAKE_BINARY_DIR}/${MACOSX_BUNDLE_BUNDLE_NAME}.app/Contents/Frameworks\")
+          file(COPY_FILE \"$<TARGET_FILE:SDL3::SDL3-shared>\" \"${_bundle_sdl3}\")
+          "
+          COMPONENT Runtime)
+      endif()
       install(CODE "
         include(BundleUtilities)
-        fixup_bundle(${CMAKE_BINARY_DIR}/${MACOSX_BUNDLE_BUNDLE_NAME}.app \"\" \"\")
+        fixup_bundle(${CMAKE_BINARY_DIR}/${MACOSX_BUNDLE_BUNDLE_NAME}.app \"${_bundle_sdl3}\" \"\")
         # fixup_bundle invalidates any existing code signature, so re-sign.
         execute_process(COMMAND codesign --force --deep --sign - ${CMAKE_BINARY_DIR}/${MACOSX_BUNDLE_BUNDLE_NAME}.app)
         "
@@ -500,6 +520,30 @@ if(APPLE)
   set(CPACK On)
 endif()
 
+if(PSP)
+  if(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+    if(NOT CMAKE_STRIP)
+      message(FATAL_ERROR "PSP RelWithDebInfo packaging requires a target strip tool")
+    endif()
+    # Keep an unstripped ELF for symbolication, but do not embed its debug
+    # sections in the EBOOT used on a memory-constrained PSP.
+    add_custom_command(
+      TARGET ${BIN_TARGET} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy
+        $<TARGET_FILE:${BIN_TARGET}>
+        "${CMAKE_CURRENT_BINARY_DIR}/devilutionx-debug.elf"
+      COMMAND ${CMAKE_STRIP} --strip-debug $<TARGET_FILE:${BIN_TARGET}>
+      VERBATIM)
+  endif()
+  create_pbp_file(
+    TARGET ${BIN_TARGET}
+    ICON_PATH "${PROJECT_SOURCE_DIR}/Packaging/psp/icon.png"
+    BACKGROUND_PATH "${PROJECT_SOURCE_DIR}/Packaging/psp/background.png"
+    PREVIEW_PATH NULL
+    TITLE ${PROJECT_NAME}
+  )
+endif()
+
 if(NINTENDO_SWITCH)
   nx_generate_nacp (${BIN_TARGET}.nacp
     NAME    "DevilutionX"
@@ -507,15 +551,19 @@ if(NINTENDO_SWITCH)
     VERSION "${PROJECT_VERSION}"
   )
 
-  file(MAKE_DIRECTORY "${DEVILUTIONX_ASSETS_OUTPUT_DIRECTORY}")
+  set(SWITCH_ROMFS_DIRECTORY "${CMAKE_BINARY_DIR}/romfs")
+  file(MAKE_DIRECTORY "${SWITCH_ROMFS_DIRECTORY}")
   nx_create_nro(${BIN_TARGET}
     NACP  ${BIN_TARGET}.nacp
     ICON  "${PROJECT_SOURCE_DIR}/Packaging/switch/icon.jpg"
-    ROMFS ${DEVILUTIONX_ASSETS_OUTPUT_DIRECTORY}
+    ROMFS ${SWITCH_ROMFS_DIRECTORY}
   )
 endif()
 
 if(VITA)
+  # Work around https://github.com/vitasdk/vita-toolchain/issues/303
+  target_link_options(${BIN_TARGET} PRIVATE "-Wl,--defsym=__sce_headroom=0x10000")
+
   set(VITA_APP_NAME "devilutionX")
   set(VITA_TITLEID  "DVLX00001")
   set(VITA_VERSION  "01.00")
@@ -553,6 +601,18 @@ if(PS4)
   add_self(${BIN_TARGET})
   add_pkg(${BIN_TARGET} "${PROJECT_SOURCE_DIR}/Packaging/ps4"
     "DVLX00001" "DevilutionX" "${PROJECT_VERSION}")
+endif()
+
+if(NINTENDO_WII)
+	target_link_libraries(${BIN_TARGET} PUBLIC aesnd wiikeyboard fat)
+	ogc_create_dol(${BIN_TARGET})
+	string(TIMESTAMP WII_DATE "%Y%m%d000000")
+	configure_file(Packaging/wii/meta.xml.in Packaging/wii/meta.xml @ONLY)
+	install(FILES ${CMAKE_CURRENT_BINARY_DIR}/devilutionx.dol
+		RENAME boot.dol
+		DESTINATION devilutionx COMPONENT wii)
+	install(FILES Packaging/wii/icon.png
+		DESTINATION devilutionx COMPONENT wii)
 endif()
 
 if(NINTENDO_3DS)
@@ -669,6 +729,9 @@ if(CPACK AND (APPLE OR BUILD_ASSETS_MPQ OR SRC_DIST))
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     string(TOLOWER ${PROJECT_NAME} project_name)
     set(CPACK_PACKAGE_NAME ${project_name})
+    set(CPACK_PACKAGE_VENDOR "DevilutionX contributors")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Open-source Diablo and Hellfire engine")
+    set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/diasurgical/DevilutionX")
     set(CPACK_GENERATOR "7Z")
     set(CPACK_COMPONENTS_GROUPING ALL_COMPONENTS_IN_ONE)
     set(CPACK_PROJECT_CONFIG_FILE "${CMAKE_BINARY_DIR}/CPackProjectConfig.cmake")
@@ -740,6 +803,21 @@ if(CPACK AND (APPLE OR BUILD_ASSETS_MPQ OR SRC_DIST))
 
     # -G RPM
     set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
+    set(CPACK_RPM_PACKAGE_SUMMARY "Open-source implementation of the Diablo and Hellfire game engine")
+    if(DISCORD_INTEGRATION)
+      set(CPACK_RPM_PACKAGE_LICENSE "LicenseRef-Sustainable-Use AND LicenseRef-Discord-Game-SDK")
+      set(_rpm_package_discord_notice " Discord Game SDK terms also apply.")
+    else()
+      set(CPACK_RPM_PACKAGE_LICENSE "LicenseRef-Sustainable-Use")
+      set(_rpm_package_discord_notice "")
+    endif()
+    set(CPACK_RPM_PACKAGE_DESCRIPTION
+      "DevilutionX is an open-source implementation of the Diablo and Hellfire game engine. The project is licensed under the Sustainable Use License, which restricts use and distribution to non-commercial purposes.${_rpm_package_discord_notice} Original commercial game data is not included."
+    )
+    set(CPACK_RPM_PACKAGE_GROUP "Amusements/Games")
+    set(CPACK_RPM_PACKAGE_URL "https://github.com/diasurgical/DevilutionX")
+    set(CPACK_RPM_PACKAGE_RELEASE 1)
+    set(CPACK_RPM_PACKAGE_RELEASE_DIST ON)
 
     find_program(RPMBUILD rpmbuild)
     if(RPMBUILD)

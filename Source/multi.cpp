@@ -58,6 +58,7 @@ bool sgbPlayerLeftGameTbl[MAX_PLRS];
 bool shareNextHighPriorityMessage;
 uint8_t gbActivePlayers;
 bool gbGameDestroyed;
+bool gbConnectionLost;
 bool sgbSendDeltaTbl[MAX_PLRS];
 bool gbSelectProvider;
 int sglTimeoutStart;
@@ -169,15 +170,17 @@ void NetReceivePlayerData(TPkt *pkt)
 	pkt->hdr.py = myPlayer.position.tile.y;
 	pkt->hdr.targx = target.x;
 	pkt->hdr.targy = target.y;
-	pkt->hdr.php = Swap32LE(myPlayer._pHitPoints);
-	pkt->hdr.pmhp = Swap32LE(myPlayer._pMaxHP);
-	pkt->hdr.mana = Swap32LE(myPlayer._pMana);
-	pkt->hdr.maxmana = Swap32LE(myPlayer._pMaxMana);
+	pkt->hdr.php = Swap32LE(myPlayer._pHitPoints.raw());
+	pkt->hdr.pmhp = Swap32LE(myPlayer._pMaxHP.raw());
+	pkt->hdr.mana = Swap32LE(myPlayer._pMana.raw());
+	pkt->hdr.maxmana = Swap32LE(myPlayer._pMaxMana.raw());
 	pkt->hdr.bstr = myPlayer._pBaseStr;
 	pkt->hdr.bmag = myPlayer._pBaseMag;
 	pkt->hdr.bdex = myPlayer._pBaseDex;
 	pkt->hdr.pdir = static_cast<uint8_t>(myPlayer._pdir);
 }
+
+void SendPlayerInfo(uint8_t pnum, _cmd_id cmd);
 
 void CheckPlayerInfoTimeouts()
 {
@@ -204,7 +207,9 @@ void CheckPlayerInfoTimeouts()
 		// Time the player out after 15 seconds
 		// if we do not receive valid player info
 		if (SDL_GetTicks() - timerStart >= 15000) {
-			SNetDropPlayer(i, leaveinfo_t::LEAVE_DROP);
+			// A client that may not drop players (client-server, not the host) asks the player for its info again.
+			if (!SNetDropPlayer(i, leaveinfo_t::LEAVE_DROP))
+				SendPlayerInfo(i, CMD_SEND_PLRINFO);
 			timerStart = 0;
 		}
 	}
@@ -358,10 +363,10 @@ void SyncPacketHeaderData(Player &player, const TPktHdr &pkt)
 	player.position.last = syncPosition;
 	if (&player != MyPlayer) {
 		assert(gbBufferMsgs != 2);
-		player._pHitPoints = Swap32LE(pkt.php);
-		player._pMaxHP = Swap32LE(pkt.pmhp);
-		player._pMana = Swap32LE(pkt.mana);
-		player._pMaxMana = Swap32LE(pkt.maxmana);
+		player._pHitPoints = Fixed26_6::fromRaw(Swap32LE(pkt.php));
+		player._pMaxHP = Fixed26_6::fromRaw(Swap32LE(pkt.pmhp));
+		player._pMana = Fixed26_6::fromRaw(Swap32LE(pkt.mana));
+		player._pMaxMana = Fixed26_6::fromRaw(Swap32LE(pkt.maxmana));
 		const bool cond = gbBufferMsgs == 1;
 		player._pBaseStr = pkt.bstr;
 		player._pBaseMag = pkt.bmag;
@@ -574,7 +579,7 @@ bool InitMulti(GameData *gameData)
 
 } // namespace
 
-DVL_API_FOR_TEST std::string DescribeLeaveReason(leaveinfo_t leaveReason)
+std::string DescribeLeaveReason(leaveinfo_t leaveReason)
 {
 	switch (leaveReason) {
 	case leaveinfo_t::LEAVE_EXIT:
@@ -688,6 +693,13 @@ void multi_net_ping()
 bool multi_handle_delta()
 {
 	if (gbGameDestroyed) {
+		gbRunGame = false;
+		return false;
+	}
+	if (SNetConnectionLost()) {
+		// Nothing more will arrive (the host quit or crashed, or the network went away): this player leaves the game, as a quit would,
+		// instead of waiting out the network timeout. The others see it leave when the host's server drops the connection.
+		gbConnectionLost = true;
 		gbRunGame = false;
 		return false;
 	}
@@ -833,6 +845,7 @@ bool NetInit(bool bSinglePlayer)
 		InitGameInfo();
 		memset(sgbPlayerTurnBitTbl, 0, sizeof(sgbPlayerTurnBitTbl));
 		gbGameDestroyed = false;
+		gbConnectionLost = false;
 		memset(sgbPlayerLeftGameTbl, 0, sizeof(sgbPlayerLeftGameTbl));
 		memset(sgdwPlayerLeftReasonTbl, 0, sizeof(sgdwPlayerLeftReasonTbl));
 		memset(sgbSendDeltaTbl, 0, sizeof(sgbSendDeltaTbl));

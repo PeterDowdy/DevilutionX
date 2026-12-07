@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -129,6 +130,7 @@ int8_t ItemCAnimTbl[] = {
 	3, 1, 6, 6, 6, 1, 8, 6, 11, 3,
 	6, 8, 1, 6, 6, 17, 40, 0, 0
 };
+const int ItemCAnimTblSize = static_cast<int>(sizeof(ItemCAnimTbl) / sizeof(ItemCAnimTbl[0]));
 
 /** Maps of drop sounds effect of placing the item in the inventory. */
 SfxID ItemInvSnds[] = {
@@ -180,6 +182,31 @@ SfxID ItemInvSnds[] = {
 namespace {
 
 OptionalOwnedClxSpriteList itemanims[ITEMTYPES];
+
+struct CustomDropAnimData {
+	OwnedClxSpriteList sprites;
+	int8_t numFrames;
+};
+
+struct CustomItemSounds {
+	SfxID inventory = SfxID::None;
+	SfxID drop = SfxID::None;
+};
+
+std::vector<CustomDropAnimData> customDropAnims;
+ankerl::unordered_dense::map<int, int> customCursToDropAnim;
+ankerl::unordered_dense::map<int, CustomItemSounds> customItemSounds;
+
+const CustomDropAnimData *GetCustomDropAnimData(int iCurs)
+{
+	const auto dropIt = customCursToDropAnim.find(iCurs);
+	if (dropIt == customCursToDropAnim.end() || dropIt->second < 0)
+		return nullptr;
+	const size_t dropAnimIndex = static_cast<size_t>(dropIt->second);
+	if (dropAnimIndex >= customDropAnims.size())
+		return nullptr;
+	return &customDropAnims[dropAnimIndex];
+}
 
 enum class PlayerArmorGraphic : uint8_t {
 	// clang-format off
@@ -824,17 +851,17 @@ int SaveItemPower(const Player &player, Item &item, ItemPower &power)
 		item._iPLGetHit -= r;
 		break;
 	case IPL_LIFE:
-		item._iPLHP += r << 6;
+		item._iPLHP += Fixed10_6::fromInt(r);
 		break;
 	case IPL_LIFE_CURSE:
-		item._iPLHP -= r << 6;
+		item._iPLHP -= Fixed10_6::fromInt(r);
 		break;
 	case IPL_MANA:
-		item._iPLMana += r << 6;
+		item._iPLMana += Fixed10_6::fromInt(r);
 		RedrawComponent(PanelDrawComponent::Mana);
 		break;
 	case IPL_MANA_CURSE:
-		item._iPLMana -= r << 6;
+		item._iPLMana -= Fixed10_6::fromInt(r);
 		RedrawComponent(PanelDrawComponent::Mana);
 		break;
 	case IPL_DUR: {
@@ -1015,12 +1042,12 @@ int SaveItemPower(const Player &player, Item &item, ItemPower &power)
 		item._iDamAcFlags |= ItemSpecialEffectHf::ACAgainstUndead;
 		break;
 	case IPL_MANATOLIFE: {
-		const int portion = ((player._pMaxManaBase >> 6) * 50 / 100) << 6;
+		const Fixed10_6 portion = Fixed10_6::fromInt(player._pMaxManaBase.whole() * 50 / 100);
 		item._iPLMana -= portion;
 		item._iPLHP += portion;
 	} break;
 	case IPL_LIFETOMANA: {
-		const int portion = ((player._pMaxHPBase >> 6) * 40 / 100) << 6;
+		const Fixed10_6 portion = Fixed10_6::fromInt(player._pMaxHPBase.whole() * 40 / 100);
 		item._iPLHP -= portion;
 		item._iPLMana += portion;
 	} break;
@@ -2632,23 +2659,23 @@ void CalcPlrResistances(Player &player, ItemSpecialEffect iflgs, int fire, int l
 	player._pLghtResist = std::clamp(lightning, 0, MaxResistance);
 }
 
-void CalcPlrLifeMana(Player &player, int vitality, int magic, int life, int mana)
+void CalcPlrLifeMana(Player &player, int vitality, int magic, Fixed26_6 life, Fixed26_6 mana)
 {
 	const ClassAttributes &playerClassAttributes = player.getClassAttributes();
-	vitality = (vitality * playerClassAttributes.itmLife) >> 6;
-	life += (vitality << 6);
+	vitality = (playerClassAttributes.itmLife * vitality).whole();
+	life += Fixed26_6::fromInt(vitality);
 
-	magic = (magic * playerClassAttributes.itmMana) >> 6;
-	mana += (magic << 6);
+	magic = (playerClassAttributes.itmMana * magic).whole();
+	mana += Fixed26_6::fromInt(magic);
 
-	player._pMaxHP = std::clamp(life + player._pMaxHPBase, 1 << 6, 2000 << 6);
+	player._pMaxHP = std::clamp(life + player._pMaxHPBase, Fixed26_6::fromInt(1), Fixed26_6::fromInt(2000));
 	player._pHitPoints = std::min(life + player._pHPBase, player._pMaxHP);
 
 	if (&player == MyPlayer && player.hasNoLife()) {
-		SetPlayerHitPoints(player, 0);
+		SetPlayerHitPoints(player, Fixed26_6::fromInt(0));
 	}
 
-	player._pMaxMana = std::clamp(mana + player._pMaxManaBase, 0, 2000 << 6);
+	player._pMaxMana = std::clamp(mana + player._pMaxManaBase, Fixed26_6::fromInt(0), Fixed26_6::fromInt(2000));
 	player._pMana = std::min(mana + player._pManaBase, player._pMaxMana);
 }
 
@@ -2818,8 +2845,8 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 
 	int lightRadius = 10;
 
-	int life = 0;
-	int mana = 0;
+	Fixed26_6 life = Fixed26_6::fromInt(0);
+	Fixed26_6 mana = Fixed26_6::fromInt(0);
 
 	int8_t splLvlAdd = 0;
 	int targetAc = 0;
@@ -3166,7 +3193,7 @@ void GetItemAttrs(Item &item, _item_indexes itemData, int lvl)
 	if (item._itype != ItemType::Gold)
 		return;
 
-	int rndv;
+	int rndv = 0;
 	const int itemlevel = ItemsGetCurrlevel();
 	switch (sgGameInitInfo.nDifficulty) {
 	case DIFF_NORMAL:
@@ -3733,7 +3760,6 @@ void SpawnTheodore(Point position, bool sendmsg)
 
 void RespawnItem(Item &item, bool flipFlag)
 {
-	const int it = ItemCAnimTbl[item._iCurs];
 	item.setNewAnimation(flipFlag);
 	item._iRequest = false; // Item isn't being picked up by a player
 
@@ -3757,7 +3783,7 @@ void RespawnItem(Item &item, bool flipFlag)
 		} else {
 			item.selectionRegion = SelectionRegion::Bottom; // Item is selectable at floor level and renders at floor level
 		}
-		PlaySfxLoc(ItemDropSnds[it], item.position); // Play the drop sound (this item is perpetually in a dropping state, but can always be picked up)
+		PlaySfxLoc(GetItemDropSnd(item), item.position); // Play the drop sound (this item is perpetually in a dropping state, but can always be picked up)
 		break;
 	}
 }
@@ -3793,7 +3819,7 @@ void ProcessItems()
 				item.AnimInfo.currentFrame = 10;                                                     // Beginning of elevated frames
 		} else {
 			if (item.AnimInfo.currentFrame == (item.AnimInfo.numberOfFrames - 1) / 2)
-				PlaySfxLoc(ItemDropSnds[ItemCAnimTbl[item._iCurs]], item.position);
+				PlaySfxLoc(GetItemDropSnd(item), item.position);
 
 			if (item.AnimInfo.isLastFrame()) {
 				item.AnimInfo.currentFrame = item.AnimInfo.numberOfFrames - 1;
@@ -3812,11 +3838,105 @@ void FreeItemGFX()
 	}
 }
 
+int RegisterCustomDropAnim(OwnedClxSpriteList sprites, int numFrames)
+{
+	const uint32_t numSprites = sprites.numSprites();
+	if (numSprites == 0) {
+		app_fatal("Cannot register custom drop animation: sprite has no frames.");
+	}
+	if (numFrames < 1 || numFrames > INT8_MAX) {
+		app_fatal(std::format(
+		    "Cannot register custom drop animation: numFrames {} is out of range (1..{}, AnimationInfo uses int8_t).",
+		    numFrames, INT8_MAX));
+	}
+	if (static_cast<uint32_t>(numFrames) > numSprites) {
+		app_fatal(std::format(
+		    "Cannot register custom drop animation: numFrames {} exceeds loaded sprite frame count {}.",
+		    numFrames, numSprites));
+	}
+	const int id = static_cast<int>(customDropAnims.size());
+	customDropAnims.push_back({ std::move(sprites), static_cast<int8_t>(numFrames) });
+	return id;
+}
+
+void SetCustomDropAnim(int iCurs, int dropAnimId)
+{
+	customCursToDropAnim[iCurs] = dropAnimId;
+}
+
+void FreeCustomItemData()
+{
+	customDropAnims.clear();
+	customCursToDropAnim.clear();
+	customItemSounds.clear();
+}
+
+void SetCustomItemSounds(int iCurs, SfxID invSound, SfxID dropSound)
+{
+	if (invSound == SfxID::None && dropSound == SfxID::None)
+		return;
+	CustomItemSounds &sounds = customItemSounds[iCurs];
+	if (invSound != SfxID::None)
+		sounds.inventory = invSound;
+	if (dropSound != SfxID::None)
+		sounds.drop = dropSound;
+}
+
+int8_t GetItemAnimType(const Item &item)
+{
+	if (item._iCurs >= ItemCAnimTblSize)
+		return DefaultDropAnimForItemType(item._itype);
+	return ItemCAnimTbl[item._iCurs];
+}
+
+namespace {
+
+SfxID GetCustomOrDefaultSound(const Item &item, SfxID CustomItemSounds::*which, const SfxID *defaults)
+{
+	const auto it = customItemSounds.find(item._iCurs);
+	if (it != customItemSounds.end()) {
+		const SfxID custom = it->second.*which;
+		if (custom != SfxID::None)
+			return custom;
+	}
+	return defaults[GetItemAnimType(item)];
+}
+
+struct ItemDropAnimation {
+	OptionalClxSpriteList sprites;
+	int8_t numberOfFrames;
+};
+
+ItemDropAnimation GetItemDropAnimation(const Item &item)
+{
+	const CustomDropAnimData *customDropAnim = GetCustomDropAnimData(item._iCurs);
+	if (customDropAnim != nullptr)
+		return { OptionalClxSpriteList { customDropAnim->sprites }, customDropAnim->numFrames };
+
+	const int8_t animType = GetItemAnimType(item);
+	const OptionalClxSpriteList sprites = itemanims[animType]
+	    ? OptionalClxSpriteList { *itemanims[static_cast<size_t>(animType)] }
+	    : std::nullopt;
+	return { sprites, ItemAnimLs[animType] };
+}
+
+} // namespace
+
+SfxID GetItemInvSnd(const Item &item)
+{
+	return GetCustomOrDefaultSound(item, &CustomItemSounds::inventory, ItemInvSnds);
+}
+
+SfxID GetItemDropSnd(const Item &item)
+{
+	return GetCustomOrDefaultSound(item, &CustomItemSounds::drop, ItemDropSnds);
+}
+
 void GetItemFrm(Item &item)
 {
-	const int it = ItemCAnimTbl[item._iCurs];
-	if (itemanims[it])
-		item.AnimInfo.sprites.emplace(*itemanims[it]);
+	const OptionalClxSpriteList sprites = GetItemDropAnimation(item).sprites;
+	if (sprites)
+		item.AnimInfo.sprites.emplace(*sprites);
 }
 
 void GetItemStr(Item &item)
@@ -3841,6 +3961,8 @@ void CheckIdentify(Player &player, int cii)
 
 	pi->_iIdentified = true;
 	CalcPlrInv(player, true);
+	if (&player == MyPlayer && cii < NUM_INVLOC)
+		NetSendCmdChItem(false, static_cast<uint8_t>(cii)); // the others' copy of the worn item is identified too
 }
 
 void DoRepair(Player &player, int cii)
@@ -3969,10 +4091,10 @@ bool DoOil(Player &player, int cii)
 		return FormatRuntime(_("{:+d} damage from enemies"), item._iPLGetHit);
 	case IPL_LIFE:
 	case IPL_LIFE_CURSE:
-		return FormatRuntime(_("Hit Points: {:+d}"), item._iPLHP >> 6);
+		return FormatRuntime(_("Hit Points: {:+d}"), item._iPLHP.whole());
 	case IPL_MANA:
 	case IPL_MANA_CURSE:
-		return FormatRuntime(_("Mana: {:+d}"), item._iPLMana >> 6);
+		return FormatRuntime(_("Mana: {:+d}"), item._iPLMana.whole());
 	case IPL_DUR:
 		return _("high durability");
 	case IPL_DUR_CURSE:
@@ -4027,10 +4149,16 @@ bool DoOil(Player &player, int cii)
 	case IPL_TARGAC:
 		return _("penetrates target's armor");
 	case IPL_FASTATTACK:
-		if (HasAnyOf(item._iFlags, ItemSpecialEffect::QuickAttack))
+		if (HasAnyOf(item._iFlags, ItemSpecialEffect::QuickAttack)) {
+			if (gbIsHellfire && item._itype == ItemType::Bow)
+				return _("fires quick arrows");
 			return _("quick attack");
-		if (HasAnyOf(item._iFlags, ItemSpecialEffect::FastAttack))
+		}
+		if (HasAnyOf(item._iFlags, ItemSpecialEffect::FastAttack)) {
+			if (gbIsHellfire && item._itype == ItemType::Bow)
+				return _("fires fast arrows");
 			return _("fast attack");
+		}
 		if (HasAnyOf(item._iFlags, ItemSpecialEffect::FasterAttack))
 			return _("faster attack");
 		if (HasAnyOf(item._iFlags, ItemSpecialEffect::FastestAttack))
@@ -4295,9 +4423,9 @@ void UseItem(Player &player, item_misc_id mid, SpellID spellID, int spellFrom)
 			NetSendCmdParam2(true, CMD_CHANGE_SPELL_LEVEL, static_cast<uint16_t>(spellID), newSpellLevel);
 		}
 		if (HasNoneOf(player._pIFlags, ItemSpecialEffect::NoMana)) {
-			player._pMana += GetSpellData(spellID).sManaCost << 6;
+			player._pMana += Fixed26_6::fromInt(GetSpellData(spellID).sManaCost);
 			player._pMana = std::min(player._pMana, player._pMaxMana);
-			player._pManaBase += GetSpellData(spellID).sManaCost << 6;
+			player._pManaBase += Fixed26_6::fromInt(GetSpellData(spellID).sManaCost);
 			player._pManaBase = std::min(player._pManaBase, player._pMaxManaBase);
 		}
 		if (&player == MyPlayer) {
@@ -4806,9 +4934,10 @@ bool Item::isUsable() const
 
 void Item::setNewAnimation(bool showAnimation)
 {
-	const int8_t it = ItemCAnimTbl[_iCurs];
-	const int8_t numberOfFrames = ItemAnimLs[it];
-	const OptionalClxSpriteList sprite = itemanims[it] ? OptionalClxSpriteList { *itemanims[static_cast<size_t>(it)] } : std::nullopt;
+	const ItemDropAnimation dropAnimation = GetItemDropAnimation(*this);
+	const int8_t numberOfFrames = dropAnimation.numberOfFrames;
+	const OptionalClxSpriteList sprite = dropAnimation.sprites;
+
 	if (_iCurs != ICURS_MAGIC_ROCK)
 		AnimInfo.setNewAnimation(sprite, numberOfFrames, 1, AnimationDistributionFlags::ProcessAnimationPending, 0, numberOfFrames);
 	else

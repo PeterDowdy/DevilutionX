@@ -17,6 +17,7 @@
 #include "levels/dun_tile.hpp"
 #include "monster.h"
 #include "tables/itemdat.h"
+#include "utils/fixed_point.hpp"
 #include "utils/is_of.hpp"
 #include "utils/string_or_view.hpp"
 
@@ -230,8 +231,8 @@ struct Item {
 	int16_t _iPLFR = 0;
 	int16_t _iPLLR = 0;
 	int16_t _iPLMR = 0;
-	int16_t _iPLMana = 0;
-	int16_t _iPLHP = 0;
+	Fixed10_6 _iPLMana = Fixed10_6::fromInt(0);
+	Fixed10_6 _iPLHP = Fixed10_6::fromInt(0);
 	int16_t _iPLDamMod = 0;
 	int16_t _iPLGetHit = 0;
 	int16_t _iPLLight = 0;
@@ -586,11 +587,36 @@ bool ApplyOilToItem(Item &item, Player &player);
  */
 void UpdateHellfireFlag(Item &item, const char *identifiedItemName);
 
+/** Registers a custom floor drop animation and returns its ID. numFrames must be 1..127 (int8_t) and not exceed the sprite's frame count. */
+int RegisterCustomDropAnim(OwnedClxSpriteList sprites, int numFrames);
+
+/** Associates a custom cursor graphic ID with a custom drop animation ID. */
+void SetCustomDropAnim(int iCurs, int dropAnimId);
+
+/** Frees all custom drop animations. */
+void FreeCustomItemData();
+
+/** Registers custom inventory and drop sounds for a cursor graphic ID. */
+void SetCustomItemSounds(int iCurs, SfxID invSound, SfxID dropSound);
+
+/** Returns the default in-memory item animation index for a logical item type (see ITEMTYPES). */
+int8_t DefaultDropAnimForItemType(ItemType type);
+
+/** Returns the animation type index for an item, safe for custom cursor graphics. */
+int8_t GetItemAnimType(const Item &item);
+
+/** Returns the inventory placement sound for an item. */
+SfxID GetItemInvSnd(const Item &item);
+
+/** Returns the floor drop sound for an item. */
+SfxID GetItemDropSnd(const Item &item);
+
 /* data */
 
 extern int MaxGold;
 
-extern int8_t ItemCAnimTbl[];
+extern DVL_API_FOR_TEST int8_t ItemCAnimTbl[];
+extern DVL_API_FOR_TEST const int ItemCAnimTblSize;
 extern SfxID ItemInvSnds[];
 
 } // namespace devilution

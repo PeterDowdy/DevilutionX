@@ -47,6 +47,10 @@ if(AMIGA)
   include(platforms/amiga)
 endif()
 
+if(NINTENDO_WII)
+  include(platforms/wii)
+endif()
+
 if(NINTENDO_3DS)
   include(platforms/n3ds)
 endif()
@@ -54,6 +58,10 @@ endif()
 if(VITA)
   include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
   include(platforms/vita)
+endif()
+
+if(PSP)
+  include(platforms/psp_defs)
 endif()
 
 if(PS4)

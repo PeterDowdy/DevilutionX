@@ -3,16 +3,21 @@
  *
  * Implementation of the main game initialization functions.
  */
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string_view>
+#include <utility>
 
 #ifdef USE_SDL3
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_keycode.h>
+#include <SDL3/SDL_timer.h>
 #else
 #include <SDL.h>
+#include <SDL_timer.h>
 
 #ifdef USE_SDL1
 #include "utils/sdl2_to_1_2_backports.h"
@@ -26,6 +31,7 @@
 #include "automap.h"
 #include "capture.h"
 #include "control/control.hpp"
+#include "control/control_text_prompt.hpp"
 #include "cursor.h"
 #include "dead.h"
 #ifdef _DEBUG
@@ -67,6 +73,7 @@
 #include "levels/setmaps.h"
 #include "levels/themes.h"
 #include "levels/town.h"
+#include "levels/town_data.h"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "loadsave.h"
@@ -103,6 +110,7 @@
 #include "storm/storm_svid.h"
 #include "tables/monstdat.h"
 #include "tables/playerdat.hpp"
+#include "tables/shrinedat.hpp"
 #include "towners.h"
 #include "track.h"
 #include "utils/console.h"
@@ -110,6 +118,7 @@
 #include "utils/format.hpp"
 #include "utils/is_of.hpp"
 #include "utils/language.h"
+#include "utils/log.hpp"
 #include "utils/parse_int.hpp"
 #include "utils/paths.h"
 #include "utils/screen_reader.hpp"
@@ -165,6 +174,9 @@ namespace {
 
 char gszVersionNumber[64] = "internal version unknown";
 
+constexpr int GameSpeedStep = 5;
+std::optional<decltype(SDL_GetTicks())> GameSpeedChangedAt;
+
 bool gbGameLoopStartup;
 bool forceSpawn;
 bool forceDiablo;
@@ -178,6 +190,7 @@ bool was_ui_init = false;
 
 void StartGame(interface_mode uMsg)
 {
+	GameSpeedChangedAt.reset();
 	CalcViewportGeometry();
 	cineflag = false;
 	InitCursor();
@@ -559,6 +572,10 @@ void PressKey(SDL_Keycode vkey, uint16_t modState)
 		WithdrawGoldKeyPress(vkey);
 		return;
 	}
+	if (IsTextPromptOpen()) { // Lua mod support
+		TextPromptKeyPress(vkey);
+		return;
+	}
 
 	if (sgnTimeoutCurs != CURSOR_NONE) {
 		return;
@@ -775,6 +792,9 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 	if (IsWithdrawGoldOpen && HandleGoldWithdrawTextInputEvent(event)) {
 		return;
 	}
+	if (IsTextPromptOpen() && HandleTextPromptTextInputEvent(event)) { // Lua mod support
+		return;
+	}
 
 	switch (event.type) {
 	case SDL_EVENT_KEY_DOWN:
@@ -844,12 +864,16 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 #endif
 	default:
 		if (IsCustomEvent(event.type)) {
+			const interface_mode mode = GetCustomEvent(event);
+			uint8_t destinationTownId = TristramTownId;
+			if (mode == WM_DIABTOWNSWITCH)
+				destinationTownId = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(event.user.data1));
 			if (gbIsMultiplayer)
 				pfile_write_hero();
 			nthread_ignore_mutex(true);
 			PaletteFadeOut(8);
 			sound_stop();
-			ShowProgress(GetCustomEvent(event));
+			ShowProgress(mode, destinationTownId);
 
 			PrepareForFadeIn();
 			LoadPWaterPalette();
@@ -1371,19 +1395,17 @@ std::expected<void, std::string> LoadLvlGFX()
 
 	switch (leveltype) {
 	case DTYPE_TOWN: {
-		auto cel = LoadFileInMemWithStatus("nlevels\\towndata\\town.cel");
-		if (!cel.has_value()) {
-			ASSIGN_OR_RETURN(pDungeonCels, LoadFileInMemWithStatus("levels\\towndata\\town.cel"));
-		} else {
-			pDungeonCels = std::move(*cel);
-		}
-		auto til = LoadFileInMemWithStatus<MegaTile>("nlevels\\towndata\\town.til");
-		if (!til.has_value()) {
-			ASSIGN_OR_RETURN(pMegaTiles, LoadFileInMemWithStatus<MegaTile>("levels\\towndata\\town.til"));
-		} else {
-			pMegaTiles = std::move(*til);
-		}
-		ASSIGN_OR_RETURN(pSpecialCels, LoadCelWithStatus("levels\\towndata\\towns", SpecialCelWidth));
+		const TownAssets &active = GetActiveTownConfigForTileLoad().assets;
+		const TownAssets &tristram = GetTownRegistry().GetTown(TristramTownId).assets;
+		LogVerbose("LoadLvlGFX (town): cel {} | til {} | special {} | pal {}",
+		    active.dungeonCelPath, active.megaTilePath, active.specialCelsPath, active.palettePath);
+
+		ASSIGN_OR_RETURN(pDungeonCels, LoadTownAssetWithFallback(active.dungeonCelPath, tristram.dungeonCelPath.c_str(), TownAssets::RetailDungeonCel, [](const char *p) { return LoadFileInMemWithStatus(p); }));
+
+		ASSIGN_OR_RETURN(pMegaTiles, LoadTownAssetWithFallback(active.megaTilePath, tristram.megaTilePath.c_str(), TownAssets::RetailMegaTile, [](const char *p) { return LoadFileInMemWithStatus<MegaTile>(p); }));
+
+		ASSIGN_OR_RETURN(pSpecialCels, LoadTownAssetWithFallback(active.specialCelsPath, tristram.specialCelsPath.c_str(), nullptr, [](const char *p) { return LoadCelWithStatus(p, SpecialCelWidth); }));
+
 		return {};
 	}
 	case DTYPE_CATHEDRAL:
@@ -1790,6 +1812,32 @@ bool CanPlayerTakeAction()
 	return !IsPlayerDead() && IsGameRunning();
 }
 
+bool CanAdjustGameSpeed()
+{
+	return !gbIsMultiplayer && !demo::IsRunning() && !demo::IsRecording()
+	    && !InGameMenu() && PauseMode == 0 && !DropGoldFlag && !IsWithdrawGoldOpen
+	    && !IsPlayerDead();
+}
+
+void SetGameSpeedWithIndicator(int speed)
+{
+	if (std::cmp_equal(speed, sgGameInitInfo.nTickRate))
+		return;
+
+	SetGameSpeed(speed);
+	GameSpeedChangedAt = SDL_GetTicks();
+}
+
+void AdjustGameSpeed(int delta)
+{
+	const int speed = sgGameInitInfo.nTickRate;
+	// A custom config can put the speed outside the slider range. Never step in the opposite direction.
+	if ((delta > 0 && speed >= MaxGameSpeed) || (delta < 0 && speed <= MinGameSpeed))
+		return;
+
+	SetGameSpeedWithIndicator(std::clamp(speed + delta, MinGameSpeed, MaxGameSpeed));
+}
+
 bool CanAutomapBeToggledOff()
 {
 	// check if every window is closed - if yes, automap can be toggled off
@@ -1813,6 +1861,21 @@ void OptionLanguageCodeChanged()
 const auto OptionChangeHandlerLanguage = (GetOptions().Language.code.SetValueChangedCallback(OptionLanguageCodeChanged), true);
 
 } // namespace
+
+void SetGameSpeed(int speed)
+{
+	assert(speed >= MinGameSpeed && speed <= MaxGameSpeed);
+	sgGameInitInfo.nTickRate = static_cast<uint8_t>(speed);
+	GetOptions().Gameplay.tickRate.SetValue(speed);
+	gnTickDelay = 1000 / speed;
+}
+
+bool IsGameSpeedIndicatorVisible()
+{
+	if (GameSpeedChangedAt && SDL_GetTicks() - *GameSpeedChangedAt >= 1000)
+		GameSpeedChangedAt.reset();
+	return GameSpeedChangedAt.has_value();
+}
 
 uint32_t GetGameId()
 {
@@ -1840,7 +1903,7 @@ uint32_t GetGameId()
 void InitKeymapActions()
 {
 	Options &options = GetOptions();
-	for (uint32_t i = 0; i < 8; ++i) {
+	for (uint32_t i = 0; i < MaxBeltItems; ++i) {
 		options.Keymapper.AddAction(
 		    "BeltItem{}",
 		    N_("Belt item {}"),
@@ -2078,6 +2141,30 @@ void InitKeymapActions()
 	    SDLK_PAUSE,
 	    diablo_pause_game);
 	options.Keymapper.AddAction(
+	    "IncreaseGameSpeed",
+	    N_("Increase game speed"),
+	    N_("Increases the game speed in single player."),
+	    SDLK_UNKNOWN,
+	    [] { AdjustGameSpeed(GameSpeedStep); },
+	    nullptr,
+	    CanAdjustGameSpeed);
+	options.Keymapper.AddAction(
+	    "DecreaseGameSpeed",
+	    N_("Decrease game speed"),
+	    N_("Decreases the game speed in single player."),
+	    SDLK_UNKNOWN,
+	    [] { AdjustGameSpeed(-GameSpeedStep); },
+	    nullptr,
+	    CanAdjustGameSpeed);
+	options.Keymapper.AddAction(
+	    "ResetGameSpeed",
+	    N_("Reset game speed"),
+	    N_("Resets the game speed to its minimum in single player."),
+	    SDLK_UNKNOWN,
+	    [] { SetGameSpeedWithIndicator(MinGameSpeed); },
+	    nullptr,
+	    CanAdjustGameSpeed);
+	options.Keymapper.AddAction(
 	    "DecreaseBrightness",
 	    N_("Decrease Brightness"),
 	    N_("Reduce screen brightness."),
@@ -2160,7 +2247,7 @@ void InitKeymapActions()
 void InitPadmapActions()
 {
 	Options &options = GetOptions();
-	for (int i = 0; i < 8; ++i) {
+	for (int i = 0; i < MaxBeltItems; ++i) {
 		options.Padmapper.AddAction(
 		    "BeltItem{}",
 		    N_("Belt item {}"),
@@ -2722,6 +2809,10 @@ bool StartGame(bool bNewGame, bool bSinglePlayer)
 		// initialize main menu resources.
 		if (gbRunGameResult)
 			UiInitialize();
+		if (gbRunGameResult && gbConnectionLost) {
+			gbConnectionLost = false;
+			UiErrorOkDialog(PROJECT_NAME, _("Connection to the game was lost"), /*error=*/false);
+		}
 		if (ReturnToMainMenu)
 			return true;
 	} while (gbRunGameResult);
@@ -2797,6 +2888,7 @@ int DiabloMain(int argc, char **argv)
 	LoadMonsterData();
 	LoadItemData();
 	LoadObjectData();
+	LoadShrineData();
 	LoadQuestData();
 
 	DiabloInit();
@@ -3028,6 +3120,11 @@ bool PressEscKey()
 
 	if (IsWithdrawGoldOpen) {
 		WithdrawGoldKeyPress(SDLK_ESCAPE);
+		rv = true;
+	}
+
+	if (IsTextPromptOpen()) { // Lua mod support
+		TextPromptKeyPress(SDLK_ESCAPE);
 		rv = true;
 	}
 
@@ -3483,6 +3580,7 @@ std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 
 	CompleteProgress();
 
+	MarkWalkabilityChanged();
 	LoadGameLevelCalculateCursor();
 	return {};
 }
