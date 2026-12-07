@@ -188,8 +188,8 @@
  * through the light table. See-through: a prop is drawn half over what is behind it while its pillar would be (a wall near the hero), else
  * opaque. A tileset without any "prop/" file or "propfloor" line draws exactly as before.
  *
- * Preloading: a level's pillars and props (SetTileset) and every frame of a monster type, towner, object or missile the game loads
- * (RegisterSprites; a monster type's own palette swap alone: RegisterMonsterSprites) are loaded up front, so that their first draws don't
+ * Preloading: a level's pillars and props (SetTileset) and every frame of a monster type, towner, object or missile the game loads, with its
+ * effect layer (RegisterSprites; a monster type's own palette swap alone: RegisterMonsterSprites) are loaded up front, so that their first draws don't
  * load them (DEVILUTIONX_HD_PRELOAD=0: not). The level loader's preloads are done before its loading screen ends, and while it shows the last
  * level's art nothing holds any more is let go of at once (the heroes' aside) and the heap trimmed: the loading screen swaps the art. A
  * monster type the game loads while a level runs (a spawn) is preloaded in the background, on its own threads (DEVILUTIONX_HD_PRELOAD_THREADS,
@@ -198,6 +198,15 @@
  * nothing holds go without waiting out their grace, and a preload in the background stops. On glibc the memory of images let go of is given
  * back to the system (malloc_trim, on a thread of its own; DEVILUTIONX_HD_TRIM=0: not). An image keeps only the rows between its first and
  * its last that aren't wholly clear (a pillar's picture is mostly clear above its floor; DEVILUTIONX_HD_CROP=0: all rows).
+ * Loading in the background: while the game is played (DecodeInBackground), a picture of the game world (or an effect layer) the main thread
+ * draws and isn't loaded (not preloaded, or let go of since) is not loaded by the draw: the draw shows its sprite's other art meanwhile (a hero's set art for its held
+ * art), else the 1997 sprite, and the Decoder loads it on threads of its own (DEVILUTIONX_HD_DECODE_THREADS, default 2; 0: the draw loads it,
+ * as before), so that no frame waits for art (in a multiplayer game a long frame holds every player's game up: "Player X is timing out!").
+ * Props are loaded by their draw still (a pillar without its prop would show a hole). The level loader also loads the heroes' art ahead
+ * (PreloadHeroArt: the frames of every animation the game loaded for a hero on the level, with what it holds), and a hero frame drawn on the
+ * main thread has the Decoder load the other frames of its sprite file ahead. Where the loading happens, what the image works out on its first
+ * draws (its reach, its histogram, its blocks' brightness) is worked out too. Each level logs how many of its first 300 views drew some
+ * picture without its art yet (and DEVILUTIONX_HD_MEMLOG the counts).
  * Low memory: every 30 presents the system's available memory is looked at (Linux MemAvailable, Windows ullAvailPhys); below
  * DEVILUTIONX_HD_LOW_MEMORY_MB (default 1536; 0: never) the art not drawn in this frame and not on screen is let go of, what was preloaded and
  * never drawn first, then the longest undrawn, until that much is back (and 256 MB more), and the heap trimmed. It is loaded again when drawn.
@@ -479,6 +488,23 @@ void ForgetSprites(const void *owner);
 /** Waits until the preloads in the background (see "Preloading" at the top of this file) are done. */
 void WaitForPreloads();
 
+/**
+ * The game is played (true) or not: while it is, the main thread's draws of the game world don't load art, the Decoder does (see "Loading in
+ * the background" at the top of this file).
+ */
+void DecodeInBackground(bool on);
+
+/** What the Decoder did, and the draws that showed something else meanwhile (see "Loading in the background" at the top of this file). */
+struct DecodeUse {
+	uint32_t decoded = 0;            ///< images the Decoder loaded
+	uint32_t pendingDraws = 0;       ///< draws that showed something else while their art loaded
+	uint32_t framesWithout = 0;      ///< game views with any such draw
+	uint32_t levelFrames = 0;        ///< game views of the level being played (since SetTileset)
+	uint32_t levelFramesWithout = 0; ///< of them, with any such draw
+	uint32_t levelLastWithout = 0;   ///< the last of those (1: its first view; 0: none)
+};
+DecodeUse Decoding();
+
 /** What the HD images take (see "Memory" at the top of this file). */
 struct MemoryUse {
 	size_t bytes = 0;     ///< the loaded images' pixels (and free-silhouette reach) now
@@ -573,6 +599,14 @@ public:
 
 /** The frames of the hero ``who`` let go of the held art they drew (as when it holds another item; see HeldItem). */
 void LetGoOfHeldArt(const void *who);
+
+/**
+ * The art a hero holding ``weapon`` and ``shield`` (as for HeldItem) draws the frames of its animations ``sheets`` with (those the game loaded
+ * for it), loaded ahead of their first draws (see "Loading in the background" at the top of this file): on the level loader's thread before
+ * the loading screen ends, on the main thread by the Decoder. Which picture each frame draws is worked out as SpriteScope does (held or pair
+ * art, else the set's).
+ */
+void PreloadHeroArt(HeldPiece weapon, HeldPiece shield, const std::vector<ClxSpriteSheet> &sheets);
 
 /**
  * The art the hero ``who`` was last noted holding (HeldItem), the most specific the pack has any of: "c057+c083" (a pair's),

@@ -2221,6 +2221,7 @@ void InitPlayerGFX(Player &player)
 			continue;
 		LoadPlrGFX(player, graphic);
 	}
+	HdPreloadHeroArt(player); // (on the level loader's thread: before the loading screen ends)
 }
 
 void ResetPlayerGFX(Player &player)

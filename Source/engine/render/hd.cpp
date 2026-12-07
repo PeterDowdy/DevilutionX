@@ -119,6 +119,8 @@ struct HdImage {
 	std::string file;       ///< the pack file the picture was loaded from: a palette swap's art finds its own effect layer by it (FxOf)
 	bool resident = false;  ///< its pixels are loaded: ImageId loads them, Collect lets go of them (the rest stays, so the id stays the file's)
 	bool pending = false;   ///< in PendingRelease
+	bool queued = false;    ///< asked of the Decoder and not loaded yet (QueueDecode)
+	bool failed = false;    ///< the Decoder couldn't load it: drawn as art without HD until a pack is loaded again
 	uint32_t refs = 0;      ///< what holds it: registered sprite frames that drew it (SpriteEntry::images), the tileset (TileHeld), the art whose effect layer it is
 	uint32_t lastUse = 0;   ///< UseClock when it was last drawn
 	bool untouched = false; ///< preloaded and not drawn since: the budget may let go of it however recently it was loaded (Collect)
@@ -132,6 +134,8 @@ struct SpriteEntry {
 	std::string stem;  ///< "sprite/<path>"
 	std::string frame; ///< "/<group>.<frame>.png"
 	uint32_t check = 0;
+	int w = 0; ///< the sprite's size: what its art covers (unless boxed)
+	int h = 0;
 	std::string recolour;          ///< the named TRN ClxApplyTrans applied ("bluered"), if any
 	bool swapArt = false;          ///< the pack has this frame's "@<recolour>" art, which already shows it
 	bool pending = false;          ///< between BeforeRecolour and AfterRecolour
@@ -202,6 +206,36 @@ uint32_t CollectEvery = 30;                                            ///< DEVI
 bool PreloadTiles = true;                                              ///< DEVILUTIONX_HD_PRELOAD=0: load level tiles/props lazily on first draw instead of up front
 bool PreloadInBackground = true;                                       ///< DEVILUTIONX_HD_PRELOAD_ASYNC=0: the main thread's preloads (spawns) run before RegisterSprites returns, as before
 size_t PreloadThreads = 4;                                             ///< DEVILUTIONX_HD_PRELOAD_THREADS: threads loading a preload in the background (Preloader)
+/**
+ * DecodeInBackground: while the game is played, art of the game world that the main thread draws and isn't loaded is loaded by the Decoder,
+ * not by the draw (a frame that waited for it held the game's network turns up: the "timing out" warning); the draw shows what it has meanwhile.
+ */
+std::atomic<bool> DecodeAsync { false };
+size_t DecodeThreads = 2;                     ///< DEVILUTIONX_HD_DECODE_THREADS: the Decoder's threads (0: the draw loads it, as before)
+std::atomic<uint32_t> DecodeGeneration { 1 }; ///< changes when the Decoder's work is dropped (CancelPreloads): what it was loading then is let go of
+std::atomic<uint32_t> DecodedCount { 0 };     ///< images the Decoder loaded
+uint32_t PendingDraws = 0;                    ///< draws of the frame being drawn that showed something else while their art loads (main thread)
+std::atomic<uint32_t> LevelEpoch { 0 };       ///< SetTileset: the art of another level follows (LevelArt)
+uint32_t TotalPendingDraws = 0;               ///< PendingDraws of the frames presented so far
+uint32_t FramesWithout = 0;                   ///< game views presented with any of them
+/** The game views of the level being played (main thread): how many showed something else while their art loaded (Present). */
+struct LevelArtUse {
+	uint32_t epoch = 0;
+	uint32_t view = 0;
+	uint32_t frames = 0;  ///< game views drawn since the level was set
+	uint32_t without = 0; ///< of them, with draws missing their art
+	uint32_t last = 0;    ///< the last of those (1: the first view)
+	uint32_t draws = 0;   ///< such draws
+	bool logged = false;
+};
+LevelArtUse LevelArt;
+/** A picture to load ahead of its draws (PreloadHeroArt, HeroAhead): its pack file, the sprite's size, and the frame (Sprites key) that holds it. */
+struct AheadFile {
+	std::string file;
+	int loW = 0;
+	int loH = 0;
+	const uint8_t *key = nullptr;
+};
 bool TrimHeap = true;                                                  ///< DEVILUTIONX_HD_TRIM=0: the C library keeps the memory images let go of (glibc's malloc_trim)
 size_t UntrimmedBytes = 0;                                             ///< what images let go of since the heap was last trimmed (Collect)
 uint64_t LowMemoryBytes = uint64_t { 1536 } << 20;                     ///< DEVILUTIONX_HD_LOW_MEMORY_MB: below this much system memory available, Collect lets go of art (0: never)
@@ -303,6 +337,11 @@ const HeldChoice *HeldNow = nullptr; ///< while a HeldItem with held art lives
 HeroHeld *HeldHero = nullptr;
 const void *HeldWho = nullptr;
 std::atomic<HeroArt> HeroArtLevel { HeroArt::UniqueWeaponsAndShields }; ///< SetHeroArt; changed under ImagesMutex
+
+/** The held choices (nullptr: the set's art) whose art was asked for ahead (HeroAhead, PreloadHeroArt), by the sprite data they are of. */
+std::unordered_map<const void *, std::vector<const HeldChoice *>> AheadOwners;
+void HeroFrameFiles(const HeldChoice *choice, const std::vector<const uint8_t *> &keys, std::vector<AheadFile> &out);
+void LoadAhead(const std::vector<AheadFile> &files);
 
 /** Whether HD art is currently shown (pack loaded and Graphics option is not "Original"). */
 bool ShowHd()
@@ -1131,6 +1170,59 @@ bool LoadImage(const std::string &file, const std::string &palette, HdImage &img
 	return true;
 }
 
+void ComputeReach(HdImage &img);
+bool OnMainThread();
+bool DecodeLater(const HdImage &img);
+void QueueDecode(uint32_t id, bool urgent);
+
+/**
+ * What the first draws of an image loaded for draws to come (Decoder, LoadAhead) would work out on the main thread (its reach, its blocks'
+ * brightness), worked out where it was loaded. (Not for a level's or a monster type's preload: most of those images are never drawn.)
+ */
+void Precompute(HdImage &img)
+{
+	if (!img.resident || img.loW <= 0 || img.loH <= 0) return;
+	if (img.reach.empty()) ComputeReach(img);
+	EnsureBlockSums(img);
+}
+
+/** The pixels ``src`` loaded (LoadImage, off ImagesMutex) become those of ``dst``, which has none. Under ImagesMutex. */
+void InstallPixels(HdImage &dst, HdImage &src)
+{
+	dst.w = src.w;
+	dst.h = src.h;
+	dst.loW = src.loW;
+	dst.loH = src.loH;
+	dst.boxed = src.boxed;
+	dst.boxDx = src.boxDx;
+	dst.boxDy = src.boxDy;
+	dst.px = std::move(src.px);
+	dst.idx = std::move(src.idx);
+	dst.colours = std::move(src.colours);
+	dst.storedTop = src.storedTop;
+	dst.storedRows = src.storedRows;
+	dst.cropped = src.cropped;
+	dst.shadowMarked = src.shadowMarked;
+	dst.shadowIndex = src.shadowIndex;
+	dst.shadowMask = std::move(src.shadowMask);
+	dst.hasRef = src.hasRef;
+	dst.townRef = src.townRef;
+	dst.ref = src.ref;
+	dst.reach = std::move(src.reach);
+	dst.outlineAlpha.clear();
+	dst.outlineReach.clear();
+	dst.propSource.clear();
+	dst.extendCache = {};
+	if (dst.lumaHist.empty()) dst.lumaHist = std::move(src.lumaHist);
+	if (dst.blockSum.empty()) dst.blockSum = std::move(src.blockSum);
+	dst.bytes = src.bytes;
+	src.bytes = 0;
+	src.resident = false;
+	dst.resident = true;
+	dst.queued = false;
+	dst.failed = false;
+}
+
 /** Lets go of an image's pixels (and reach): only on the main thread, while nothing on screen shows it (Collect). */
 void Unload(HdImage &img)
 {
@@ -1216,13 +1308,74 @@ bool Reload(uint32_t id)
 	return false;
 }
 
-/** The image of the pack file ``file``, its pixels loaded; 0 when the pack has none. Under ImagesMutex. */
+/** An image of the pack file ``file`` (PackImage: its reference palette ``palette``) for a sprite of ``loW`` x ``loH``, its pixels not loaded. */
+HdImage DescribeImage(const std::string &file, const std::string &palette, int loW, int loH)
+{
+	HdImage img;
+	img.loW = loW;
+	img.loH = loH;
+	img.file = file;
+	const auto key = PaletteKeys.emplace(palette, static_cast<uint32_t>(PaletteKeys.size()));
+	img.palette = key.first->second;
+	PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
+	const bool held = HeroArtFile(file); // a hero's art (held or pair)
+	for (const char *world : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/", "sprite/items/", "sprite/objects/", "sprite/missiles/", "sprite/levels/", "sprite/nlevels/", "tile/", "prop/" })
+		img.world = img.world || held || file.rfind(world, 0) == 0;
+	for (const char *figure : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/" })
+		img.figure = img.figure || held || file.rfind(figure, 0) == 0;
+	img.monster = file.rfind("sprite/monsters/", 0) == 0;
+	img.font = file.rfind("sprite/fonts/", 0) == 0;
+	if (file.compare(0, 7, "sprite/") == 0 || held) ReadBox(file, img);
+	img.lastUse = UseClock.load(std::memory_order_relaxed);
+	return img;
+}
+
+/** Whether held art can be added to Images on this thread: on any but the main thread only where it doesn't reallocate (see AddImage). */
+bool RoomForHeld()
+{
+	return OnMainThread() || Images.capacity() >= Manifest.size() + 2 + HeldImageCount;
+}
+
+/** Adds ``img`` (DescribeImage) to Images and ImageIds: its id. Under ImagesMutex. */
+uint32_t AddImage(HdImage &&img)
+{
+	if (HeroArtFile(img.file)) {
+		// Images is reserved for the manifest so that it never reallocates while Compose reads it: the level loader thread adds the
+		// manifest's images while the main thread composes the loading screen. Held art is added by the main thread drawing a hero in the game
+		// view, which grows Images here keeping room for the whole manifest besides, and by the level loader only where that room is left
+		// (RoomForHeld)
+		++HeldImageCount;
+		const size_t need = Manifest.size() + 1 + HeldImageCount;
+		if (Images.capacity() < need) {
+			WaitForCompose(); // (it reads Images)
+			Images.reserve(need + 16384);
+		}
+	}
+	const std::string file = img.file;
+	Images.push_back(std::move(img));
+	const auto id = static_cast<uint32_t>(Images.size() - 1);
+	ImageIds.emplace(file, id);
+	if (DumpIds) std::ofstream(DumpDir + "/ids.txt", std::ios::app) << id << ' ' << file << '\n';
+	return id;
+}
+
+/**
+ * The image of the pack file ``file``, its pixels loaded; 0 when the pack has none. Under ImagesMutex. On the main thread during play its
+ * pixels may be loading in the background instead (DecodeLater): the draw then shows something else (EnsureResident).
+ */
 uint32_t ImageId(const std::string &file, int loW, int loH)
 {
 	const auto found = ImageIds.find(file);
 	if (found != ImageIds.end()) {
 		const uint32_t known = found->second;
-		if (known != 0 && !Images[known].resident && !Reload(known)) return 0;
+		if (known != 0 && !Images[known].resident) {
+			if (Images[known].failed) return 0;
+			if (DecodeLater(Images[known])) {
+				QueueDecode(known, true);
+				return known;
+			}
+			if (!Reload(known)) return 0;
+		}
 		if (known != 0) {
 			Images[known].lastUse = UseClock.load(std::memory_order_relaxed);
 			Images[known].untouched = false;
@@ -1232,41 +1385,208 @@ uint32_t ImageId(const std::string &file, int loW, int loH)
 	uint32_t id = 0;
 	std::string palette;
 	if (PackImage(file, palette)) {
-		HdImage img;
-		if (LoadImage(file, palette, img)) {
-			img.loW = loW;
-			img.loH = loH;
-			img.file = file;
-			const auto key = PaletteKeys.emplace(palette, static_cast<uint32_t>(PaletteKeys.size()));
-			img.palette = key.first->second;
-			PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
-			const bool held = HeroArtFile(file); // a hero's art (held or pair)
-			for (const char *world : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/", "sprite/items/", "sprite/objects/", "sprite/missiles/", "sprite/levels/", "sprite/nlevels/", "tile/", "prop/" })
-				img.world = img.world || held || file.rfind(world, 0) == 0;
-			for (const char *figure : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/" })
-				img.figure = img.figure || held || file.rfind(figure, 0) == 0;
-			img.monster = file.rfind("sprite/monsters/", 0) == 0;
-			img.font = file.rfind("sprite/fonts/", 0) == 0;
-			if (file.compare(0, 7, "sprite/") == 0 || held) ReadBox(file, img);
-			img.lastUse = UseClock.load(std::memory_order_relaxed);
-			if (held) {
-				// Images is reserved for the manifest so that it never reallocates while Compose reads it: the level loader thread adds the
-				// manifest's images while the main thread composes the loading screen. Held art is added only by the main thread drawing a hero
-				// in the game view (never while a level loads), so it grows Images here, keeping room for the whole manifest besides
-				++HeldImageCount;
-				const size_t need = Manifest.size() + 1 + HeldImageCount;
-				if (Images.capacity() < need) {
-					WaitForCompose(); // (it reads Images)
-					Images.reserve(need + 4096);
-				}
-			}
-			Images.push_back(std::move(img));
-			id = static_cast<uint32_t>(Images.size() - 1);
-			if (DumpIds) std::ofstream(DumpDir + "/ids.txt", std::ios::app) << id << ' ' << file << '\n';
+		HdImage img = DescribeImage(file, palette, loW, loH);
+		const bool later = DecodeLater(img);
+		if (later || LoadImage(file, palette, img)) {
+			id = AddImage(std::move(img));
+			if (later) QueueDecode(id, true);
+			return id;
 		}
 	}
 	ImageIds.emplace(file, id);
 	return id;
+}
+
+/**
+ * Whether the pixels of the image ``id`` are loaded, loading them if not: now, or, on the main thread during play (DecodeLater), by the
+ * Decoder, the draw showing something else meanwhile (its sprite's other art, else the 1997 sprite). Under ImagesMutex.
+ */
+bool EnsureResident(uint32_t id)
+{
+	HdImage &img = Images[id];
+	if (img.resident) return true;
+	if (img.failed) return false;
+	if (DecodeLater(img)) {
+		QueueDecode(id, true);
+		++PendingDraws;
+		return false;
+	}
+	return Reload(id);
+}
+
+/** A picture the Decoder loads: Images[id], asked for while DecodeGeneration was ``generation``. */
+struct DecodeJob {
+	uint32_t id = 0;
+	uint32_t generation = 0;
+};
+
+/**
+ * Loads the pictures the main thread's draws find missing during play (EnsureResident: first, in the order asked) and those asked for ahead of
+ * their draws (LoadAhead: after), on threads of its own (DEVILUTIONX_HD_DECODE_THREADS), so that no frame waits for an image to load.
+ */
+struct Decoder {
+	std::mutex mtx;
+	std::condition_variable cv;
+	std::condition_variable idle;
+	std::deque<DecodeJob> urgent;
+	std::deque<DecodeJob> ahead;
+	size_t busy = 0;
+	bool stop = false;
+	std::vector<std::thread> threads;
+
+	explicit Decoder(size_t n)
+	{
+		for (size_t i = 0; i < n; ++i) {
+			threads.emplace_back([this]() {
+				// below the game's threads: what the main thread and the compose threads need comes first
+#ifdef USE_SDL3
+				SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+#else
+				SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+#endif
+				Loop();
+			});
+		}
+	}
+
+	void Add(DecodeJob job, bool first)
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			(first ? urgent : ahead).push_back(job);
+		}
+		cv.notify_one();
+	}
+
+	void Loop()
+	{
+		for (;;) {
+			DecodeJob job;
+			bool isAhead = false;
+			{
+				std::unique_lock<std::mutex> lk(mtx);
+				cv.wait(lk, [&]() { return stop || !urgent.empty() || !ahead.empty(); });
+				if (stop) return;
+				isAhead = urgent.empty();
+				std::deque<DecodeJob> &from = isAhead ? ahead : urgent;
+				job = from.front();
+				from.pop_front();
+				++busy;
+			}
+			Decode(job, isAhead);
+			{
+				const std::lock_guard<std::mutex> lk(mtx);
+				--busy;
+			}
+			idle.notify_all();
+		}
+	}
+
+	static void Decode(const DecodeJob &job, bool isAhead)
+	{
+		std::string file;
+		std::string palette;
+		HdImage loaded;
+		{
+			const std::lock_guard<std::mutex> lock(ImagesMutex);
+			if (job.id >= Images.size()) return;
+			HdImage &img = Images[job.id];
+			if (!img.queued) return;
+			if (job.generation != DecodeGeneration.load()) {
+				img.queued = false;
+				return;
+			}
+			// ahead of its draws, only within the budget (beyond it, it loads when drawn)
+			if (img.resident || (isAhead && BudgetBytes != 0 && ResidentBytes.load(std::memory_order_relaxed) > BudgetBytes) || !PackImage(img.file, palette)) {
+				img.queued = false;
+				return;
+			}
+			file = img.file;
+			loaded.loW = img.loW;
+			loaded.loH = img.loH;
+			loaded.boxed = img.boxed;
+			loaded.boxDx = img.boxDx;
+			loaded.boxDy = img.boxDy;
+		}
+		const bool ok = LoadImage(file, palette, loaded);
+		if (ok) Precompute(loaded);
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		if (job.id >= Images.size()) {
+			if (ok) Unload(loaded);
+			return;
+		}
+		HdImage &img = Images[job.id];
+		img.queued = false;
+		const bool current = job.generation == DecodeGeneration.load();
+		if (!current || img.resident || !ok) {
+			if (ok) Unload(loaded);
+			if (!ok && current && !img.resident) {
+				img.failed = true;
+				img.w = img.h = 0; // drawn as art without HD
+			}
+			return;
+		}
+		InstallPixels(img, loaded);
+		img.lastUse = UseClock.load(std::memory_order_relaxed);
+		img.untouched = isAhead;
+		++DecodedCount;
+	}
+
+	/** Drops what isn't started (returned), and waits for what is. */
+	std::vector<DecodeJob> Drop()
+	{
+		std::vector<DecodeJob> dropped;
+		std::unique_lock<std::mutex> lk(mtx);
+		dropped.assign(urgent.begin(), urgent.end());
+		dropped.insert(dropped.end(), ahead.begin(), ahead.end());
+		urgent.clear();
+		ahead.clear();
+		idle.wait(lk, [&]() { return busy == 0; });
+		return dropped;
+	}
+
+	~Decoder()
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			urgent.clear();
+			ahead.clear();
+			stop = true;
+		}
+		cv.notify_all();
+		for (std::thread &t : threads)
+			t.join();
+	}
+};
+
+std::atomic<Decoder *> TheDecoder { nullptr }; ///< made at the first QueueDecode
+
+Decoder &GetDecoder()
+{
+	static Decoder decoder(std::max<size_t>(1, DecodeThreads));
+	TheDecoder = &decoder;
+	return decoder;
+}
+
+/** Asks the Decoder for the pixels of the image ``id`` (once; ``urgent``: a draw is missing them, else ahead of its draws). Under ImagesMutex. */
+void QueueDecode(uint32_t id, bool urgent)
+{
+	HdImage &img = Images[id];
+	if (img.queued || img.resident || img.failed) return;
+	img.queued = true;
+	GetDecoder().Add(DecodeJob { id, DecodeGeneration.load() }, urgent);
+}
+
+/** Drops the Decoder's work (Init: a pack is loaded again), waiting for what it is loading. */
+void CancelDecodes()
+{
+	Decoder *decoder = TheDecoder.load();
+	if (decoder == nullptr) return;
+	++DecodeGeneration;
+	const std::vector<DecodeJob> dropped = decoder->Drop();
+	const std::lock_guard<std::mutex> lock(ImagesMutex);
+	for (const DecodeJob &job : dropped)
+		if (job.id < Images.size()) Images[job.id].queued = false;
 }
 
 /** The text of the PNG's tEXt chunk ``keyword`` (ahead of the pixel data), or nothing. */
@@ -1303,7 +1623,7 @@ uint32_t FxOf(uint32_t image, const SpriteEntry &entry)
 	if (Images[image].fxLooked) {
 		const uint32_t fx = Images[image].fx;
 		if (fx == 0) return 0;
-		if (!Images[fx].resident && !Reload(fx)) return 0; // let go of by the budget while its art was held
+		if (!EnsureResident(fx) || Images[fx].w < 2) return 0; // let go of by the budget while its art was held (or loading)
 		Images[fx].lastUse = UseClock.load(std::memory_order_relaxed);
 		Images[fx].untouched = false;
 		return fx;
@@ -1323,12 +1643,12 @@ uint32_t FxOf(uint32_t image, const SpriteEntry &entry)
 		return 0;
 	}
 	const uint32_t fx = ImageId(file, w, h);
-	if (fx == 0 || Images[fx].w < 2) return 0;
+	if (fx == 0 || (Images[fx].resident && Images[fx].w < 2)) return 0;
 	Images[fx].fxDx = dx;
 	Images[fx].fxDy = dy;
 	Images[image].fx = fx;
 	Hold(fx); // until the art it lights is let go of
-	return fx;
+	return EnsureResident(fx) && Images[fx].w >= 2 ? fx : 0;
 }
 
 /** The sprite frame ``entry`` drew with the image ``id``: it holds it until the game frees the sprite. */
@@ -1437,6 +1757,16 @@ SavedTrack Saved;
 bool OnMainThread()
 {
 	return MainThreadId == std::thread::id {} || std::this_thread::get_id() == MainThreadId;
+}
+
+/**
+ * Whether the main thread, drawing ``img`` during play (DecodeInBackground), leaves loading it to the Decoder: art of the game world and its
+ * effect layers (a brazier's glow: drawn without it meanwhile), but a prop's (a pillar without its prop would leave a hole).
+ */
+bool DecodeLater(const HdImage &img)
+{
+	return DecodeAsync.load(std::memory_order_relaxed) && DecodeThreads != 0 && (img.world || img.file.compare(0, 3, "fx/") == 0)
+	    && img.file.compare(0, 5, "prop/") != 0 && MainThreadId != std::thread::id {} && std::this_thread::get_id() == MainThreadId;
 }
 
 /** Another thread's tracked draw into a tracked off-screen buffer (see OffThreadTracking): only ever one at a time, under OffThreadMutex. */
@@ -4647,6 +4977,13 @@ void Init()
 	if (const char *async = std::getenv("DEVILUTIONX_HD_PRELOAD_ASYNC"); async != nullptr && *async != '\0') PreloadInBackground = std::atoi(async) != 0;
 	PreloadThreads = std::clamp<size_t>(std::thread::hardware_concurrency() / 2, 1, 8);
 	if (const char *threads = std::getenv("DEVILUTIONX_HD_PRELOAD_THREADS"); threads != nullptr && *threads != '\0') PreloadThreads = static_cast<size_t>(std::clamp(std::atoi(threads), 1, 64));
+	DecodeThreads = 2;
+	if (const char *threads = std::getenv("DEVILUTIONX_HD_DECODE_THREADS"); threads != nullptr && *threads != '\0') DecodeThreads = static_cast<size_t>(std::clamp(std::atoi(threads), 0, 16));
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		for (HdImage &img : Images)
+			img.failed = false;
+	}
 	LevelSwitch = false;
 	LowMemoryBytes = uint64_t { 1536 } << 20;
 	if (const char *low = std::getenv("DEVILUTIONX_HD_LOW_MEMORY_MB"); low != nullptr && *low != '\0') LowMemoryBytes = static_cast<uint64_t>(std::max(0.0, std::atof(low)) * (1 << 20));
@@ -4747,6 +5084,8 @@ void RegisterSpriteList(std::string_view path, uint16_t group, ClxSpriteList lis
 		entry.stem = stem;
 		entry.frame = "/" + std::to_string(group) + "." + std::to_string(f) + ".png";
 		entry.check = Checksum(sprite);
+		entry.w = sprite.width();
+		entry.h = sprite.height();
 		entry.owner = owner;
 		Owners[owner].push_back(sprite.pixelData());
 	}
@@ -4765,6 +5104,7 @@ void ForgetSprites(const void *owner)
 		Sprites.erase(entry);
 	}
 	Owners.erase(found);
+	AheadOwners.erase(owner);
 }
 
 MemoryUse Memory()
@@ -4894,9 +5234,11 @@ HeldItem::HeldItem(const void *who, int cursorGraphic, int uniqueIndex, std::str
 {
 }
 
-HeldItem::HeldItem(const void *who, HeldPiece weapon, HeldPiece shield)
+namespace {
+
+/** Where the frames of a hero holding ``weapon`` and ``shield`` have their art, most specific first (see HeldItem); none: the set's art. */
+std::vector<std::string> HeldFoldersFor(HeldPiece weapon, HeldPiece shield)
 {
-	if (!Active || who == nullptr || (HeldFolder.kits.empty() && PairFolder.kits.empty())) return;
 	// The names an item's art may be under, most specific first: its unique's own ("c057~doombringer"), its picture's ("c057")
 	const auto names = [](const HeldPiece &piece) {
 		std::vector<std::string> out;
@@ -4909,7 +5251,7 @@ HeldItem::HeldItem(const void *who, HeldPiece weapon, HeldPiece shield)
 	};
 	const HeroArt level = HeroArtLevel.load();
 	const std::vector<std::string> weapons = names(weapon);
-	std::vector<std::string> folders; // where to look, most specific first; none: the set's art, as before
+	std::vector<std::string> folders;
 	if (level >= HeroArt::UniqueWeaponsAndShields && shield.cursorGraphic >= 0 && !PairFolder.kits.empty()) {
 		const std::vector<std::string> shields = names(shield);
 		for (const std::string &w : weapons.empty() ? std::vector<std::string> { std::string() } : weapons) {
@@ -4925,16 +5267,29 @@ HeldItem::HeldItem(const void *who, HeldPiece weapon, HeldPiece shield)
 		for (const std::string &w : weapons)
 			if (HeldFolder.kits.count(w) != 0) folders.push_back(HeldFolder.prefix + w);
 	}
+	return folders;
+}
+
+/** The HeldChoice of ``folders`` (HeldFoldersFor), made once; nullptr for none. Under ImagesMutex. */
+const HeldChoice *HeldChoiceOf(std::vector<std::string> folders)
+{
+	if (folders.empty()) return nullptr;
+	std::string key;
+	for (const std::string &folder : folders)
+		key += (key.empty() ? "" : "|") + folder;
+	auto found = HeldChoices.find(key);
+	if (found == HeldChoices.end()) found = HeldChoices.emplace(key, HeldChoice { std::move(folders) }).first;
+	return &found->second;
+}
+
+} // namespace
+
+HeldItem::HeldItem(const void *who, HeldPiece weapon, HeldPiece shield)
+{
+	if (!Active || who == nullptr || (HeldFolder.kits.empty() && PairFolder.kits.empty())) return;
+	std::vector<std::string> folders = HeldFoldersFor(weapon, shield); // where to look, most specific first; none: the set's art, as before
 	const std::lock_guard<std::mutex> lock(ImagesMutex);
-	const HeldChoice *choice = nullptr;
-	if (!folders.empty()) {
-		std::string key;
-		for (const std::string &folder : folders)
-			key += (key.empty() ? "" : "|") + folder;
-		auto found = HeldChoices.find(key);
-		if (found == HeldChoices.end()) found = HeldChoices.emplace(key, HeldChoice { std::move(folders) }).first;
-		choice = &found->second;
-	}
+	const HeldChoice *choice = HeldChoiceOf(std::move(folders));
 	HeroHeld &hero = HeldBy[who];
 	if (hero.choice != choice) LetGoOfHeld(who, hero); // another item (or none): what the frames drew of the last one is let go of
 	hero.choice = choice;
@@ -5009,6 +5364,47 @@ void SetHeroArt(HeroArt level)
 HeroArt GetHeroArt()
 {
 	return HeroArtLevel.load();
+}
+
+void PreloadHeroArt(HeldPiece weapon, HeldPiece shield, const std::vector<ClxSpriteSheet> &sheets)
+{
+	if (!Active || !ShowHd() || sheets.empty()) return;
+	const bool anyHeld = !HeldFolder.kits.empty() || !PairFolder.kits.empty();
+	std::vector<std::string> folders = anyHeld ? HeldFoldersFor(weapon, shield) : std::vector<std::string> {};
+	std::vector<AheadFile> files;
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		const HeldChoice *choice = HeldChoiceOf(std::move(folders));
+		std::vector<const uint8_t *> keys;
+		for (const ClxSpriteSheet &sheet : sheets) {
+			for (uint16_t g = 0; g < sheet.numLists(); ++g) {
+				const ClxSpriteList list = sheet[g];
+				for (uint32_t f = 0; f < list.numSprites(); ++f)
+					keys.push_back(list[f].pixelData());
+			}
+			std::vector<const HeldChoice *> &done = AheadOwners[sheet.data()];
+			if (std::find(done.begin(), done.end(), choice) == done.end()) done.push_back(choice);
+		}
+		HeroFrameFiles(choice, keys, files);
+	}
+	LoadAhead(files);
+}
+
+void DecodeInBackground(bool on)
+{
+	DecodeAsync = on;
+}
+
+DecodeUse Decoding()
+{
+	DecodeUse use;
+	use.decoded = DecodedCount.load();
+	use.pendingDraws = TotalPendingDraws + PendingDraws;
+	use.framesWithout = FramesWithout;
+	use.levelFrames = LevelArt.frames;
+	use.levelFramesWithout = LevelArt.without;
+	use.levelLastWithout = LevelArt.last;
+	return use;
 }
 
 void SetTarget(SDL_Surface *palSurface)
@@ -5104,11 +5500,15 @@ struct PreloadJob {
 	std::string swap;
 };
 
-/** Whether ``file`` (under the job's stem) is art the job preloads: its frames, and its palette swaps' (with ownSwap, only its own). */
-bool PreloadsFile(const PreloadJob &job, const std::string &file)
+/**
+ * Whether ``file`` (under the job's stem, or under ``stem`` of that length: its effect layers') is art the job preloads: its frames, and its
+ * palette swaps' (with ownSwap, only its own).
+ */
+bool PreloadsFile(const PreloadJob &job, const std::string &file, size_t stem = 0)
 {
-	if (!job.ownSwap || file[job.stem.size()] != '@') return true;
-	const size_t at = job.stem.size() + 1;
+	if (stem == 0) stem = job.stem.size();
+	if (!job.ownSwap || file[stem] != '@') return true;
+	const size_t at = stem + 1;
 	const size_t end = file.find('/', at);
 	const std::string_view swap = std::string_view(file).substr(at, end == std::string::npos ? std::string::npos : end - at);
 	if (swap == job.swap) return true;
@@ -5132,6 +5532,9 @@ void RunSpritePreload(const PreloadJob &job, size_t threads, bool budgeted, cons
 		int loH = 0;
 		HdImage img;
 		bool ok = false;
+		bool fx = false; ///< an effect layer ("fx/..."): ``loW`` x ``loH`` and where it goes as its "hdfx" says (FxOf)
+		int fxDx = 0;
+		int fxDy = 0;
 	};
 	std::vector<PreloadItem> work;
 	const std::string &stem = job.stem;
@@ -5170,6 +5573,32 @@ void RunSpritePreload(const PreloadJob &job, size_t threads, bool budgeted, cons
 		};
 		ForManifestPrefix(stem + "/", consider);
 		ForManifestPrefix(stem + "@", consider);
+		// and their effect layers ("fx/<path>/...", a swap's own "fx/<path>@<swap>/..."): a brazier's glow, the first time each frame is drawn
+		const std::string fxStem = "fx" + stem.substr(std::strlen("sprite"));
+		const auto considerFx = [&](const ManifestEntry &entry) {
+			const std::string &file = entry.first;
+			if (!PreloadsFile(job, file, fxStem.size())) return;
+			const size_t slash = file.rfind('/');
+			if (slash == std::string::npos) return;
+			const std::string frame = file.substr(slash);
+			const auto fr = job.frames.find(frame);
+			if (fr == job.frames.end()) return;
+			const auto found = ImageIds.find(file);
+			if (found != ImageIds.end() && (found->second == 0 || Images[found->second].resident)) {
+				if (found->second != 0) holdOnEntry(fr->second.px, frame, found->second);
+				return;
+			}
+			int dx = 0, dy = 0, w = 0, h = 0;
+			std::istringstream words(PackText(file, "hdfx"));
+			if (!(words >> dx >> dy >> w >> h) || w <= 0 || h <= 0) return; // (FxOf says so when the frame is drawn)
+			PreloadItem item { file, entry.second, frame, fr->second.px, w, h, HdImage {}, false };
+			item.fx = true;
+			item.fxDx = dx;
+			item.fxDy = dy;
+			work.push_back(std::move(item));
+		};
+		ForManifestPrefix(fxStem + "/", considerFx);
+		ForManifestPrefix(fxStem + "@", considerFx);
 	}
 	if (work.empty()) return;
 
@@ -5186,7 +5615,7 @@ void RunSpritePreload(const PreloadJob &job, size_t threads, bool budgeted, cons
 			if (LoadImage(work[i].file, work[i].palette, work[i].img)) {
 				work[i].img.loW = work[i].loW;
 				work[i].img.loH = work[i].loH;
-				ReadBox(work[i].file, work[i].img);
+				if (!work[i].fx) ReadBox(work[i].file, work[i].img);
 				work[i].ok = true;
 			}
 		}
@@ -5219,27 +5648,13 @@ void RunSpritePreload(const PreloadJob &job, size_t threads, bool budgeted, cons
 					continue;
 				}
 				HdImage &dst = Images[known];
-				dst.w = item.img.w;
-				dst.h = item.img.h;
-				dst.px = std::move(item.img.px);
-				dst.idx = std::move(item.img.idx);
-				dst.colours = std::move(item.img.colours);
-				dst.storedTop = item.img.storedTop;
-				dst.storedRows = item.img.storedRows;
-				dst.cropped = item.img.cropped;
-				dst.shadowMarked = item.img.shadowMarked;
-				dst.shadowIndex = item.img.shadowIndex;
-				dst.shadowMask = std::move(item.img.shadowMask);
-				dst.hasRef = item.img.hasRef;
-				dst.ref = item.img.ref;
-				dst.reach.clear();
-				dst.outlineAlpha.clear();
-				dst.outlineReach.clear();
-				dst.propSource.clear();
-				dst.bytes = item.img.bytes;
-				dst.resident = true;
+				InstallPixels(dst, item.img);
 				dst.lastUse = finishNow;
 				dst.untouched = true;
+				if (item.fx) {
+					dst.fxDx = item.fxDx;
+					dst.fxDy = item.fxDy;
+				}
 				holdOnEntry(item.spritePx, item.frame, known);
 				continue;
 			}
@@ -5247,9 +5662,11 @@ void RunSpritePreload(const PreloadJob &job, size_t threads, bool budgeted, cons
 			const auto key = PaletteKeys.emplace(item.palette, static_cast<uint32_t>(PaletteKeys.size()));
 			item.img.palette = key.first->second;
 			PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
-			item.img.world = true;
-			item.img.figure = isFigure;
-			item.img.monster = isMonster;
+			item.img.world = !item.fx; // (as ImageId has them)
+			item.img.figure = isFigure && !item.fx;
+			item.img.monster = isMonster && !item.fx;
+			item.img.fxDx = item.fxDx;
+			item.img.fxDy = item.fxDy;
 			item.img.lastUse = finishNow;
 			item.img.untouched = true;
 			Images.push_back(std::move(item.img));
@@ -5354,6 +5771,7 @@ Preloader &GetPreloader()
 void CancelPreloads()
 {
 	if (ThePreloader != nullptr) ThePreloader->Cancel();
+	CancelDecodes();
 }
 
 } // namespace
@@ -5442,6 +5860,10 @@ void PreloadTileset(std::string_view name, int rows)
 			const size_t i = next.fetch_add(1, std::memory_order_relaxed);
 			if (i >= work.size()) break;
 			work[i].ok = LoadImage(work[i].file, work[i].palette, work[i].img);
+			if (work[i].ok) {
+				work[i].img.loW = work[i].loW;
+				work[i].img.loH = work[i].loH;
+			}
 		}
 	};
 	if (nThreads <= 1) {
@@ -5478,25 +5900,7 @@ void PreloadTileset(std::string_view name, int rows)
 					continue;
 				}
 				HdImage &dst = Images[known];
-				dst.w = item.img.w;
-				dst.h = item.img.h;
-				dst.px = std::move(item.img.px);
-				dst.idx = std::move(item.img.idx);
-				dst.colours = std::move(item.img.colours);
-				dst.storedTop = item.img.storedTop;
-				dst.storedRows = item.img.storedRows;
-				dst.cropped = item.img.cropped;
-				dst.shadowMarked = item.img.shadowMarked;
-				dst.shadowIndex = item.img.shadowIndex;
-				dst.shadowMask = std::move(item.img.shadowMask);
-				dst.hasRef = item.img.hasRef;
-				dst.ref = item.img.ref;
-				dst.reach.clear();
-				dst.outlineAlpha.clear();
-				dst.outlineReach.clear();
-				dst.propSource.clear();
-				dst.bytes = item.img.bytes;
-				dst.resident = true;
+				InstallPixels(dst, item.img);
 				dst.lastUse = finishNow;
 				dst.untouched = true;
 				if (TileHeld.insert(known).second) Hold(known);
@@ -5526,6 +5930,7 @@ void PreloadTileset(std::string_view name, int rows)
 
 void SetTileset(std::string_view name, int rows)
 {
+	++LevelEpoch;
 	LevelSwitchView = ViewClock.load();
 	LevelSwitch = Active && UnloadArt && !name.empty();
 	{
@@ -5783,6 +6188,157 @@ void ForgetView(const Surface &out)
 	++ViewClock;
 }
 
+namespace {
+
+/** The pack file of the hero frame ``path`` ("plrgfx/warrior/wls/wlsas/0.3.png") holding ``choice``: its first folder that has it (as SpriteScope looks). */
+std::string HeldFileOf(const HeldChoice &choice, const std::string &path)
+{
+	std::string palette;
+	for (const std::string &folder : choice.folders) {
+		std::string file = folder + "/" + path;
+		if (PackImage(file, palette)) return file;
+	}
+	return {};
+}
+
+/** The pictures the hero frames ``keys`` (Sprites keys) of a hero holding ``choice`` (nullptr: none) are drawn with, as SpriteScope picks them. Under ImagesMutex. */
+void HeroFrameFiles(const HeldChoice *choice, const std::vector<const uint8_t *> &keys, std::vector<AheadFile> &out)
+{
+	for (const uint8_t *key : keys) {
+		const auto found = Sprites.find(key);
+		if (found == Sprites.end()) continue;
+		const SpriteEntry &entry = found->second;
+		if (entry.w <= 0 || entry.h <= 0 || entry.stem.compare(0, 14, "sprite/plrgfx/") != 0) continue;
+		std::string file;
+		if (choice != nullptr) file = HeldFileOf(*choice, entry.stem.substr(7) + entry.frame);
+		if (file.empty()) file = entry.Key(entry.swapArt ? entry.recolour : std::string());
+		out.push_back(AheadFile { std::move(file), entry.w, entry.h, key });
+	}
+}
+
+/**
+ * The image of ``want``, added (not loaded) if new and its frame holding it (as a draw would: let go of when the game frees the sprite); 0
+ * when the pack has none, or it is held art the level loader can't add (RoomForHeld). Under ImagesMutex.
+ */
+uint32_t AheadImage(const AheadFile &want, std::string &palette)
+{
+	uint32_t id = 0;
+	const auto found = ImageIds.find(want.file);
+	if (found != ImageIds.end()) {
+		id = found->second;
+		if (id != 0 && !PackImage(want.file, palette)) id = 0;
+	} else if (!PackImage(want.file, palette)) {
+		ImageIds.emplace(want.file, 0);
+	} else if (!HeroArtFile(want.file) || RoomForHeld()) { // (else drawn first, then loaded: see AddImage)
+		id = AddImage(DescribeImage(want.file, palette, want.loW, want.loH));
+	}
+	if (id == 0) return 0;
+	const auto entry = Sprites.find(want.key);
+	if (entry != Sprites.end()) HoldFor(entry->second, id);
+	return id;
+}
+
+/**
+ * Loads ``files`` ahead of their first draws: on a loader's thread (the level loader: before its loading screen ends) right away, on threads
+ * of its own, within the budget; on the main thread by the Decoder, after what draws are missing.
+ */
+void LoadAhead(const std::vector<AheadFile> &files)
+{
+	if (files.empty()) return;
+	if (OnMainThread()) {
+		if (DecodeThreads == 0) return; // (loaded as drawn)
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		for (const AheadFile &want : files) {
+			std::string palette;
+			const uint32_t id = AheadImage(want, palette);
+			if (id != 0) QueueDecode(id, false);
+		}
+		return;
+	}
+	struct Item {
+		uint32_t id = 0;
+		std::string file;
+		std::string palette;
+		HdImage img;
+		bool ok = false;
+	};
+	std::vector<Item> work;
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		std::unordered_set<uint32_t> seen;
+		for (const AheadFile &want : files) {
+			std::string palette;
+			const uint32_t id = AheadImage(want, palette);
+			if (id == 0 || Images[id].resident || Images[id].failed || !seen.insert(id).second) continue;
+			Item item;
+			item.id = id;
+			item.file = want.file;
+			item.palette = std::move(palette);
+			item.img.loW = Images[id].loW;
+			item.img.loH = Images[id].loH;
+			item.img.boxed = Images[id].boxed;
+			item.img.boxDx = Images[id].boxDx;
+			item.img.boxDy = Images[id].boxDy;
+			work.push_back(std::move(item));
+		}
+	}
+	if (work.empty()) return;
+	const size_t nThreads = std::min<size_t>({ work.size(), std::max<size_t>(1, std::thread::hardware_concurrency()), 16 });
+	std::atomic<size_t> next { 0 };
+	auto worker = [&]() {
+		for (;;) {
+			if (BudgetBytes != 0 && ResidentBytes.load(std::memory_order_relaxed) > BudgetBytes) break;
+			const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+			if (i >= work.size()) break;
+			work[i].ok = LoadImage(work[i].file, work[i].palette, work[i].img);
+			if (work[i].ok) Precompute(work[i].img);
+		}
+	};
+	std::vector<std::thread> pool;
+	for (size_t t = 1; t < nThreads; ++t)
+		pool.emplace_back(worker);
+	worker();
+	for (std::thread &t : pool)
+		t.join();
+	const std::lock_guard<std::mutex> lock(ImagesMutex);
+	const uint32_t now = UseClock.load(std::memory_order_relaxed);
+	for (Item &item : work) {
+		if (!item.ok) continue;
+		HdImage &dst = Images[item.id];
+		if (dst.resident) {
+			Unload(item.img);
+			continue;
+		}
+		InstallPixels(dst, item.img);
+		dst.lastUse = now;
+		dst.untouched = true;
+	}
+}
+
+/**
+ * A hero frame is drawn on the main thread during play: the other frames of its sprite file (each direction's), with what the hero holds
+ * now, are loaded ahead by the Decoder, once (a hero the level loader didn't see: one who came to the level, or changed what it holds).
+ * Under ImagesMutex.
+ */
+void HeroAhead(const SpriteEntry &entry)
+{
+	if (!DecodeAsync.load(std::memory_order_relaxed) || DecodeThreads == 0 || !OnMainThread() || entry.owner == nullptr) return;
+	std::vector<const HeldChoice *> &done = AheadOwners[entry.owner];
+	if (std::find(done.begin(), done.end(), HeldNow) != done.end()) return;
+	done.push_back(HeldNow);
+	const auto owned = Owners.find(entry.owner);
+	if (owned == Owners.end()) return;
+	std::vector<AheadFile> files;
+	HeroFrameFiles(HeldNow, owned->second, files);
+	for (const AheadFile &want : files) {
+		std::string palette;
+		const uint32_t id = AheadImage(want, palette);
+		if (id != 0) QueueDecode(id, false);
+	}
+}
+
+} // namespace
+
 SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, const uint8_t *drawTrn, bool local)
 {
 	uint32_t image = 0;
@@ -5793,6 +6349,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		if (found != Sprites.end() && found->second.check == Checksum(clx)) {
 			SpriteEntry &entry = found->second;
 			drawn = &entry;
+			if (entry.stem.compare(0, 14, "sprite/plrgfx/") == 0) HeroAhead(entry); // (the hero's other frames, in the background)
 			// The most specific art the pack has: a hero's pair's or held item's (see HeldItem), a unique item's own, a dropped item
 			// graphic's own, the one monster's the draw's TRN belongs to, the draw's own swap on top of the sprite's (art that every monster
 			// with that TRN shares), the sprite's swap, itself
@@ -5822,7 +6379,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 					}
 				}
 				image = entry.heldImage;
-				if (image != 0 && !Images[image].resident && !Reload(image)) image = 0; // (its file gone since: the set's art)
+				if (image != 0 && !EnsureResident(image)) image = 0; // (its file gone since, or loading: the set's art)
 				held = image != 0;
 			}
 			if (image == 0 && ItemUnique != nullptr && entry.recolour.empty()) {
@@ -5851,7 +6408,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 					trn = entry.trn.data();
 				}
 			}
-			if (image != 0 && !Images[image].resident && !Reload(image)) image = 0; // (a unique item's art is kept by the entry, not looked up)
+			if (image != 0 && !EnsureResident(image)) image = 0; // (a unique item's art is kept by the entry, not looked up; or loading: 1997)
 			if (image != 0) {
 				Images[image].lastUse = UseClock.load(std::memory_order_relaxed);
 				Images[image].untouched = false;
@@ -6143,6 +6700,7 @@ PillarScope::PillarScope(const Surface &out, Point bottomLeft, uint16_t pillar, 
 		}
 		if (image == 0) image = ImageId("tile/" + Tileset + "/" + std::to_string(pillar) + ".png", 64, rows * 32);
 		if (image != 0 && TileHeld.insert(image).second) Hold(image);
+		if (image != 0 && !EnsureResident(image)) image = 0; // (loading: the 1997 pillar meanwhile)
 	}
 	Begin(out, image, out.region.x + bottomLeft.x, out.region.y + bottomLeft.y - rows * 32 + 1);
 	if (!PixelShading) TrackShade = ShadeLevel; // lit per piece or per pixel: dun_render marks each pixel's light level
@@ -6574,6 +7132,33 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 			UnlockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - unlockStart).count();
 		}
 	}
+	{
+		// (the level's first game views: how many drew without some of their art, see LoadAhead and EnsureResident)
+		const uint32_t epoch = LevelEpoch.load();
+		if (epoch != LevelArt.epoch) {
+			LevelArt = {};
+			LevelArt.epoch = epoch;
+			LevelArt.view = ViewClock.load();
+		}
+		const uint32_t view = ViewClock.load();
+		if (view != LevelArt.view) {
+			LevelArt.view = view;
+			++LevelArt.frames;
+			if (PendingDraws != 0) {
+				++LevelArt.without;
+				LevelArt.last = LevelArt.frames;
+				LevelArt.draws += PendingDraws;
+				++FramesWithout;
+			}
+			if (LevelArt.frames == 300 && !LevelArt.logged) {
+				LevelArt.logged = true;
+				LogInfo("HD: a level's first {} views: {} drew {} pictures without their art yet (the last, view {}); {} loaded in the background so far",
+				    LevelArt.frames, LevelArt.without, LevelArt.draws, LevelArt.last, DecodedCount.load());
+			}
+		}
+		TotalPendingDraws += PendingDraws;
+		PendingDraws = 0;
+	}
 	if (!MemLog.empty() && PresentCount % 300 == 0) {
 		const MemoryUse use = Memory();
 		SDL_RendererInfo rinfo {};
@@ -6584,7 +7169,8 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		                                     << " loads " << use.loads << " unloads " << use.unloads
 		                                     << " composeMs " << ComposeMs << " collectMs " << CollectMs
 		                                     << " lockMs " << LockMs << " unlockMs " << UnlockMs
-		                                     << " betweenMs " << BetweenMs << " loadMs " << LoadMicros / 1000.0 << " loadMaxMs " << LoadMaxMicros / 1000.0 << '\n';
+		                                     << " betweenMs " << BetweenMs << " loadMs " << LoadMicros / 1000.0 << " loadMaxMs " << LoadMaxMicros / 1000.0
+		                                     << " decoded " << DecodedCount.load() << " pendingDraws " << TotalPendingDraws << " framesWithout " << FramesWithout << '\n';
 	}
 	LastPresentEnd = std::chrono::steady_clock::now();
 	return renderer != nullptr;
@@ -6703,6 +7289,9 @@ FloorOnlyScope::~FloorOnlyScope() = default;
 bool InFloorDiamond(int /*x*/, int /*k*/) { return false; }
 bool DrawPackIcon(const Surface & /*out*/, std::string_view /*packPath*/, Rectangle /*dest*/) { return false; }
 bool Present(SDL_Renderer * /*renderer*/, SDL_Surface * /*palSurface*/, int /*dumpStep*/) { return false; }
+void PreloadHeroArt(HeldPiece /*weapon*/, HeldPiece /*shield*/, const std::vector<ClxSpriteSheet> & /*sheets*/) { }
+void DecodeInBackground(bool /*on*/) { }
+DecodeUse Decoding() { return {}; }
 void PerfEndFrame() { }
 void Flush() { }
 

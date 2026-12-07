@@ -2451,24 +2451,53 @@ const auto OptionChangeHandlerHeroArt = (GetOptions().Graphics.heroArt.SetValueC
 
 } // namespace
 
-hd::HeldItem HdHeldItem(const Player &player)
+namespace {
+
+/**
+ * The hands as the game draws them (GetPlrAnimWeaponId): the one weapon (a two-handed one included) and a shield; false for two weapons, which
+ * keep the weapon set's art.
+ */
+bool HdHands(const Player &player, const Item *&weapon, const Item *&shield)
 {
-	// The hands as the game draws them (GetPlrAnimWeaponId): the one weapon (a two-handed one included) and a shield; two weapons keep the
-	// weapon set's art
-	const Item *weapon = nullptr;
-	const Item *shield = nullptr;
+	weapon = nullptr;
+	shield = nullptr;
 	for (const Item *hand : { &player.InvBody[INVLOC_HAND_LEFT], &player.InvBody[INVLOC_HAND_RIGHT] }) {
 		if (hand->isEmpty()) continue;
 		if (hand->_itype == ItemType::Shield) {
 			shield = hand;
 			continue;
 		}
-		if (weapon != nullptr) return hd::HeldItem(&player, -1);
+		if (weapon != nullptr) return false;
 		weapon = hand;
 	}
 	// (a weapon the hero can't use is drawn with the unarmed set, or the unarmed set with a shield)
 	if (weapon != nullptr && (!weapon->isWeapon() || !player.CanUseItem(*weapon))) weapon = nullptr;
+	return true;
+}
+
+} // namespace
+
+hd::HeldItem HdHeldItem(const Player &player)
+{
+	const Item *weapon = nullptr;
+	const Item *shield = nullptr;
+	if (!HdHands(player, weapon, shield)) return hd::HeldItem(&player, -1);
 	return hd::HeldItem(&player, HdHeldPiece(weapon), HdHeldPiece(shield));
+}
+
+void HdPreloadHeroArt(const Player &player)
+{
+	std::vector<ClxSpriteSheet> sheets;
+	for (const PlayerAnimationData &animation : player.AnimationData) {
+		if (animation.sprites) sheets.emplace_back(*animation.sprites);
+	}
+	const Item *weapon = nullptr;
+	const Item *shield = nullptr;
+	if (!HdHands(player, weapon, shield)) {
+		hd::PreloadHeroArt({}, {}, sheets);
+		return;
+	}
+	hd::PreloadHeroArt(HdHeldPiece(weapon), HdHeldPiece(shield), sheets);
 }
 
 void ClearUniqueItemFlags()
@@ -2985,6 +3014,7 @@ void CalcPlrInv(Player &player, bool loadgfx)
 	{
 		const hd::HeldItem held = HdHeldItem(player); // the HD layer lets go of the held art of what the hero held before (when it differs)
 	}
+	if (loadgfx) HdPreloadHeroArt(player); // (what it holds now, ahead of its draws)
 
 	if (&player == MyPlayer) {
 		// Now that stat gains from equipped items have been calculated, mark unusable scrolls etc

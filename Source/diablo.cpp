@@ -50,6 +50,7 @@
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
 #include "engine/render/clx_render.hpp"
+#include "engine/render/hd.hpp"
 #include "engine/sound.h"
 #include "game_mode.hpp"
 #include "gamemenu.h"
@@ -908,6 +909,7 @@ void RunGameLoop(interface_mode uMsg)
 	EventHandler previousHandler = SetEventHandler(GameEventHandler);
 	run_delta_info();
 	gbRunGame = true;
+	hd::DecodeInBackground(true); // (the main thread's draws of the game world don't wait for art)
 	gbProcessPlayers = IsDiabloAlive(true);
 	gbRunGameResult = true;
 
@@ -987,6 +989,7 @@ void RunGameLoop(interface_mode uMsg)
 	}
 
 	demo::NotifyGameLoopEnd();
+	hd::DecodeInBackground(false);
 
 	if (gbIsMultiplayer) {
 		pfile_write_hero(/*writeGameData=*/false);

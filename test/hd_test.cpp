@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -5072,6 +5073,282 @@ TEST(HdTest, APipelinedFrameIsTheFrameComposedInPlaceOnePresentLater)
 	EXPECT_EQ(pipelined[0][10 * 130 + 40], background) << "the first frame without the second's sprite";
 	EXPECT_EQ(pipelined[1][10 * 130 + 8], background) << "the second frame without the first's sprite";
 	EXPECT_EQ(pipelined[1][10 * 130 + 40], art) << "the second frame's sprite";
+}
+
+/** A CLX list of two 4x4 sprites (frames 0 and 1), every pixel ``Own``. */
+std::vector<uint8_t> TwoFrames()
+{
+	std::vector<uint8_t> data = { 2, 0, 0, 0, 16, 0, 0, 0, 42, 0, 0, 0, 68, 0, 0, 0 };
+	for (int f = 0; f < 2; ++f) {
+		data.insert(data.end(), { 6, 0, 4, 0, 4, 0 });
+		for (int row = 0; row < 4; ++row)
+			data.insert(data.end(), { 0xFC, Own, Own, Own, Own });
+	}
+	return data;
+}
+
+/** ``list`` as a sheet of one list (as a hero's animation: one list per direction). */
+std::vector<uint8_t> SheetOf(const std::vector<uint8_t> &list)
+{
+	std::vector<uint8_t> data = { 4, 0, 0, 0 };
+	data.insert(data.end(), list.begin(), list.end());
+	return data;
+}
+
+/** Waits (a few seconds at most) until the pack image ``file`` is loaded. */
+bool LoadedSoon(const std::string &file)
+{
+	for (int i = 0; i < 500 && !hd::Loaded(file); ++i)
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	return hd::Loaded(file);
+}
+
+/** A pack of hero art ("sprite/plrgfx/<name>/a/0.<f>.png", f = 0, 1; 8 x 8 of 64 colours each), set up as the game's (SetTarget). */
+struct DecodePack {
+	fs::path pack;
+	fs::path dump;
+	SDL_Surface *pal = nullptr;
+	std::string frame0, frame1;
+
+	explicit DecodePack(const std::string &name, bool broken = false)
+	    : frame0("sprite/plrgfx/" + name + "/a/0.0.png")
+	    , frame1("sprite/plrgfx/" + name + "/a/0.1.png")
+	{
+		pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
+		dump = pack / "dump";
+		fs::remove_all(pack);
+		fs::create_directories(dump);
+		fs::create_directories(pack / "palettes");
+		const std::array<SDL_Color, 256> colors = Palette();
+		{
+			std::ofstream palFile(pack / "palettes/test.pal", std::ios::binary);
+			for (const SDL_Color &c : colors)
+				palFile << c.r << c.g << c.b;
+			std::ofstream index(pack / "hd.txt");
+			index << "scale 2\n";
+			for (const std::string &file : { frame0, frame1 }) {
+				fs::create_directories((pack / file).parent_path());
+				if (broken) {
+					std::ofstream(pack / file, std::ios::binary) << "not a picture";
+				} else {
+					SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
+					for (int y = 0; y < 8; ++y)
+						for (int x = 0; x < 8; ++x)
+							static_cast<uint32_t *>(s->pixels)[y * (s->pitch / 4) + x] = SDL_MapRGBA(s->format, 40 + 20 * x, 40 + 20 * y, 90, 255);
+					IMG_SavePNG(s, (pack / file).string().c_str());
+					SDL_FreeSurface(s);
+				}
+				index << "image " << file << " palettes/test.pal\n";
+			}
+		}
+		setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+		setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+		setenv("DEVILUTIONX_HD_DUMP_EVERY", "0", 1);
+		hd::Init();
+		pal = SDL_CreateRGBSurfaceWithFormat(0, 16, 8, 8, SDL_PIXELFORMAT_INDEX8);
+		SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+		SDL_FillRect(pal, nullptr, 0);
+		hd::SetTarget(pal);
+	}
+
+	~DecodePack()
+	{
+		hd::DecodeInBackground(false);
+		SDL_FreeSurface(pal);
+		fs::remove_all(pack);
+	}
+
+	/** A frame of the game view showing ``sprite``, dumped as ``name``. */
+	std::vector<uint32_t> Frame(const std::string &name, ClxSprite sprite) const
+	{
+		const Surface out(pal);
+		hd::ForgetView(out);
+		ClxDraw(out, { 0, 3 }, sprite);
+		hd::RequestDump(name);
+		hd::Present(nullptr, pal);
+		return DumpedFrame(dump, name);
+	}
+};
+
+TEST(HdTest, DuringPlayTheMainThreadDrawsWithoutArtThatIsntLoadedYetAndTheDecoderLoadsIt)
+{
+	std::vector<uint32_t> loadedByTheDraw;
+	{
+		const DecodePack reference("bgdecode_ref"); // (not played: the draw loads the art, as before)
+		ASSERT_TRUE(hd::Enabled());
+		const OwnedClxSpriteList sprite = Owned(Sprite());
+		hd::RegisterSpriteList("PlrGFX\\BgDecode_ref\\A.CL2", 0, sprite);
+		loadedByTheDraw = reference.Frame("drawn", sprite[0]);
+		ASSERT_FALSE(loadedByTheDraw.empty());
+	}
+	const DecodePack pack("bgdecode");
+	ASSERT_TRUE(hd::Enabled());
+	const OwnedClxSpriteList sprite = Owned(Sprite());
+	hd::RegisterSpriteList("PlrGFX\\BgDecode\\A.CL2", 0, sprite);
+	hd::DecodeInBackground(true);
+	const hd::DecodeUse start = hd::Decoding();
+	const std::vector<uint32_t> first = pack.Frame("first", sprite[0]);
+	EXPECT_EQ(hd::Decoding().pendingDraws, start.pendingDraws + 1) << "drawn without its art";
+	ASSERT_TRUE(LoadedSoon(pack.frame0)) << "the Decoder loads it";
+	EXPECT_GE(hd::Decoding().decoded, start.decoded + 1);
+	const std::vector<uint32_t> second = pack.Frame("second", sprite[0]);
+	EXPECT_EQ(hd::Decoding().pendingDraws, start.pendingDraws + 1) << "drawn with its art";
+	EXPECT_NE(first, second) << "the 1997 sprite, then the art";
+	EXPECT_EQ(second, loadedByTheDraw) << "the art, as the draw loads it";
+}
+
+TEST(HdTest, ArtTheDecoderCantLoadIsAskedForOnce)
+{
+	const DecodePack pack("bgbroken", true);
+	ASSERT_TRUE(hd::Enabled());
+	const OwnedClxSpriteList sprite = Owned(Sprite());
+	hd::RegisterSpriteList("PlrGFX\\BgBroken\\A.CL2", 0, sprite);
+	hd::DecodeInBackground(true);
+	const hd::DecodeUse start = hd::Decoding();
+	pack.Frame("first", sprite[0]);
+	EXPECT_EQ(hd::Decoding().pendingDraws, start.pendingDraws + 1);
+	// once the Decoder has failed, the draws stop waiting for it (drawn as art without HD): a few frames in a row add none
+	int quiet = 0;
+	for (int i = 0; i < 500 && quiet < 5; ++i) {
+		const uint32_t before = hd::Decoding().pendingDraws;
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		pack.Frame("again", sprite[0]);
+		quiet = hd::Decoding().pendingDraws == before ? quiet + 1 : 0;
+	}
+	EXPECT_EQ(quiet, 5) << "asked for once, not at every draw";
+	EXPECT_FALSE(hd::Loaded(pack.frame0));
+}
+
+TEST(HdTest, TheLevelLoaderLoadsAHerosArtBeforeItsLoadingScreenEnds)
+{
+	const DecodePack pack("ahead");
+	ASSERT_TRUE(hd::Enabled());
+	static std::vector<uint8_t> sheet;
+	sheet = SheetOf(TwoFrames());
+	hd::RegisterSprites("PlrGFX\\Ahead\\A.CL2", ClxSpriteListOrSheet { sheet.data(), 1 });
+	EXPECT_FALSE(hd::Loaded(pack.frame0)) << "a hero's sprites aren't preloaded when the game loads them";
+	std::thread loader([]() { hd::PreloadHeroArt({}, {}, { ClxSpriteSheet { sheet.data(), 1 } }); });
+	loader.join();
+	EXPECT_TRUE(hd::Loaded(pack.frame0)) << "loaded by the loader's call";
+	EXPECT_TRUE(hd::Loaded(pack.frame1));
+	hd::ForgetSprites(sheet.data());
+}
+
+TEST(HdTest, AHeroFrameDrawnDuringPlayHasItsOtherFramesLoadedAhead)
+{
+	const DecodePack pack("ahead_play");
+	ASSERT_TRUE(hd::Enabled());
+	static std::vector<uint8_t> sheet;
+	sheet = SheetOf(TwoFrames());
+	hd::RegisterSprites("PlrGFX\\Ahead_play\\A.CL2", ClxSpriteListOrSheet { sheet.data(), 1 });
+	hd::DecodeInBackground(true);
+	const ClxSpriteSheet hero { sheet.data(), 1 };
+	pack.Frame("first", hero[0][0]);
+	EXPECT_TRUE(LoadedSoon(pack.frame1)) << "the frame not drawn yet, loaded ahead";
+	EXPECT_TRUE(LoadedSoon(pack.frame0));
+	const hd::DecodeUse start = hd::Decoding();
+	pack.Frame("next", hero[0][1]);
+	EXPECT_EQ(hd::Decoding().pendingDraws, start.pendingDraws) << "the next frame drawn with its art at once";
+	hd::ForgetSprites(sheet.data());
+}
+
+/**
+ * A frame of an object sprite with art and an effect layer ("objects/<leaf>"), drawn as the game would during play (``play``: its art loaded by
+ * the Decoder, drawn again until it is) or not. ``pending``: the draws that showed something else meanwhile.
+ */
+std::vector<uint32_t> DrawEffectDuringPlay(const std::string &leaf, bool play, uint32_t &pending)
+{
+	const std::string name = "objects/" + leaf;
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + leaf);
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		WriteArt(pack, "sprite/" + name + "/a/0.0.png", FrontArt, index);
+		WriteEffect(pack, "fx/" + name + "/a/0.0.png", 8, 8, "-2 -4 8 8", { { 0, 0, 0xFF0A141EU }, { 3, 5, 0xFF010203U } }, index);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "0", 1);
+	hd::Init();
+	EXPECT_TRUE(hd::Enabled());
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 32, 16, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, BackgroundIndex);
+	hd::SetTarget(pal);
+	static std::vector<uint8_t> a;
+	a = Sprite();
+	hd::RegisterSpriteList(name + "\\A.CL2", 0, ClxSpriteList { a.data() });
+	hd::DecodeInBackground(play);
+	const uint32_t start = hd::Decoding().pendingDraws;
+	std::vector<uint32_t> last;
+	for (int i = 0; i < 300; ++i) {
+		hd::NewScene();
+		hd::ForgetView(Surface(pal));
+		ClxDraw(Surface(pal), { 8, 11 }, ClxSpriteList { a.data() }[0]);
+		hd::RequestDump("f");
+		hd::Present(nullptr, pal);
+		last = DumpedFrame(dump, "f");
+		if (hd::Loaded("sprite/" + name + "/a/0.0.png") && hd::Loaded("fx/" + name + "/a/0.0.png") && hd::Decoding().pendingDraws == pending + start) break;
+		pending = hd::Decoding().pendingDraws - start;
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	pending = hd::Decoding().pendingDraws - start;
+	hd::DecodeInBackground(false);
+	hd::ForgetSprites(a.data());
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+	return last;
+}
+
+TEST(HdTest, AnEffectLayerDrawnDuringPlayIsLaidOverOnceTheDecoderHasLoadedIt)
+{
+	uint32_t pendingNow = 0, pendingPlay = 0;
+	const std::vector<uint32_t> now = DrawEffectDuringPlay("fxnow", false, pendingNow);
+	const std::vector<uint32_t> played = DrawEffectDuringPlay("fxplay", true, pendingPlay);
+	ASSERT_FALSE(now.empty());
+	EXPECT_EQ(pendingNow, 0U) << "not played: the draws load the art";
+	EXPECT_GE(pendingPlay, 2U) << "played: drawn without the art, then without its effect layer, until each is loaded";
+	EXPECT_EQ(played, now) << "then drawn as when the draws loaded them";
+}
+
+TEST(HdTest, APreloadTakesTheEffectLayersOfItsFramesToo)
+{
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_preload_fx";
+	fs::remove_all(pack);
+	fs::create_directories(pack / "palettes");
+	{
+		const std::array<SDL_Color, 256> colors = Palette();
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		WriteArt(pack, "sprite/objects/pfx/a/0.0.png", FrontArt, index);
+		WriteEffect(pack, "fx/objects/pfx/a/0.0.png", 8, 8, "-2 -4 8 8", { { 0, 0, 0xFF0A141EU } }, index);
+		WriteEffect(pack, "fx/objects/pfxb/a/0.0.png", 8, 8, "-2 -4 8 8", { { 0, 0, 0xFF0A141EU } }, index);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	unsetenv("DEVILUTIONX_HD_DUMP");
+	unsetenv("DEVILUTIONX_HD_PRELOAD");
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+	static std::vector<uint8_t> sprite;
+	sprite = Sprite();
+	hd::RegisterSprites("Objects\\Pfx\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
+	hd::WaitForPreloads();
+	EXPECT_TRUE(hd::Loaded("sprite/objects/pfx/a/0.0.png")) << "its frame";
+	EXPECT_TRUE(hd::Loaded("fx/objects/pfx/a/0.0.png")) << "its frame's effect layer";
+	EXPECT_FALSE(hd::Loaded("fx/objects/pfxb/a/0.0.png")) << "another file's";
+	hd::ForgetSprites(sprite.data());
+	fs::remove_all(pack);
 }
 
 } // namespace
