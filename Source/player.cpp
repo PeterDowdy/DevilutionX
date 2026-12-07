@@ -2360,6 +2360,7 @@ void CreatePlayer(Player &player, HeroClass c)
 	player._pMaxHP = player._pHitPoints;
 	player._pHPBase = player._pHitPoints;
 	player._pMaxHPBase = player._pHitPoints;
+	player.blackDeathDrain = 0;
 
 	player._pMana = player.calculateBaseMana();
 	player._pMaxMana = player._pMana;
@@ -2417,6 +2418,7 @@ int CalcStatDiff(Player &player)
 void NextPlrLevel(Player &player)
 {
 	player.setCharacterLevel(player.getCharacterLevel() + 1);
+	player.blackDeathDrain = 0;
 
 	CalcPlrInv(player, true);
 
@@ -2750,6 +2752,10 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 	player._pBlockFlag = false;
 	player._pmode = PM_DEATH;
 	player._pInvincible = true;
+	if (player.blackDeathDrain > 0) {
+		player._pMaxHP += player.blackDeathDrain;
+		player.blackDeathDrain = 0;
+	}
 	SetPlayerHitPoints(player, 0);
 
 	if (&player != MyPlayer && dropItems) {
@@ -2976,6 +2982,10 @@ void RestartTownLvl(Player &player)
 	player.setLevel(0);
 	player._pInvincible = false;
 
+	if (player.blackDeathDrain > 0) {
+		player._pMaxHP += player.blackDeathDrain;
+		player.blackDeathDrain = 0;
+	}
 	SetPlayerHitPoints(player, 64);
 
 	player._pMana = 0;

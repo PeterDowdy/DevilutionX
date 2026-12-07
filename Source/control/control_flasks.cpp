@@ -1,6 +1,7 @@
 #include "control_flasks.hpp"
 #include "control.hpp"
 
+#include "engine/palette.h"
 #include "engine/surface.hpp"
 #include "utils/str_cat.hpp"
 
@@ -97,6 +98,39 @@ void DrawFlaskLower(const Surface &out, const Surface &sourceBuffer, int offset,
 	}
 }
 
+void DrawLifeFlaskDrain(const Surface &out, int offset, int drainRows)
+{
+	const Rectangle &rect = FlaskBottomRect;
+	const int lowerDrainRows = std::clamp(drainRows, 0, rect.size.height);
+	if (lowerDrainRows <= 0) {
+		return;
+	}
+
+	const Point panelPos = GetMainPanel().position;
+	const int startRow = rect.size.height - lowerDrainRows;
+
+	for (int row = startRow; row < rect.size.height; ++row) {
+		const int srcY = rect.position.y + row;
+		const int dstY = panelPos.y + row;
+		for (int col = 0; col < rect.size.width; ++col) {
+			const uint8_t fullPix = (*BottomBuffer)[{ offset + col, srcY }];
+			const uint8_t emptyPix = (*pLifeBuff)[{ rect.position.x + col, srcY }];
+			if (fullPix == emptyPix) {
+				continue;
+			}
+			uint8_t darkGray = PAL16_GRAY + 11;
+			if (fullPix >= PAL16_RED && fullPix < PAL16_RED + 16) {
+				const int shade = fullPix - PAL16_RED;
+				darkGray = static_cast<uint8_t>(PAL16_GRAY + 9 + (shade * 5) / 15);
+			} else if (fullPix >= PAL8_RED && fullPix < PAL8_RED + 8) {
+				const int shade = fullPix - PAL8_RED;
+				darkGray = static_cast<uint8_t>(PAL16_GRAY + 9 + (shade * 5) / 7);
+			}
+			out.SetPixel({ panelPos.x + offset + col, dstY }, darkGray);
+		}
+	}
+}
+
 } // namespace
 
 void DrawLifeFlaskUpper(const Surface &out)
@@ -114,7 +148,11 @@ void DrawManaFlaskUpper(const Surface &out)
 void DrawLifeFlaskLower(const Surface &out, bool drawFilledPortion)
 {
 	constexpr int LifeFlaskLowerOffset = 96;
-	DrawFlaskLower(out, *pLifeBuff, LifeFlaskLowerOffset, MyPlayer->_pHPPer, drawFilledPortion);
+	const int drainRows = MyPlayer->GetBlackDeathDrainRows();
+	DrawFlaskLower(out, *pLifeBuff, LifeFlaskLowerOffset, std::max(MyPlayer->_pHPPer, drainRows), drawFilledPortion);
+	if (drainRows > 0) {
+		DrawLifeFlaskDrain(out, LifeFlaskLowerOffset, drainRows);
+	}
 }
 
 void DrawManaFlaskLower(const Surface &out, bool drawFilledPortion)

@@ -4013,13 +4013,15 @@ void MonsterReducePlayerAttribute(Monster &monster, Player &player)
 		ModifyPlrVit(player, -static_cast<int>(monster.reducePlayerVitality));
 	}
 	if (monster.reducePlayerMaxHP > 0) {
-		const int reduceAmount = std::min(player._pMaxHPBase - 64, monster.reducePlayerMaxHP * 64);
-		player._pMaxHP = std::max(64, player._pMaxHP - reduceAmount);
-		player._pHitPoints = std::min(player._pHitPoints, player._pMaxHP);
-		player._pMaxHPBase -= reduceAmount;
-		player._pHPBase = std::min(player._pHPBase, player._pMaxHPBase);
-
-		RedrawComponent(PanelDrawComponent::Health);
+		const int unreducedMaxHP = player._pMaxHP + player.blackDeathDrain;
+		const int maxDrain = std::min(((unreducedMaxHP >> 6) * 3 / 4) << 6, unreducedMaxHP - (1 << 6));
+		const int reduceAmount = std::min(std::max(0, maxDrain - player.blackDeathDrain), monster.reducePlayerMaxHP * 64);
+		if (reduceAmount > 0) {
+			player.blackDeathDrain += reduceAmount;
+			player._pMaxHP = std::max(64, unreducedMaxHP - player.blackDeathDrain);
+			player._pHitPoints = std::min(player._pHitPoints, player._pMaxHP);
+			SetPlayerHitPoints(player, player._pHitPoints);
+		}
 	}
 	if (monster.reducePlayerMaxMana > 0) {
 		const int reduceAmount = std::min(player._pMaxManaBase, monster.reducePlayerMaxMana * 64);

@@ -1020,7 +1020,12 @@ void HealPlayer()
 {
 	Player &myPlayer = *MyPlayer;
 
-	if (myPlayer._pHitPoints != myPlayer._pMaxHP) {
+	const bool needsHeal = myPlayer._pHitPoints != myPlayer._pMaxHP || myPlayer.blackDeathDrain > 0;
+	if (myPlayer.blackDeathDrain > 0) {
+		myPlayer.blackDeathDrain = 0;
+		CalcPlrInv(myPlayer, false);
+	}
+	if (needsHeal) {
 		PlaySFX(SfxID::CastHealing);
 	}
 	myPlayer._pHitPoints = myPlayer._pMaxHP;

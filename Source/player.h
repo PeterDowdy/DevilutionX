@@ -240,6 +240,7 @@ struct Player {
 	int _pMaxHPBase;
 	int _pHitPoints;
 	int _pMaxHP;
+	int blackDeathDrain = 0;
 	int _pHPPer;
 	int _pManaBase;
 	int _pMaxManaBase;
@@ -685,16 +686,32 @@ public:
 	 */
 	int UpdateHitPointPercentage()
 	{
-		if (_pMaxHP <= 0) { // divide by zero guard
+		const int unreducedMaxHP = _pMaxHP + blackDeathDrain;
+		if (unreducedMaxHP <= 0) { // divide by zero guard
 			_pHPPer = 0;
 		} else {
 			// Maximum achievable HP is approximately 1200. Diablo uses fixed point integers where the last 6 bits are
 			// fractional values. This means that we will never overflow HP values normally by doing this multiplication
 			// as the max value is representable in 17 bits and the multiplication result will be at most 23 bits
-			_pHPPer = std::clamp(_pHitPoints * 81 / _pMaxHP, 0, 81); // hp should never be greater than maxHP but just in case
+			_pHPPer = std::clamp((blackDeathDrain + _pHitPoints) * 81 / unreducedMaxHP, 0, 81); // hp should never be greater than maxHP but just in case
 		}
 
 		return _pHPPer;
+	}
+
+	/**
+	 * @brief Returns how many rows (from bottom up, out of 81) of the health orb are filled by temporary Black Death HP drain.
+	 */
+	[[nodiscard]] int GetBlackDeathDrainRows() const
+	{
+		if (blackDeathDrain <= 0) {
+			return 0;
+		}
+		const int unreducedMaxHP = _pMaxHP + blackDeathDrain;
+		if (unreducedMaxHP <= 0) {
+			return 0;
+		}
+		return std::clamp((blackDeathDrain * 81 + (unreducedMaxHP / 2)) / unreducedMaxHP, 1, 61);
 	}
 
 	int UpdateManaPercentage()
