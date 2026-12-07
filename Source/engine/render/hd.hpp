@@ -113,11 +113,29 @@
  *                                             with a shield and no weapon it can use). Looked for before the held art: the pair with both
  *                                             uniques' own names, the weapon's unique with the shield's picture, the weapon's picture with the
  *                                             shield's unique, both pictures; then the weapon's held art; then the set's.
+ *   layers <dir> (a line of hd.txt)           where the item layers are that a hero frame is composed of (DEVILUTIONX_HD_LAYERS overrides it): in
+ *                                             place of a render of every item and every weapon and shield pair, the pack's set frame
+ *                                             ("sprite/plrgfx/...") is then the hero's BODY alone (its hands gripping, no item), and each item
+ *                                             in its hands is a layer of its own laid over it: <dir>/<key>/render.json and
+ *                                             <dir>/<key>/plrgfx/<class>/<set>/<anim>/<group>.<frame>.png as for held art, <key> an item's
+ *                                             "c<NNN>" or a unique's "c<NNN>~<slug>", or a set's generic item, "_weapon" (what the set's art
+ *                                             held before: every sword alike) or "_shield". A layer is the item alone, rendered over the
+ *                                             body in that very pose with the body held out: cut away wherever the body is in front of it (the
+ *                                             hand round the grip, the arm across the shield, a blade swung behind the back), so it is laid
+ *                                             over the body as it is. Its own box ("hdbox", relative to the sprite as for any frame; without
+ *                                             it the sprite's rectangle) and resolution; its tEXt chunk "hdlayer" = "<hand> <order>"
+ *                                             ("weapon 1", "shield 2") orders the layers where they overlap each other: ascending, the body
+ *                                             being 0 (below 0: under the body); without it the weapon's comes before the shield's. The
+ *                                             composed frame covers the union of the boxes and is kept like any frame (8-bit where it has 256
+ *                                             colours or fewer); its effect layer and reference palette are the set frame's. Looked for after
+ *                                             pair and held art, per hand the first key that has a layer for the frame: the unique's own, its
+ *                                             picture's, the set's generic item; a frame no hand has a layer for is the set's frame as it is.
  *
  * Hero art (SetHeroArt, the "Hero Art" option): which of these a hero is drawn with. Original: no HD art for heroes at all (the 1997
- * sprites; the rest of the pack as before). Scaled up: the weapon set's art ("sprite/plrgfx/..."). Unique weapons: the weapon's held art
- * first (a hero with a shield keeps the set's art). Unique weapons and shields (the default): the pair's art first, then the weapon's,
- * then the set's. Each level falls back on the next one down wherever the pack lacks a folder, an item's key or a frame.
+ * sprites; the rest of the pack as before). Scaled up: the weapon set's art ("sprite/plrgfx/..."; with layers, composed with the set's
+ * generic items). Unique weapons: the weapon's held art first (a hero with a shield keeps the set's art; with layers, the weapon's own
+ * layer and the generic shield's). Unique weapons and shields (the default): the pair's art first, then the weapon's, then the set's
+ * (with layers, each hand's own). Each level falls back on the next one down wherever the pack lacks a folder, an item's key or a frame.
  *   sprite/<mpq path without ext>@hf/<group>.<frame>.png   a menu PCX that a Hellfire archive supplies under Diablo's path
  *                                             (ui_art/heros: Hellfire adds the monk as frame 3, Diablo's new hero): Hellfire's
  *                                             art only, it never falls back to the plain path's (Diablo's) art.
@@ -582,6 +600,7 @@ struct HeldPiece {
  * looks for that item's held art ("held <dir>" above) before the weapon set's. For a unique item whose own art may show, ``uniqueIndex``
  * and ``uniqueName`` as for ItemGraphic: its "c<NNN>~<slug>" art is looked for first. With a ``shield`` too (the weapon may be none: a
  * shield alone), the pair's art ("pairs <dir>" above) is looked for before all; which of them at all, the hero art level says (SetHeroArt).
+ * After those, with a layer folder ("layers <dir>" above), the frame composed of the body and a layer for each hand.
  *
  * It also notes what the hero holds now: when that differs from what it held when last noted, every frame of the hero lets go of the held
  * art it drew (see "Memory" at the top of this file), whether or not it is drawn again. A hero's sprite files are kept while it swaps two
@@ -610,7 +629,8 @@ void PreloadHeroArt(HeldPiece weapon, HeldPiece shield, const std::vector<ClxSpr
 
 /**
  * The art the hero ``who`` was last noted holding (HeldItem), the most specific the pack has any of: "c057+c083" (a pair's),
- * "c057~doombringer", "c057", or nothing (the set's art).
+ * "c057~doombringer", "c057", a composed frame's layer keys per hand ("c057~doombringer,c057,_weapon/c083,_shield"; "-" for none), or
+ * nothing (the set's art).
  */
 std::string HeldArt(const void *who);
 
@@ -618,9 +638,12 @@ std::string HeldArt(const void *who);
 struct HeldUse {
 	uint32_t items = 0;
 	uint32_t kits = 0;
-	uint32_t frames = 0; ///< frames of the hero holding held or pair art now (all heroes)
+	uint32_t frames = 0; ///< frames of the hero holding held, pair or composed art now (all heroes)
 	uint32_t pairs = 0;
 	uint32_t pairKits = 0;
+	uint32_t layers = 0;    ///< keys of the layer folder ("layers <dir>"): items, and the sets' generic "_weapon" / "_shield"
+	uint32_t layerKits = 0; ///< their sprite files
+	uint32_t composed = 0;  ///< hero frames composed of a body and layers so far (loaded again after being let go of included)
 };
 HeldUse Held();
 

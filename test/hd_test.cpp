@@ -2106,6 +2106,196 @@ TEST(HdTest, HeroesDrawTheArtOfTheWeaponTheyHold)
 	fs::remove_all(pack);
 }
 
+/** A layer of a composed hero frame: w x h HD pixels, clear but for the rectangles ``fills`` (x, y, w, h in HD pixels, colour). */
+void WriteLayer(const fs::path &file, int w, int h, const std::vector<std::pair<SDL_Rect, SDL_Color>> &fills, const std::string &box = {}, const std::string &order = {})
+{
+	fs::create_directories(file.parent_path());
+	SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+	SDL_FillRect(s, nullptr, 0);
+	for (const auto &[rect, c] : fills)
+		SDL_FillRect(s, &rect, SDL_MapRGBA(s->format, c.r, c.g, c.b, 255));
+	IMG_SavePNG(s, file.string().c_str());
+	SDL_FreeSurface(s);
+	if (!box.empty()) AddPngText(file, "hdbox", box);
+	if (!order.empty()) AddPngText(file, "hdlayer", order);
+}
+
+constexpr SDL_Color BodyArt = { 120, 60, 60, 255 };
+constexpr SDL_Color GenericSword = { 60, 120, 60, 255 };
+constexpr SDL_Color BastardSword = { 200, 200, 60, 255 };
+constexpr SDL_Color DoombringerArt = { 200, 60, 200, 255 };
+constexpr SDL_Color GenericShield = { 60, 60, 120, 255 };
+constexpr SDL_Color KiteShield = { 30, 140, 140, 255 };
+
+/** A pack of one hero frame (an animation ``anim`` of the sword and shield set, 4x4 at scale 2) as a body, with layers ("layers layers"). */
+fs::path LayerPack(const std::string &name, bool free, const std::string &anim)
+{
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
+	fs::remove_all(pack);
+	fs::create_directories(pack / "dump");
+	fs::create_directories(pack / "palettes");
+	{
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : Palette())
+			pal << c.r << c.g << c.b;
+	}
+	std::ofstream index(pack / "hd.txt");
+	index << "scale 2\nlayers layers\n";
+	if (free) index << "silhouette free\n";
+	WriteArt(pack, "sprite/plrgfx/warrior/wld/wld" + anim + "/0.0.png", BodyArt, index); // the body: what the set's art is with layers
+	// (each test its own animation: the images of a file once loaded stay known by its name across packs)
+	return pack;
+}
+
+/** Draws the heroes ``scopes`` names (each its own copy of the frame), one every 12 original pixels from x 4, and returns the HD frame. */
+SDL_Surface *DrawLayeredHeroes(const fs::path &pack, const std::string &anim, const std::vector<std::function<std::optional<hd::HeldItem>(const void *)>> &scopes, std::vector<std::vector<uint8_t>> &heroes)
+{
+	unsetenv("DEVILUTIONX_HD_LAYERS");
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", (pack / "dump").string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	EXPECT_TRUE(hd::Enabled());
+	const std::array<SDL_Color, 256> colors = Palette();
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 12 * static_cast<int>(scopes.size()) + 4, 8, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	hd::NewScene();
+	const Surface out(pal);
+	heroes.assign(scopes.size(), Sprite());
+	for (std::vector<uint8_t> &hero : heroes)
+		hd::RegisterSpriteList("PlrGFX\\Warrior\\WLD\\WLD" + anim + ".CL2", 0, ClxSpriteList { hero.data() });
+	for (size_t i = 0; i < scopes.size(); ++i) {
+		const std::optional<hd::HeldItem> held = scopes[i](heroes[i].data());
+		ClxDraw(out, { 4 + 12 * static_cast<int>(i), 5 }, ClxSpriteList { heroes[i].data() }[0]);
+	}
+	hd::Present(nullptr, pal);
+	SDL_FreeSurface(pal);
+	return LoadFrame(pack / "dump");
+}
+
+TEST(HdTest, HeroesDrawTheirBodyWithALayerForEachItemTheyHold)
+{
+	const fs::path pack = LayerPack("layers", false, "as");
+	const std::string frame = "/plrgfx/warrior/wld/wldas/0.0.png";
+	// each layer: the item alone, clear where the body is (the sword in the first original column, the shield in the last)
+	const SDL_Rect sword = { 0, 0, 2, 8 }, shield = { 6, 0, 2, 8 };
+	for (const auto &[key, rect, c] : { std::tuple { "_weapon", sword, GenericSword }, std::tuple { "c057", sword, BastardSword },
+	         std::tuple { "c057~doombringer", sword, DoombringerArt }, std::tuple { "_shield", shield, GenericShield }, std::tuple { "c083", shield, KiteShield } }) {
+		WriteHeldJson(pack / "layers" / key, { { "plrgfx/warrior/wld/wldas", 1 } });
+		WriteLayer(pack / "layers" / key / frame.substr(1), 8, 8, { { rect, c } });
+	}
+	WriteLayer(pack / "layers/c058" / frame.substr(1), 8, 8, { { sword, { 30, 30, 30, 255 } } }); // unfinished: no render.json yet
+	std::vector<std::vector<uint8_t>> heroes;
+	using Scope = std::optional<hd::HeldItem>;
+	SDL_Surface *argb = DrawLayeredHeroes(pack, "as",
+	    {
+	        [](const void *) { return Scope {}; },                                                                                      // 0: nothing noted
+	        [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 57 }, hd::HeldPiece { 83 } }; },                   // 1
+	        [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 64 }, hd::HeldPiece { 84 } }; },                   // 2: no layers of their own
+	        [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 57, 3, "Doombringer" }, hd::HeldPiece { 83 } }; }, // 3
+	        [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 58 }, hd::HeldPiece { 83 } }; },                   // 4: unfinished
+	        [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 57, 5, "The Grandfather" }, hd::HeldPiece {} }; }, // 5
+	    },
+	    heroes);
+	ASSERT_NE(argb, nullptr);
+	EXPECT_EQ(hd::Held().layers, 5U);
+	EXPECT_EQ(hd::Held().layerKits, 5U);
+	EXPECT_EQ(hd::HeldArt(heroes[1].data()), "c057,_weapon/c083,_shield");
+	EXPECT_EQ(hd::HeldArt(heroes[2].data()), "_weapon/_shield");
+	EXPECT_EQ(hd::HeldArt(heroes[3].data()), "c057~doombringer,c057,_weapon/c083,_shield");
+	// hero i's sprite: lo x 4 + 12 i .. + 3, y 2..5; HD (scale 2) x 8 + 24 i .., y 4 ..
+	const auto expect = [&](int hero, int col, SDL_Color c, const char *what) { ExpectColor(At(argb, 8 + 24 * hero + 2 * col, 6), c.r, c.g, c.b, what); };
+	expect(0, 0, BodyArt, "nothing noted: the set's art (the body)");
+	expect(0, 3, BodyArt, "nothing noted: the set's art (the body), right");
+	expect(1, 0, BastardSword, "the Bastard Sword's layer");
+	expect(1, 1, BodyArt, "the body between the layers");
+	expect(1, 3, KiteShield, "the Kite Shield's layer");
+	expect(2, 0, GenericSword, "an item without a layer: the set's generic sword");
+	expect(2, 3, GenericShield, "a shield without a layer: the set's generic shield");
+	expect(3, 0, DoombringerArt, "a unique's own layer");
+	expect(3, 3, KiteShield, "with its shield's");
+	expect(4, 0, GenericSword, "an unfinished folder: the generic sword");
+	expect(5, 0, BastardSword, "a unique without a layer of its own: its picture's");
+	expect(5, 3, GenericShield, "no shield noted: the set's own (the set says what is held)");
+	EXPECT_GE(hd::Held().composed, 5U);
+	SDL_FreeSurface(argb);
+
+	// The hero art levels: scaled up draws the generic items, unique weapons the weapon's own with the generic shield
+	for (const auto &[level, weapon, shieldArt] : { std::tuple { hd::HeroArt::ScaledUp, GenericSword, GenericShield }, std::tuple { hd::HeroArt::UniqueWeapons, BastardSword, GenericShield },
+	         std::tuple { hd::HeroArt::UniqueWeaponsAndShields, BastardSword, KiteShield } }) {
+		hd::SetHeroArt(level);
+		SDL_Surface *leveled = DrawLayeredHeroes(pack, "as", { [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 57 }, hd::HeldPiece { 83 } }; } }, heroes);
+		ASSERT_NE(leveled, nullptr);
+		ExpectColor(At(leveled, 8, 6), weapon.r, weapon.g, weapon.b, "the weapon at this hero art level");
+		ExpectColor(At(leveled, 14, 6), shieldArt.r, shieldArt.g, shieldArt.b, "the shield at this hero art level");
+		SDL_FreeSurface(leveled);
+	}
+	hd::SetHeroArt(hd::HeroArt::Original);
+	SDL_Surface *original = DrawLayeredHeroes(pack, "as", { [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 57 }, hd::HeldPiece { 83 } }; } }, heroes);
+	ASSERT_NE(original, nullptr);
+	const SDL_Color own = Palette()[Own];
+	ExpectColor(At(original, 8, 6), own.r, own.g, own.b, "the original hero art: the 1997 sprite");
+	SDL_FreeSurface(original);
+	hd::SetHeroArt(hd::HeroArt::UniqueWeaponsAndShields);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, LayersAreLaidInTheirOrderOverTheBodyAndBeyondTheSprite)
+{
+	const fs::path pack = LayerPack("layers_order", true, "at");
+	const std::string frame = "plrgfx/warrior/wld/wldat/0.0.png";
+	const SDL_Color under = { 250, 20, 20, 255 };
+	for (const char *key : { "_weapon", "_shield", "c057" })
+		WriteHeldJson(pack / "layers" / key, { { "plrgfx/warrior/wld/wldat", 1 } });
+	// the generic sword over the shield where they overlap (original column 1), the shield alone in column 2
+	WriteLayer(pack / "layers/_weapon" / frame, 8, 8, { { { 2, 0, 2, 8 }, GenericSword } }, {}, "weapon 3");
+	WriteLayer(pack / "layers/_shield" / frame, 8, 8, { { { 2, 0, 4, 8 }, GenericShield } }, {}, "shield 2");
+	// the Bastard Sword: boxed 2 original pixels wider on the left (its tip beyond the sprite), and a part under the body (order -1)
+	WriteLayer(pack / "layers/c057" / frame, 12, 8, { { { 0, 0, 2, 8 }, BastardSword }, { { 4, 0, 2, 8 }, under } }, "-2 0 6 4", "weapon -1");
+	std::vector<std::vector<uint8_t>> heroes;
+	using Scope = std::optional<hd::HeldItem>;
+	SDL_Surface *argb = DrawLayeredHeroes(pack, "at",
+	    {
+	        [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 64 }, hd::HeldPiece { 83 } }; },
+	        [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 57 }, hd::HeldPiece { 83 } }; },
+	    },
+	    heroes);
+	ASSERT_NE(argb, nullptr);
+	const auto expect = [&](int hero, int col, SDL_Color c, const char *what) { ExpectColor(At(argb, 8 + 24 * hero + 2 * col, 6), c.r, c.g, c.b, what); };
+	expect(0, 0, BodyArt, "the body where no layer is");
+	expect(0, 1, GenericSword, "the weapon's layer (3) over the shield's (2)");
+	expect(0, 2, GenericShield, "the shield's layer");
+	expect(1, -2, BastardSword, "the Bastard Sword's tip beyond the sprite (its box)");
+	expect(1, -1, Background, "clear in the box");
+	expect(1, 0, BodyArt, "a layer ordered below 0 goes under the body");
+	expect(1, 1, GenericShield, "the shield's layer");
+	SDL_FreeSurface(argb);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, WithoutALayerFolderHeroesDrawAsBefore)
+{
+	const fs::path pack = LayerPack("layers_none", false, "aw");
+	{
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n"; // no "layers" line
+		index << "image sprite/plrgfx/warrior/wld/wldaw/0.0.png palettes/test.pal\n";
+	}
+	WriteHeldJson(pack / "layers/c057", { { "plrgfx/warrior/wld/wldaw", 1 } });
+	WriteLayer(pack / "layers/c057/plrgfx/warrior/wld/wldaw/0.0.png", 8, 8, { { { 0, 0, 2, 8 }, BastardSword } });
+	std::vector<std::vector<uint8_t>> heroes;
+	using Scope = std::optional<hd::HeldItem>;
+	SDL_Surface *argb = DrawLayeredHeroes(pack, "aw", { [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 57 }, hd::HeldPiece { 83 } }; } }, heroes);
+	ASSERT_NE(argb, nullptr);
+	EXPECT_EQ(hd::Held().layers, 0U);
+	ExpectColor(At(argb, 8, 6), BodyArt.r, BodyArt.g, BodyArt.b, "the set's art as it is");
+	EXPECT_EQ(hd::HeldArt(heroes[0].data()), "");
+	SDL_FreeSurface(argb);
+	fs::remove_all(pack);
+}
+
 TEST(HdTest, WithoutAHeldFolderHeroesDrawAsBefore)
 {
 	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_held_none";

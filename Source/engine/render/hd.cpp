@@ -116,6 +116,8 @@ struct HdImage {
 	bool boxed = false; ///< a sprite frame whose art covers more than the sprite ("hdbox"): loW x loH is then the art's rectangle
 	int boxDx = 0;      ///< where that rectangle starts, relative to the sprite's top-left
 	int boxDy = 0;
+	int spriteW = 0; ///< the sprite's own size (loW x loH before a box): composed art ("layered/...") is laid out over it again when reloaded
+	int spriteH = 0;
 	std::string file;       ///< the pack file the picture was loaded from: a palette swap's art finds its own effect layer by it (FxOf)
 	bool resident = false;  ///< its pixels are loaded: ImageId loads them, Collect lets go of them (the rest stays, so the id stays the file's)
 	bool pending = false;   ///< in PendingRelease
@@ -264,6 +266,7 @@ uint32_t LastBudgetScan = 0;
 std::atomic<size_t> ResidentBytes { 0 };
 std::atomic<size_t> PeakBytes { 0 };
 std::atomic<uint32_t> LoadCount { 0 };
+std::atomic<uint32_t> ComposedLoads { 0 }; ///< hero frames composed of a body and item layers (ComposeLayers; main thread)
 std::atomic<uint32_t> UnloadCount { 0 };
 std::string MemLog;   ///< DEVILUTIONX_HD_MEMLOG
 double ComposeMs = 0; ///< time spent composing, for MemLog
@@ -317,8 +320,9 @@ struct HeroArtFolder {
 	std::unordered_map<std::string, std::unordered_map<std::string, HeldKit>> kits; ///< "c057", "c057~doombringer", "c057+c083" -> sprite path -> its kit
 	uint32_t kitCount = 0;
 };
-HeroArtFolder HeldFolder { "held/", {}, {}, {}, 0 };  ///< DEVILUTIONX_HD_HELD
-HeroArtFolder PairFolder { "pairs/", {}, {}, {}, 0 }; ///< DEVILUTIONX_HD_PAIRS
+HeroArtFolder HeldFolder { "held/", {}, {}, {}, 0 };    ///< DEVILUTIONX_HD_HELD
+HeroArtFolder PairFolder { "pairs/", {}, {}, {}, 0 };   ///< DEVILUTIONX_HD_PAIRS
+HeroArtFolder LayerFolder { "layers/", {}, {}, {}, 0 }; ///< DEVILUTIONX_HD_LAYERS: item layers composed over the hero's body ("layers <dir>")
 std::string HeldPalette;                              ///< the reference palette of held art whose weapon set's frame the pack lacks: that of the pack's hero art
 uint32_t HeldGeneration = 1;                          ///< changes whenever a pack is loaded
 size_t HeldImageCount = 0;                            ///< images of held art: not in the manifest, so Images is kept that much larger than the manifest (ImageId)
@@ -349,10 +353,16 @@ bool ShowHd()
 	return Active && HeroArtLevel.load(std::memory_order_relaxed) != HeroArt::Original;
 }
 
-/** Whether ``file`` is a frame of a hero render folder ("held/...", "pairs/..."). */
+/** Whether ``file`` is a frame of a hero render folder ("held/...", "pairs/...", "layers/..."), or a hero frame composed of layers ("layered/..."). */
 bool HeroArtFile(const std::string &file)
 {
-	return file.compare(0, 5, "held/") == 0 || file.compare(0, 6, "pairs/") == 0;
+	return file.compare(0, 5, "held/") == 0 || file.compare(0, 6, "pairs/") == 0 || file.compare(0, 7, "layers/") == 0 || file.compare(0, 8, "layered/") == 0;
+}
+
+/** Whether ``file`` is a hero frame composed of its body and item layers (ComposeLayers): no file of its own. */
+bool LayeredFile(const std::string &file)
+{
+	return file.compare(0, 8, "layered/") == 0;
 }
 
 /** "shading pixel" in hd.txt: every pixel graded on its own, as before the shading was reworked (see the top of hd.hpp). */
@@ -887,7 +897,7 @@ void SubBytes(HdImage &img, size_t n)
 /** Where the pack file ``file`` is on disk: held art ("held/<key>/...") and pair art ("pairs/<key>/...") in their folders, the rest in the pack. */
 std::string PathOf(const std::string &file)
 {
-	for (const HeroArtFolder *folder : { &HeldFolder, &PairFolder })
+	for (const HeroArtFolder *folder : { &HeldFolder, &PairFolder, &LayerFolder })
 		if (!folder->dir.empty() && file.compare(0, folder->prefix.size(), folder->prefix) == 0) return folder->dir + file.substr(folder->prefix.size() - 1);
 	return PackDir + "/" + file;
 }
@@ -900,7 +910,8 @@ bool IsAbsolutePath(std::string_view path)
 /** The name of the pack file ``file`` in the pack's archives (held and pair art under their folder's), or nothing: it is only ever loose. */
 std::string ArchiveName(const std::string &file)
 {
-	for (const HeroArtFolder *folder : { &HeldFolder, &PairFolder }) {
+	if (LayeredFile(file)) return {}; // (no file: made of others)
+	for (const HeroArtFolder *folder : { &HeldFolder, &PairFolder, &LayerFolder }) {
 		if (folder->dir.empty() || file.compare(0, folder->prefix.size(), folder->prefix) != 0) continue;
 		return folder->rel.empty() ? std::string() : folder->rel + file.substr(folder->prefix.size() - 1);
 	}
@@ -1004,28 +1015,75 @@ void StoreImg8(const Img8Image &pic, bool keepClear, HdImage &img)
  * Whether ``file`` is one of the pack's images, and the reference palette it was made against: the manifest's, or held (or pair) art that
  * its folder's render.json lists ("held/<key>/plrgfx/<path>/<group>.<frame>.png"), with the palette of the weapon set's frame it stands in for.
  */
+/** Whether the folder ``folder``'s key ``key`` has the frame ``path`` ("plrgfx/warrior/wls/wlsas/0.3.png"): its render.json lists it. */
+bool KitHasFrame(const HeroArtFolder &folder, const std::string &key, const std::string &path)
+{
+	const size_t frameAt = path.rfind('/');
+	if (frameAt == std::string::npos) return false;
+	const auto kits = folder.kits.find(key);
+	if (kits == folder.kits.end()) return false;
+	const auto kit = kits->second.find(path.substr(0, frameAt));
+	if (kit == kits->second.end()) return false;
+	unsigned group = 0, frame = 0;
+	char tail[8] = {};
+	if (std::sscanf(path.c_str() + frameAt + 1, "%u.%u.%4s", &group, &frame, tail) != 3 || std::strcmp(tail, "png") != 0) return false;
+	return group < 8 && (kit->second.dirs & (1U << group)) != 0 && frame < kit->second.frames;
+}
+
+/**
+ * A composed hero frame, "layered/<weapon keys>/<shield keys>/plrgfx/<path>/<group>.<frame>.png" (see "layers <dir>" in hd.hpp): its body, the
+ * set's frame "sprite/plrgfx/<path>/<group>.<frame>.png" (which the pack must have), and per hand the first of its keys (a comma-separated list,
+ * most specific first; "-" for none) whose layer folder has the frame, "layers/<key>/plrgfx/...". False when the body is missing or no key has
+ * a layer for the frame (then the set's frame is drawn as it is).
+ */
+bool LayersOf(const std::string &file, std::string &body, std::vector<std::string> &layers)
+{
+	layers.clear();
+	const size_t weaponAt = 8; // after "layered/"
+	const size_t shieldAt = file.find('/', weaponAt);
+	if (shieldAt == std::string::npos) return false;
+	const size_t pathAt = file.find('/', shieldAt + 1);
+	if (pathAt == std::string::npos) return false;
+	const std::string path = file.substr(pathAt + 1); // "plrgfx/..."
+	if (path.compare(0, 7, "plrgfx/") != 0) return false;
+	body = "sprite/" + path;
+	if (Manifest.count(body) == 0) return false;
+	for (const auto &[from, to] : { std::pair { weaponAt, shieldAt }, std::pair { shieldAt + 1, pathAt } }) {
+		const std::string keys = file.substr(from, to - from);
+		for (size_t at = 0; at < keys.size();) {
+			size_t end = keys.find(',', at);
+			if (end == std::string::npos) end = keys.size();
+			const std::string key = keys.substr(at, end - at);
+			if (key != "-" && KitHasFrame(LayerFolder, key, path)) {
+				layers.push_back(LayerFolder.prefix + key + "/" + path);
+				break;
+			}
+			at = end + 1;
+		}
+	}
+	return !layers.empty();
+}
+
 bool PackImage(const std::string &file, std::string &palette)
 {
 	if (const auto entry = Manifest.find(file); entry != Manifest.end()) {
 		palette = entry->second;
 		return true;
 	}
+	if (LayeredFile(file)) { // the body's palette: the layers are made against it
+		std::string body;
+		std::vector<std::string> layers;
+		if (!LayersOf(file, body, layers)) return false;
+		palette = Manifest[body];
+		return true;
+	}
 	const HeroArtFolder *folder = nullptr;
-	for (const HeroArtFolder *f : { &HeldFolder, &PairFolder })
+	for (const HeroArtFolder *f : { &HeldFolder, &PairFolder, &LayerFolder })
 		if (!f->kits.empty() && file.compare(0, f->prefix.size(), f->prefix) == 0) folder = f;
 	if (folder == nullptr) return false;
 	const size_t keyAt = folder->prefix.size();
 	const size_t keyEnd = file.find('/', keyAt);
-	const size_t frameAt = file.rfind('/');
-	if (keyEnd == std::string::npos || frameAt <= keyEnd) return false;
-	const auto kits = folder->kits.find(file.substr(keyAt, keyEnd - keyAt));
-	if (kits == folder->kits.end()) return false;
-	const auto kit = kits->second.find(file.substr(keyEnd + 1, frameAt - keyEnd - 1));
-	if (kit == kits->second.end()) return false;
-	unsigned group = 0, frame = 0;
-	char tail[8] = {};
-	if (std::sscanf(file.c_str() + frameAt + 1, "%u.%u.%4s", &group, &frame, tail) != 3 || std::strcmp(tail, "png") != 0) return false;
-	if (group >= 8 || (kit->second.dirs & (1U << group)) == 0 || frame >= kit->second.frames) return false;
+	if (keyEnd == std::string::npos || !KitHasFrame(*folder, file.substr(keyAt, keyEnd - keyAt), file.substr(keyEnd + 1))) return false;
 	const auto generic = Manifest.find("sprite/" + file.substr(keyEnd + 1));
 	palette = generic != Manifest.end() ? generic->second : HeldPalette;
 	return true;
@@ -1098,10 +1156,18 @@ bool IsMarkedShadow(const HdImage &img, size_t i)
 	return img.shadowIndex >= 0 ? img.idx[at] == static_cast<uint8_t>(img.shadowIndex) : !img.shadowMask.empty() && img.shadowMask[at] != 0;
 }
 
-/** Loads the pixels of the pack image ``file``: its loose file when there is one, else its archive entry. */
+bool ComposeLayers(const std::string &file, HdImage &img);
+void FinishLoad(const std::string &file, const std::string &palette, bool keepClear, HdImage &img);
+
+/** Loads the pixels of the pack image ``file``: its loose file when there is one, else its archive entry (a composed frame: ComposeLayers). */
 bool LoadImage(const std::string &file, const std::string &palette, HdImage &img)
 {
 	const LoadTimer timer;
+	if (LayeredFile(file)) {
+		if (!ComposeLayers(file, img)) return false;
+		FinishLoad(file, palette, false, img);
+		return true;
+	}
 	const bool keepClear = file.compare(0, 3, "fx/") == 0;
 	const std::string path = PathOf(file);
 	SDL_Surface *loaded = nullptr;
@@ -1144,6 +1210,13 @@ bool LoadImage(const std::string &file, const std::string &palette, HdImage &img
 		StorePixels(argb, keepClear, img);
 		SDL_FreeSurface(argb);
 	}
+	FinishLoad(file, palette, keepClear, img);
+	return true;
+}
+
+/** What LoadImage does once an image's pixels are stored: its reference palette, the clear rows left out, the marked shadow, the counts. */
+void FinishLoad(const std::string &file, const std::string &palette, bool keepClear, HdImage &img)
+{
 	if (!palette.empty()) {
 		std::vector<uint8_t> pal;
 		img.hasRef = ReadPackFile(palette, pal) && pal.size() >= img.ref.size();
@@ -1167,7 +1240,6 @@ bool LoadImage(const std::string &file, const std::string &palette, HdImage &img
 	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.shadowMask.size());
 	img.resident = true;
 	++LoadCount;
-	return true;
 }
 
 void ComputeReach(HdImage &img);
@@ -1298,6 +1370,154 @@ void ReadBox(const std::string &file, HdImage &img)
 	img.loH = h;
 }
 
+/** The pixels of the pack image ``file`` as 0xAARRGGBB, w x h: its loose file when there is one, else its archive entry (a layer of a composed frame). */
+bool DecodeArgb(const std::string &file, std::vector<uint32_t> &px, int &w, int &h)
+{
+	const std::string path = PathOf(file);
+	SDL_Surface *loaded = nullptr;
+	if (LooseAllowed(file) && FileExists(path)) {
+		loaded = LoadPng(path, nullptr);
+	} else {
+		const Archive *archive = nullptr;
+		Archive::Entry entry;
+		std::vector<uint8_t> bytes;
+		if (!ArchiveEntry(file, archive, entry) || !archive->Read(entry, bytes)) return false;
+		if (entry.codec == Archive::Img8) {
+			Img8Image pic;
+			if (!ParseImg8(bytes, pic)) return false;
+			w = static_cast<int>(pic.width);
+			h = static_cast<int>(pic.height);
+			px.resize(static_cast<size_t>(w) * h);
+			for (size_t i = 0; i < px.size(); ++i)
+				px[i] = pic.Colour(pic.indices[i]);
+			return true;
+		}
+		loaded = LoadPng(path, &bytes);
+	}
+	if (loaded == nullptr) return false;
+	SDL_Surface *argb = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_ARGB8888, 0);
+	SDL_FreeSurface(loaded);
+	if (argb == nullptr) return false;
+	w = argb->w;
+	h = argb->h;
+	px.resize(static_cast<size_t>(w) * h);
+	for (int y = 0; y < h; ++y)
+		std::memcpy(&px[static_cast<size_t>(y) * w], static_cast<const uint8_t *>(argb->pixels) + static_cast<size_t>(y) * argb->pitch, static_cast<size_t>(w) * 4);
+	SDL_FreeSurface(argb);
+	return true;
+}
+
+/** ``src`` laid over ``dst`` by its alpha (0xAARRGGBB, straight alpha): exactly ``src`` where it is opaque or nothing is under it. */
+uint32_t Over(uint32_t dst, uint32_t src)
+{
+	const uint32_t sa = src >> 24, da = dst >> 24;
+	if (sa == 0) return dst;
+	if (sa == 255 || da == 0) return src;
+	const uint32_t a = sa * 255 + da * (255 - sa); // (x 255)
+	const auto channel = [&](int shift) {
+		const uint32_t s = (src >> shift) & 0xFF, d = (dst >> shift) & 0xFF;
+		return std::min<uint32_t>(255, (s * sa * 255 + d * da * (255 - sa) + a / 2) / a);
+	};
+	return (std::min<uint32_t>(255, (a + 127) / 255) << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0);
+}
+
+/**
+ * The pixels of a composed hero frame (see "layers <dir>" in hd.hpp): the body and the layers of the items in its hands (LayersOf), each where
+ * its own box puts it ("hdbox", else the sprite's rectangle), laid over each other in the order their "hdlayer" chunks give ("<hand> <order>":
+ * the body is 0, a layer below 0 goes under it; without the chunk the weapon's is 1 and the shield's 2), at the body's resolution. The frame
+ * covers the union of their boxes (a box of its own where that is not the sprite's rectangle). The layers are made with the body held out
+ * (cut away where the body is in front of the item), so laying them over it is exact; their order only matters where they overlap each other.
+ */
+bool ComposeLayers(const std::string &file, HdImage &img)
+{
+	std::string body;
+	std::vector<std::string> layers;
+	if (!LayersOf(file, body, layers)) return false;
+	const int spriteW = img.spriteW > 0 ? img.spriteW : img.loW, spriteH = img.spriteH > 0 ? img.spriteH : img.loH;
+	if (spriteW <= 0 || spriteH <= 0) return false;
+	struct Piece {
+		std::vector<uint32_t> px;
+		int w = 0, h = 0;
+		int dx = 0, dy = 0, bw = 0, bh = 0; ///< the rectangle it covers, in original pixels relative to the sprite's top-left
+		int order = 0;
+		size_t index = 0;
+	};
+	std::vector<Piece> pieces(1 + layers.size());
+	for (size_t i = 0; i < pieces.size(); ++i) {
+		const std::string &name = i == 0 ? body : layers[i - 1];
+		Piece &p = pieces[i];
+		p.index = i;
+		if (!DecodeArgb(name, p.px, p.w, p.h) || p.w <= 0 || p.h <= 0) {
+			LogError("HD: can't load {} for {}", name, file);
+			if (i == 0) return false;
+			p.w = p.h = 0;
+			continue;
+		}
+		HdImage box;
+		box.loW = spriteW;
+		box.loH = spriteH;
+		ReadBox(name, box);
+		p.dx = box.boxDx;
+		p.dy = box.boxDy;
+		p.bw = box.loW;
+		p.bh = box.loH;
+		if (i == 0) continue;
+		p.order = static_cast<int>(i);
+		std::istringstream words(PackText(name, "hdlayer"));
+		std::string hand;
+		int order = 0;
+		if (words >> hand >> order) p.order = order;
+	}
+	pieces.erase(std::remove_if(pieces.begin(), pieces.end(), [](const Piece &p) { return p.w == 0; }), pieces.end());
+	std::stable_sort(pieces.begin(), pieces.end(), [](const Piece &a, const Piece &b) { return a.order != b.order ? a.order < b.order : a.index < b.index; });
+	const Piece &b = *std::find_if(pieces.begin(), pieces.end(), [](const Piece &p) { return p.index == 0; });
+	int x0 = b.dx, y0 = b.dy, x1 = b.dx + b.bw, y1 = b.dy + b.bh;
+	for (const Piece &p : pieces) {
+		x0 = std::min(x0, p.dx);
+		y0 = std::min(y0, p.dy);
+		x1 = std::max(x1, p.dx + p.bw);
+		y1 = std::max(y1, p.dy + p.bh);
+	}
+	const double fx = static_cast<double>(b.w) / b.bw, fy = static_cast<double>(b.h) / b.bh; // HD pixels per original pixel: the body's
+	const int w = static_cast<int>(std::lround((x1 - x0) * fx)), h = static_cast<int>(std::lround((y1 - y0) * fy));
+	if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return false;
+	std::vector<uint32_t> out(static_cast<size_t>(w) * h, 0U);
+	std::vector<int> cols(w), rows(h);
+	for (const Piece &p : pieces) {
+		// which of the piece's pixels each output pixel shows (its centre, in original pixels, into the piece's rectangle), -1 outside it
+		for (int x = 0; x < w; ++x) {
+			const double u = x0 + (x + 0.5) / fx - p.dx;
+			const int c = static_cast<int>(std::floor(u * p.w / p.bw));
+			cols[x] = u >= 0 && c >= 0 && c < p.w ? c : -1;
+		}
+		for (int y = 0; y < h; ++y) {
+			const double v = y0 + (y + 0.5) / fy - p.dy;
+			const int r = static_cast<int>(std::floor(v * p.h / p.bh));
+			rows[y] = v >= 0 && r >= 0 && r < p.h ? r : -1;
+		}
+		for (int y = 0; y < h; ++y) {
+			if (rows[y] < 0) continue;
+			const uint32_t *src = &p.px[static_cast<size_t>(rows[y]) * p.w];
+			uint32_t *dst = &out[static_cast<size_t>(y) * w];
+			for (int x = 0; x < w; ++x)
+				if (cols[x] >= 0) dst[x] = Over(dst[x], src[cols[x]]);
+		}
+	}
+	SDL_Surface *argb = SDL_CreateRGBSurfaceWithFormatFrom(out.data(), w, h, 32, w * 4, SDL_PIXELFORMAT_ARGB8888);
+	if (argb == nullptr) return false;
+	img.w = w;
+	img.h = h;
+	StorePixels(argb, false, img);
+	SDL_FreeSurface(argb);
+	img.boxed = x0 != 0 || y0 != 0 || x1 != spriteW || y1 != spriteH;
+	img.boxDx = img.boxed ? x0 : 0;
+	img.boxDy = img.boxed ? y0 : 0;
+	img.loW = x1 - x0;
+	img.loH = y1 - y0;
+	++ComposedLoads;
+	return true;
+}
+
 /** The pixels of an image that were let go, loaded again (the file may have changed since; what it covers stays as first read). */
 bool Reload(uint32_t id)
 {
@@ -1312,8 +1532,8 @@ bool Reload(uint32_t id)
 HdImage DescribeImage(const std::string &file, const std::string &palette, int loW, int loH)
 {
 	HdImage img;
-	img.loW = loW;
-	img.loH = loH;
+	img.loW = img.spriteW = loW; // (before the load: a composed frame's box is worked out over the sprite's own rectangle)
+	img.loH = img.spriteH = loH;
 	img.file = file;
 	const auto key = PaletteKeys.emplace(palette, static_cast<uint32_t>(PaletteKeys.size()));
 	img.palette = key.first->second;
@@ -1325,7 +1545,7 @@ HdImage DescribeImage(const std::string &file, const std::string &palette, int l
 		img.figure = img.figure || held || file.rfind(figure, 0) == 0;
 	img.monster = file.rfind("sprite/monsters/", 0) == 0;
 	img.font = file.rfind("sprite/fonts/", 0) == 0;
-	if (file.compare(0, 7, "sprite/") == 0 || held) ReadBox(file, img);
+	if (file.compare(0, 7, "sprite/") == 0 || (held && !LayeredFile(file))) ReadBox(file, img); // (a composed frame's box is its layers')
 	img.lastUse = UseClock.load(std::memory_order_relaxed);
 	return img;
 }
@@ -1504,6 +1724,8 @@ struct Decoder {
 			file = img.file;
 			loaded.loW = img.loW;
 			loaded.loH = img.loH;
+			loaded.spriteW = img.spriteW;
+			loaded.spriteH = img.spriteH;
 			loaded.boxed = img.boxed;
 			loaded.boxDx = img.boxDx;
 			loaded.boxDy = img.boxDy;
@@ -4839,6 +5061,7 @@ void Init()
 	std::string line;
 	std::string held;
 	std::string pairs;
+	std::string layers;
 	FreeSilhouette = false;
 	PixelShading = false;
 	PackIcons.clear();
@@ -4906,6 +5129,8 @@ void Init()
 			words >> held;
 		} else if (kind == "pairs") {
 			words >> pairs;
+		} else if (kind == "layers") {
+			words >> layers;
 		}
 	}
 	Scale = std::clamp(Scale, 1, 8);
@@ -4939,12 +5164,17 @@ void Init()
 		PairFolder.rel.clear();
 		PairFolder.kits.clear();
 		PairFolder.kitCount = 0;
+		LayerFolder.dir.clear();
+		LayerFolder.rel.clear();
+		LayerFolder.kits.clear();
+		LayerFolder.kitCount = 0;
 		HeldBy.clear();
 		++HeldGeneration;
 	}
 	HeldPalette.clear();
 	LoadHeroArt(HeldFolder, held, "DEVILUTIONX_HD_HELD");
 	LoadHeroArt(PairFolder, pairs, "DEVILUTIONX_HD_PAIRS");
+	LoadHeroArt(LayerFolder, layers, "DEVILUTIONX_HD_LAYERS");
 	if (const char *dump = std::getenv("DEVILUTIONX_HD_DUMP"); dump != nullptr) {
 		DumpDir = dump;
 		const char *every = std::getenv("DEVILUTIONX_HD_DUMP_EVERY");
@@ -5267,6 +5497,20 @@ std::vector<std::string> HeldFoldersFor(HeldPiece weapon, HeldPiece shield)
 		for (const std::string &w : weapons)
 			if (HeldFolder.kits.count(w) != 0) folders.push_back(HeldFolder.prefix + w);
 	}
+	// Then the body with a layer for each hand ("layers <dir>"): the item's own (the unique's, then its picture's) where the level shows it,
+	// else the set's generic item ("_weapon", "_shield"). A frame without any of them is the set's art as it is (ComposeLayers, LayersOf)
+	if (!LayerFolder.kits.empty() && level >= HeroArt::ScaledUp) {
+		const auto keys = [](const std::vector<std::string> &own, const char *generic) {
+			std::string list;
+			for (const std::string &key : own)
+				if (LayerFolder.kits.count(key) != 0) list += (list.empty() ? "" : ",") + key;
+			if (LayerFolder.kits.count(generic) != 0) list += (list.empty() ? "" : ",") + std::string(generic);
+			return list.empty() ? std::string("-") : list;
+		};
+		const std::string w = keys(level >= HeroArt::UniqueWeapons ? weapons : std::vector<std::string> {}, "_weapon");
+		const std::string s = keys(level >= HeroArt::UniqueWeaponsAndShields ? names(shield) : std::vector<std::string> {}, "_shield");
+		if (w != "-" || s != "-") folders.push_back("layered/" + w + "/" + s);
+	}
 	return folders;
 }
 
@@ -5286,7 +5530,7 @@ const HeldChoice *HeldChoiceOf(std::vector<std::string> folders)
 
 HeldItem::HeldItem(const void *who, HeldPiece weapon, HeldPiece shield)
 {
-	if (!Active || who == nullptr || (HeldFolder.kits.empty() && PairFolder.kits.empty())) return;
+	if (!Active || who == nullptr || (HeldFolder.kits.empty() && PairFolder.kits.empty() && LayerFolder.kits.empty())) return;
 	std::vector<std::string> folders = HeldFoldersFor(weapon, shield); // where to look, most specific first; none: the set's art, as before
 	const std::lock_guard<std::mutex> lock(ImagesMutex);
 	const HeldChoice *choice = HeldChoiceOf(std::move(folders));
@@ -5331,6 +5575,9 @@ HeldUse Held()
 	use.kits = HeldFolder.kitCount;
 	use.pairs = static_cast<uint32_t>(PairFolder.kits.size());
 	use.pairKits = PairFolder.kitCount;
+	use.layers = static_cast<uint32_t>(LayerFolder.kits.size());
+	use.layerKits = LayerFolder.kitCount;
+	use.composed = ComposedLoads;
 	for (const auto &[key, entry] : Sprites)
 		use.frames += entry.heldImage != 0 && entry.heldGeneration == HeldGeneration ? 1 : 0; // (of this pack)
 	return use;
@@ -5369,7 +5616,7 @@ HeroArt GetHeroArt()
 void PreloadHeroArt(HeldPiece weapon, HeldPiece shield, const std::vector<ClxSpriteSheet> &sheets)
 {
 	if (!Active || !ShowHd() || sheets.empty()) return;
-	const bool anyHeld = !HeldFolder.kits.empty() || !PairFolder.kits.empty();
+	const bool anyHeld = !HeldFolder.kits.empty() || !PairFolder.kits.empty() || !LayerFolder.kits.empty();
 	std::vector<std::string> folders = anyHeld ? HeldFoldersFor(weapon, shield) : std::vector<std::string> {};
 	std::vector<AheadFile> files;
 	{
@@ -6276,6 +6523,8 @@ void LoadAhead(const std::vector<AheadFile> &files)
 			item.palette = std::move(palette);
 			item.img.loW = Images[id].loW;
 			item.img.loH = Images[id].loH;
+			item.img.spriteW = Images[id].spriteW;
+			item.img.spriteH = Images[id].spriteH;
 			item.img.boxed = Images[id].boxed;
 			item.img.boxDx = Images[id].boxDx;
 			item.img.boxDy = Images[id].boxDy;
