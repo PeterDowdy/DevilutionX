@@ -3983,5 +3983,108 @@ TEST(HdTest, DrawPackIconCompositesCrisplyAndFallsBackWhenMissing)
 	fs::remove_all(pack);
 }
 
+TEST(HdTest, NormalDecodeAndHemisphereReconstruction)
+{
+	// Flat floor: R=128, G=128 -> Nx~0, Ny~0, Nz~1, roughness=0.88
+	const hd::DecodedNormal floor = hd::DecodeNormalRoughness(128, 128, 224);
+	EXPECT_NEAR(floor.nx, 0.0f, 0.01f);
+	EXPECT_NEAR(floor.ny, 0.0f, 0.01f);
+	EXPECT_NEAR(floor.nz, 1.0f, 0.01f);
+	EXPECT_NEAR(floor.roughness, 224.0f / 255.0f, 0.005f);
+
+	// NW wall facing SE (+X): R=255, G=128 -> Nx~1, Ny~0, Nz~0
+	const hd::DecodedNormal nwWall = hd::DecodeNormalRoughness(255, 128, 200);
+	EXPECT_NEAR(nwWall.nx, 1.0f, 0.01f);
+	EXPECT_NEAR(nwWall.ny, 0.0f, 0.01f);
+	EXPECT_NEAR(nwWall.nz, 0.0f, 0.05f);
+
+	// NE wall facing SW (+Y): R=128, G=255 -> Nx~0, Ny~1, Nz~0
+	const hd::DecodedNormal neWall = hd::DecodeNormalRoughness(128, 255, 100);
+	EXPECT_NEAR(neWall.nx, 0.0f, 0.01f);
+	EXPECT_NEAR(neWall.ny, 1.0f, 0.01f);
+	EXPECT_NEAR(neWall.nz, 0.0f, 0.05f);
+
+	// Out-of-unit-disk corner (255, 255) clamps cleanly to unit length with Nz = 0
+	const hd::DecodedNormal corner = hd::DecodeNormalRoughness(255, 255, 50);
+	EXPECT_NEAR(corner.nx * corner.nx + corner.ny * corner.ny + corner.nz * corner.nz, 1.0f, 1e-4f);
+	EXPECT_NEAR(corner.nz, 0.0f, 1e-4f);
+}
+
+TEST(HdTest, NormalShadingDiffuseSpecularAndDarkEnvelope)
+{
+	hd::DynamicLight cyanLight;
+	cyanLight.wx = 12.0f;
+	cyanLight.wy = 10.0f;
+	cyanLight.wz = 1.0f;
+	cyanLight.radius = 6.0f;
+	cyanLight.r = 0.25f;
+	cyanLight.g = 0.70f;
+	cyanLight.b = 1.00f;
+	cyanLight.intensity = 1.6f;
+	const float vis = 1.0f;
+
+	// Surface facing the light (+X) vs facing away (-X)
+	const hd::DecodedNormal facing { 1.0f, 0.0f, 0.0f, 0.85f };
+	const hd::DecodedNormal away { -1.0f, 0.0f, 0.0f, 0.85f };
+	const uint32_t litFacing = hd::ShadeNormalPixel(180, 180, 180, facing, 10.0f, 10.0f, 0.5f, 2.0f, &cyanLight, &vis, 1);
+	const uint32_t litAway = hd::ShadeNormalPixel(180, 180, 180, away, 10.0f, 10.0f, 0.5f, 2.0f, &cyanLight, &vis, 1);
+	const uint32_t bFacing = litFacing & 0xFF;
+	const uint32_t rFacing = (litFacing >> 16) & 0xFF;
+	const uint32_t bAway = litAway & 0xFF;
+	EXPECT_GT(bFacing, bAway + 40U) << "facing normal must be much brighter than away normal";
+	EXPECT_GT(bFacing, rFacing + 25U) << "cyan light must tint blue > red";
+
+	// Metallic steel (low roughness) produces stronger specular highlight than dead-matte stone at half-vector alignment
+	const hd::DecodedNormal steel { 0.65f, 0.45f, 0.61f, 0.20f };
+	const hd::DecodedNormal matte { 0.65f, 0.45f, 0.61f, 0.92f };
+	const uint32_t litSteel = hd::ShadeNormalPixel(160, 160, 160, steel, 10.5f, 10.0f, 0.5f, 2.0f, &cyanLight, &vis, 1);
+	const uint32_t litMatte = hd::ShadeNormalPixel(160, 160, 160, matte, 10.5f, 10.0f, 0.5f, 2.0f, &cyanLight, &vis, 1);
+	EXPECT_GT((litSteel & 0xFF), (litMatte & 0xFF)) << "polished steel must show specular boost over matte stone";
+
+	// Fog of war envelope: dLight == 15 stays strictly pitch black
+	const uint32_t unlit = hd::ShadeNormalPixel(220, 220, 220, facing, 10.0f, 10.0f, 0.5f, 15.0f, &cyanLight, &vis, 1);
+	EXPECT_EQ(unlit & 0x00FFFFFFU, 0U) << "dLight == 15 must remain pitch black";
+}
+
+TEST(HdTest, Tier2DdaWallOcclusionBlocksBleedAndLightsFrontFace)
+{
+	// 10x10 room with a solid dividing wall at x == 5 (all y)
+	constexpr int W = 10;
+	constexpr int H = 10;
+	std::array<uint8_t, W * H> solid {};
+	for (int y = 0; y < H; ++y)
+		solid[y * W + 5] = 1;
+
+	// Light at (3.5, 5.5) on left side of wall
+	// Open corridor on same side -> visible (1.0)
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(solid.data(), W, H, 3.5f, 5.5f, 4.5f, 5.5f), 1.0f);
+	// Corridor-facing wall face itself (5.5, 5.5) -> visible (1.0) so front of wall is lit
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(solid.data(), W, H, 3.5f, 5.5f, 5.5f, 5.5f), 1.0f);
+	// Room behind solid wall (6.5, 5.5) -> strictly blocked (0.0, zero bleed!)
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(solid.data(), W, H, 3.5f, 5.5f, 6.5f, 5.5f), 0.0f);
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(solid.data(), W, H, 3.5f, 5.5f, 7.5f, 6.5f), 0.0f);
+
+	// Diagonal corner pinch: two solid walls touching at corner must block diagonal ray
+	std::array<uint8_t, W * H> corner {};
+	corner[4 * W + 5] = 1;
+	corner[5 * W + 4] = 1;
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(corner.data(), W, H, 4.5f, 4.5f, 5.5f, 5.5f), 0.0f);
+}
+
+TEST(HdTest, Tier1ShadowProjectionDirectionAndLengthClamp)
+{
+	// Light to the NW of foot (fx=10, fy=10, lx=8, ly=10, lz=1.0) -> shadow stretches toward +tx (SE: +dx, +dy)
+	float dsx = 0.0f, dsy = 0.0f;
+	hd::ProjectShadowPoint(10.0f, 10.0f, 8.0f, 10.0f, 1.0f, 1.0f, dsx, dsy);
+	EXPECT_GT(dsx, 0.0f);
+	EXPECT_GT(dsy, 0.0f);
+
+	// Low fireball far away must clamp shadow length factor <= 1.8 (max |dsx| <= 1.8 * 32 = 57.6 at h=1)
+	float dsxFar = 0.0f, dsyFar = 0.0f;
+	hd::ProjectShadowPoint(10.0f, 10.0f, 0.0f, 10.0f, 0.2f, 1.0f, dsxFar, dsyFar);
+	EXPECT_LE(std::abs(dsxFar), 58.0f);
+	EXPECT_LE(std::abs(dsyFar), 29.0f);
+}
+
 } // namespace
 } // namespace devilution

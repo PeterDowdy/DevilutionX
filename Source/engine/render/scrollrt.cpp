@@ -472,6 +472,10 @@ void DrawPlayer(const Surface &out, const Player &player, Point tilePosition, Po
 	const ClxSprite sprite = player.currentSprite();
 	const Point spriteBufferPosition = targetBufferPosition + player.getRenderingOffset(sprite);
 	const hd::HeldItem held = HdHeldItem(player); // the art of the weapon the hero holds, where the HD pack has it
+	const Displacement walkOff = player.isWalking() ? GetOffsetForWalking(player.AnimInfo, player._pdir) : Displacement {};
+	const float footWx = static_cast<float>(tilePosition.x) + 0.5f + static_cast<float>(walkOff.deltaX) / 64.0f + static_cast<float>(walkOff.deltaY) / 32.0f;
+	const float footWy = static_cast<float>(tilePosition.y) + 0.5f - static_cast<float>(walkOff.deltaX) / 64.0f + static_cast<float>(walkOff.deltaY) / 32.0f;
+	const hd::ShadowCasterScope hdCaster(footWx, footWy, targetBufferPosition.x + walkOff.deltaX + TILE_WIDTH / 2, targetBufferPosition.y + walkOff.deltaY - TILE_HEIGHT / 2);
 
 	const bool wantOutline = &player == PlayerUnderCursor;
 	const uint8_t outlineColor = wantOutline ? GetPlayerOutlineColor(player.getId()) : 0;
@@ -843,6 +847,9 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 	const Displacement offset = monster.getRenderingOffset(sprite);
 
 	const Point monsterRenderPosition = targetBufferPosition + offset;
+	const float footWx = static_cast<float>(tilePosition.x) + 0.5f + static_cast<float>(offset.deltaX + CalculateSpriteTileCenterX(sprite.width())) / 64.0f + static_cast<float>(offset.deltaY) / 32.0f;
+	const float footWy = static_cast<float>(tilePosition.y) + 0.5f - static_cast<float>(offset.deltaX + CalculateSpriteTileCenterX(sprite.width())) / 64.0f + static_cast<float>(offset.deltaY) / 32.0f;
+	const hd::ShadowCasterScope hdCaster(footWx, footWy, monsterRenderPosition.x + sprite.width() / 2, monsterRenderPosition.y - TILE_HEIGHT / 2);
 	const bool wantOutline = mi == pcursmonst;
 	const uint8_t *uniqueTrn = monster.isUnique() ? monster.uniqueMonsterTRN.get() : nullptr;
 	const hd::OutlineScope hdOutline(out, sprite, wantOutline, OutlineColorsMonster, /*skipShadow=*/true, uniqueTrn);
@@ -1310,6 +1317,263 @@ void CalcFirstTilePosition(Point &position, Displacement &offset)
  * @param position First tile of view in dPiece coordinate
  * @param offset Amount to offset the rendering in screen space
  */
+void GatherHdDynamicLighting(Point firstTile, Displacement offset)
+{
+	static uint32_t frameTick = 0;
+	++frameTick;
+	hd::SetDynamicLighting(*GetOptions().Graphics.dynamicLighting);
+	const bool isTown = leveltype == DTYPE_TOWN;
+	hd::SetViewTransform(firstTile, offset, isTown, frameTick);
+	if (!hd::Enabled() || !hd::GetDynamicLighting() || isTown) {
+		hd::SetDynamicLights(nullptr, 0);
+		return;
+	}
+
+	static std::array<uint8_t, MAXDUNX * MAXDUNY> solidBuf;
+	static std::array<uint8_t, MAXDUNX * MAXDUNY> lightBuf;
+	for (int y = 0; y < MAXDUNY; ++y) {
+		for (int x = 0; x < MAXDUNX; ++x) {
+			const size_t idx = static_cast<size_t>(y) * MAXDUNX + x;
+			solidBuf[idx] = TileHasAny({ x, y }, TileProperties::BlockLight) ? 1 : 0;
+			lightBuf[idx] = static_cast<uint8_t>(std::clamp<int>(dLight[x][y], 0, 15));
+		}
+	}
+	hd::SetOcclusionGrid(solidBuf.data(), MAXDUNX, MAXDUNY);
+	hd::SetDungeonLightGrid(lightBuf.data(), MAXDUNX, MAXDUNY);
+
+	std::array<bool, MAXLIGHTS> claimed {};
+	std::vector<hd::DynamicLight> dynLights;
+	dynLights.reserve(32);
+
+	auto nudgeOutOfWall = [](Point tile, float &wx, float &wy) {
+		if (!InDungeonBounds(tile) || !TileHasAny(tile, TileProperties::BlockLight)) return;
+		constexpr Displacement dirs[4] = { { 1, 0 }, { 0, 1 }, { -1, 0 }, { 0, -1 } };
+		for (const Displacement &d : dirs) {
+			const Point n = tile + d;
+			if (InDungeonBounds(n) && !TileHasAny(n, TileProperties::BlockLight)) {
+				wx += static_cast<float>(d.deltaX) * 0.42f;
+				wy += static_cast<float>(d.deltaY) * 0.42f;
+				return;
+			}
+		}
+	};
+
+	// 1. Active players on this level (warm neutral lantern)
+	for (const Player &player : Players) {
+		if (!player.plractive || !player.isOnActiveLevel()) continue;
+		float wx = static_cast<float>(player.position.tile.x) + 0.5f;
+		float wy = static_cast<float>(player.position.tile.y) + 0.5f;
+		float rad = static_cast<float>(std::clamp<int>(player._pLightRad, 4, 14));
+		if (player.lightId >= 0 && player.lightId < MAXLIGHTS) {
+			claimed[player.lightId] = true;
+			const Light &l = Lights[player.lightId];
+			if (!l.isInvalid) {
+				wx = static_cast<float>(l.position.tile.x) + 0.5f + static_cast<float>(l.position.offset.deltaX) / 8.0f;
+				wy = static_cast<float>(l.position.tile.y) + 0.5f + static_cast<float>(l.position.offset.deltaY) / 8.0f;
+				if (l.radius > 0) rad = std::max(rad, static_cast<float>(l.radius));
+			}
+		}
+		hd::DynamicLight dl;
+		dl.wx = wx + 0.35f;
+		dl.wy = wy + 0.35f;
+		dl.wz = 1.15f;
+		dl.radius = std::max(rad, 6.0f);
+		dl.r = 1.00f;
+		dl.g = 0.85f;
+		dl.b = 0.64f;
+		dl.intensity = 1.18f;
+		dl.flags = hd::LightFlagWallShadow | hd::LightFlagSpriteShadow | hd::LightFlagFlicker;
+		dl.id = 0x1000U + player.getId();
+		dynLights.push_back(dl);
+	}
+
+	// 2. Active light-emitting objects (torches, braziers, candles, shrines)
+	for (int i = 0; i < ActiveObjectCount; ++i) {
+		const int oi = ActiveObjects[i];
+		const Object &obj = Objects[oi];
+		if (obj._olid < 0 || obj._olid >= MAXLIGHTS) continue;
+		const Light &l = Lights[obj._olid];
+		if (l.isInvalid || l.radius == 0) continue;
+		claimed[obj._olid] = true;
+		float wx = static_cast<float>(obj.position.x) + 0.5f;
+		float wy = static_cast<float>(obj.position.y) + 0.5f;
+		nudgeOutOfWall(obj.position, wx, wy);
+		hd::DynamicLight dl;
+		dl.wx = wx;
+		dl.wy = wy;
+		dl.radius = std::max(static_cast<float>(l.radius), 5.5f);
+		if (obj.IsShrine() || IsAnyOf(obj._otype, OBJ_CAULDRON, OBJ_BLOODFTN, OBJ_PURIFYINGFTN, OBJ_MURKYFTN, OBJ_TEARFTN)) {
+			dl.wz = 1.05f;
+			dl.r = 1.00f;
+			dl.g = 0.94f;
+			dl.b = 0.68f;
+			dl.intensity = 1.45f;
+		} else {
+			dl.wz = 1.45f;
+			dl.r = 1.00f;
+			dl.g = 0.58f;
+			dl.b = 0.22f;
+			dl.intensity = 1.65f;
+		}
+		dl.flags = hd::LightFlagWallShadow | hd::LightFlagSpriteShadow | hd::LightFlagFlicker | hd::LightFlagStatic;
+		dl.id = 0x2000U + static_cast<uint32_t>(oi);
+		dynLights.push_back(dl);
+	}
+
+	// 3. Active light-emitting missiles (fire, lightning, holy, portals)
+	uint32_t missileSeq = 0;
+	for (const Missile &m : Missiles) {
+		++missileSeq;
+		if (m._miDelFlag) continue;
+		float r = 0.0f, g = 0.0f, b = 0.0f, wz = 0.90f, rad = 5.0f, inten = 1.35f;
+		uint8_t flags = hd::LightFlagWallShadow | hd::LightFlagSpriteShadow | hd::LightFlagFlicker;
+		bool matched = true;
+		switch (m._mitype) {
+		case MissileID::Firebolt:
+		case MissileID::Fireball:
+		case MissileID::FireWall:
+		case MissileID::FlameWave:
+		case MissileID::Inferno:
+		case MissileID::Apocalypse:
+		case MissileID::ApocalypseBoom:
+		case MissileID::DiabloApocalypse:
+		case MissileID::DiabloApocalypseBoom:
+		case MissileID::MagmaBall:
+		case MissileID::MagmaBallExplosion:
+		case MissileID::FireArrow:
+		case MissileID::Guardian:
+		case MissileID::Elemental:
+		case MissileID::Immolation:
+		case MissileID::FireballBow:
+			r = 1.00f;
+			g = 0.38f;
+			b = 0.08f;
+			wz = 0.85f;
+			rad = 6.0f;
+			inten = 1.55f;
+			break;
+		case MissileID::Lightning:
+		case MissileID::ChainLightning:
+		case MissileID::ThinLightning:
+		case MissileID::ChargedBolt:
+		case MissileID::Nova:
+		case MissileID::NovaBall:
+		case MissileID::LightningWall:
+		case MissileID::LightningArrow:
+			r = 0.32f;
+			g = 0.68f;
+			b = 1.00f;
+			wz = 0.90f;
+			rad = 6.5f;
+			inten = 1.65f;
+			break;
+		case MissileID::HolyBolt:
+		case MissileID::FlashBottom:
+		case MissileID::FlashTop:
+		case MissileID::Healing:
+		case MissileID::HealOther:
+		case MissileID::ResurrectBeam:
+			r = 1.00f;
+			g = 0.94f;
+			b = 0.68f;
+			wz = 0.95f;
+			rad = 5.5f;
+			inten = 1.35f;
+			break;
+		case MissileID::TownPortal:
+			r = 0.24f;
+			g = 0.58f;
+			b = 1.00f;
+			wz = 1.10f;
+			rad = 6.5f;
+			inten = 1.45f;
+			flags |= hd::LightFlagStatic;
+			break;
+		case MissileID::RedPortal:
+			r = 1.00f;
+			g = 0.18f;
+			b = 0.14f;
+			wz = 1.10f;
+			rad = 6.5f;
+			inten = 1.45f;
+			flags |= hd::LightFlagStatic;
+			break;
+		default:
+			matched = false;
+			break;
+		}
+		if (!matched && (m._mlid < 0 || m._mlid >= MAXLIGHTS)) continue;
+		if (m._mlid >= 0 && m._mlid < MAXLIGHTS) {
+			claimed[m._mlid] = true;
+			if (!matched) {
+				r = 1.00f;
+				g = 0.72f;
+				b = 0.38f;
+				rad = std::max(4.0f, static_cast<float>(Lights[m._mlid].radius));
+			}
+		}
+		hd::DynamicLight dl;
+		dl.wx = static_cast<float>(m.position.tile.x) + 0.5f + static_cast<float>(m.position.offset.deltaX) / 64.0f + static_cast<float>(m.position.offset.deltaY) / 32.0f;
+		dl.wy = static_cast<float>(m.position.tile.y) + 0.5f - static_cast<float>(m.position.offset.deltaX) / 64.0f + static_cast<float>(m.position.offset.deltaY) / 32.0f;
+		dl.wz = wz;
+		dl.radius = rad;
+		dl.r = r;
+		dl.g = g;
+		dl.b = b;
+		dl.intensity = inten;
+		dl.flags = flags;
+		dl.id = 0x3000U + missileSeq;
+		dynLights.push_back(dl);
+	}
+
+	// 4. Glowing monsters (MonsterLight / UniqueMonsterLight)
+	for (size_t i = 0; i < ActiveMonsterCount; ++i) {
+		const int mi = ActiveMonsters[i];
+		const Monster &mon = Monsters[mi];
+		if (mon.lightId < 0 || mon.lightId >= MAXLIGHTS) continue;
+		const Light &l = Lights[mon.lightId];
+		if (l.isInvalid || l.radius == 0) continue;
+		claimed[mon.lightId] = true;
+		hd::DynamicLight dl;
+		dl.wx = static_cast<float>(mon.position.tile.x) + 0.5f;
+		dl.wy = static_cast<float>(mon.position.tile.y) + 0.5f;
+		dl.wz = 0.90f;
+		dl.radius = std::max(3.5f, static_cast<float>(l.radius));
+		dl.r = 1.00f;
+		dl.g = 0.30f;
+		dl.b = 0.12f;
+		dl.intensity = 1.15f;
+		dl.flags = hd::LightFlagWallShadow | hd::LightFlagSpriteShadow | hd::LightFlagFlicker;
+		dl.id = 0x4000U + static_cast<uint32_t>(mi);
+		dynLights.push_back(dl);
+	}
+
+	// 5. Any remaining active engine Lights[] entries
+	for (int i = 0; i < ActiveLightCount; ++i) {
+		const int li = ActiveLights[i];
+		if (li < 0 || li >= MAXLIGHTS || claimed[li]) continue;
+		const Light &l = Lights[li];
+		if (l.isInvalid || l.radius == 0) continue;
+		float wx = static_cast<float>(l.position.tile.x) + 0.5f + static_cast<float>(l.position.offset.deltaX) / 8.0f;
+		float wy = static_cast<float>(l.position.tile.y) + 0.5f + static_cast<float>(l.position.offset.deltaY) / 8.0f;
+		nudgeOutOfWall(l.position.tile, wx, wy);
+		hd::DynamicLight dl;
+		dl.wx = wx;
+		dl.wy = wy;
+		dl.wz = 1.25f;
+		dl.radius = std::max(4.0f, static_cast<float>(l.radius));
+		dl.r = 1.00f;
+		dl.g = 0.62f;
+		dl.b = 0.28f;
+		dl.intensity = 1.15f;
+		dl.flags = hd::LightFlagWallShadow | hd::LightFlagSpriteShadow | hd::LightFlagFlicker;
+		dl.id = 0x5000U + static_cast<uint32_t>(li);
+		dynLights.push_back(dl);
+	}
+
+	hd::SetDynamicLights(dynLights.data(), dynLights.size());
+}
+
 void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 {
 	// Limit rendering to the view area
@@ -1331,6 +1595,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	hd::SetLightTables(LightTables[0].data(), sizeof(LightTables));
 	const PaletteRange cycled = CycledColors(leveltype);
 	hd::SetCycledColors(cycled.first, cycled.last);
+	GatherHdDynamicLighting(position, offset);
 
 	// Draw areas moving in and out of the screen
 	if (MyPlayer->isWalking()) {
@@ -1367,7 +1632,10 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	    out.at(0, 0), out.pitch(), LightTables, FullyLitLightTable, FullyDarkLightTable,
 	    dLight, MicroTileLen);
 
-	DrawFloor(out, lightmap, position, Point {} + offset, rows, columns);
+	{
+		const hd::FloorPassScope floorPass;
+		DrawFloor(out, lightmap, position, Point {} + offset, rows, columns);
+	}
 	DrawTileContent(out, lightmap, position, Point {} + offset, rows, columns);
 	DrawOOB(out, lightmap, position, Point {} + offset, rows, columns);
 
