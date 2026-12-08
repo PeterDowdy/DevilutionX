@@ -56,7 +56,7 @@ const uint16_t L4UpList[] = { 81, 82, 89 };
 /** Specifies the dungeon piece IDs which constitute stairways leading down from hell. */
 const uint16_t L4DownList[] = { 119, 129, 130, 131, 132 };
 /** Specifies the dungeon piece IDs which constitute stairways leading up to town from hell. */
-const uint16_t L4TWarpUpList[] = { 420, 421, 428 };
+const uint16_t L4TWarpUpList[] = { 428, 429, 430, 431, 433, 438 };
 /** Specifies the dungeon piece IDs which constitute stairways leading down to Diablo from hell. */
 const uint16_t L4PentaList[] = { 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 381, 382, 383 };
 const uint16_t L5TWarpUpList[] = { 171, 172, 173, 174, 175, 176, 177, 178, 183 };
@@ -235,7 +235,7 @@ void InitL4Triggers()
 				numtrigs++;
 			}
 
-			if (dPiece[i][j] == 421) {
+			if (dPiece[i][j] == 428) {
 				trigs[numtrigs].position = { i, j };
 				trigs[numtrigs]._tmsg = WM_DIABTWARPUP;
 				trigs[numtrigs]._tlvl = 0;

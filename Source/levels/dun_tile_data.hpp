@@ -206,6 +206,7 @@ constexpr bool IsTileLit(Point position)
 	return HasAnyOf(SOLData[dPiece[coords.x][coords.y]], property);
 }
 
+void ApplyLevelSOLDataFixes(dungeon_type type);
 std::expected<void, std::string> LoadLevelSOLData();
 void SetDungeonMicros(std::unique_ptr<std::byte[]> &dungeonCels, uint_fast8_t &microTileLen);
 

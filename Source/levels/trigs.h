@@ -38,6 +38,7 @@ void InitSChambTriggers();
 void InitPWaterTriggers();
 void InitVPTriggers();
 void Freeupstairs();
+bool ForceL4Trig();
 void CheckTrigForce();
 void CheckTriggers();
 

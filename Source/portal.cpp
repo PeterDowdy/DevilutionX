@@ -5,11 +5,13 @@
  */
 #include "portal.h"
 
+#include "levels/trigs.h"
 #include "lighting.h"
 #include "missiles.h"
 #include "multi.h"
 #include "player.h"
 #include "tables/misdat.h"
+#include "utils/algorithm/container.hpp"
 
 namespace devilution {
 
@@ -77,6 +79,26 @@ void SyncPortals()
 				lvl = setlvlnum;
 			if (Portals[i].level == lvl && Portals[i].setlvl == setlevel)
 				AddPortalMissile(player, Portals[i].position, true);
+		}
+	}
+
+	// Spawn a looping red portal in the center of the Hell L13 town warp chalk circle (dPiece == 428).
+	if (!setlevel && currlevel == 13) {
+		for (int i = 0; i < numtrigs; i++) {
+			if (trigs[i]._tmsg == WM_DIABTWARPUP) {
+				const bool alreadySpawned = c_any_of(Missiles, [&](const Missile &m) {
+					return m._mitype == MissileID::RedPortal && m.position.tile == trigs[i].position;
+				});
+				if (!alreadySpawned) {
+					auto *missile = AddMissile(trigs[i].position, trigs[i].position, Direction::South, MissileID::RedPortal, TARGET_MONSTERS, *MyPlayer, 0, 0, /*parent=*/nullptr, SfxID::None);
+					if (missile != nullptr) {
+						missile->duration = 1;
+						missile->setFrameGroup<RedPortalFrame>(RedPortalFrame::Idle);
+						missile->_mlid = AddLight(missile->position.tile, 15);
+					}
+				}
+				break;
+			}
 		}
 	}
 }

@@ -1,11 +1,19 @@
 #include "levels/tile_properties.hpp"
 
+#include <cstring>
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "control/control.hpp"
+#include "cursor.h"
 #include "levels/dun_tile.hpp"
+#include "levels/dun_tile_data.hpp"
 #include "levels/gendung.h"
+#include "levels/trigs.h"
+#include "missiles.h"
 #include "objects.h"
+#include "quests.h"
 #include "tables/objdat.h"
 
 namespace devilution {
@@ -97,6 +105,94 @@ TEST(TilePropertiesTest, CanStepTest)
 	EXPECT_FALSE(CanStep({ 1, 0 }, { 0, 1 })) << "Can't cut a solid corner";
 	EXPECT_FALSE(CanStep({ 0, 1 }, { 1, 0 })) << "Can't cut a solid corner";
 	dPiece[1][1] = 0;
+}
+
+TEST(TilePropertiesTest, HellTownWarpTilesAreNonSolid)
+{
+	const uint16_t l4TwarpSolidPieces[] = { 424, 426, 428, 429, 430, 431, 432, 433, 436, 437, 438, 439 };
+	for (TileProperties &entry : SOLData) {
+		entry = TileProperties::Solid | TileProperties::BlockMissile;
+	}
+
+	ApplyLevelSOLDataFixes(DTYPE_HELL);
+
+	for (const uint16_t piece : l4TwarpSolidPieces) {
+		EXPECT_EQ(SOLData[piece], TileProperties::None) << "L4TWARP 0-based piece " << piece << " must be non-solid";
+	}
+	EXPECT_EQ(SOLData[210], TileProperties::None);
+	EXPECT_TRUE(HasAnyOf(SOLData[425], TileProperties::Solid)) << "Unrelated solid tiles must remain solid";
+	EXPECT_TRUE(HasAnyOf(SOLData[440], TileProperties::Solid)) << "Unrelated solid tiles must remain solid";
+}
+
+TEST(TilePropertiesTest, HellTownWarpTriggerAndHoverList)
+{
+	std::memset(dPiece, 0, sizeof(dPiece));
+	Quests[Q_BETRAYER]._qactive = QUEST_NOTAVAIL;
+	currlevel = 13;
+	setlevel = false;
+
+	const Point center { 30, 30 };
+	dPiece[center.x][center.y] = 428; // 0-based center tile of chalk circle
+	dPiece[31][32] = 421;             // Old bone-arch trigger tile must no longer register
+
+	InitL4Triggers();
+
+	ASSERT_EQ(numtrigs, 1);
+	EXPECT_EQ(trigs[0]._tmsg, WM_DIABTWARPUP);
+	EXPECT_EQ(trigs[0]._tlvl, 0);
+	EXPECT_EQ(trigs[0].position, center);
+
+	// All 6 interior tiles of the chalk circle must resolve to the center trigger.
+	const std::pair<uint16_t, Point> interiorTiles[] = {
+		{ 428, { 30, 30 } },
+		{ 429, { 31, 30 } },
+		{ 430, { 30, 31 } },
+		{ 431, { 31, 31 } },
+		{ 433, { 29, 30 } },
+		{ 438, { 30, 29 } },
+	};
+	for (const auto &[piece, pos] : interiorTiles) {
+		dPiece[pos.x][pos.y] = piece;
+		cursPosition = pos;
+		EXPECT_TRUE(ForceL4Trig()) << "Piece " << piece << " should be in L4TWarpUpList";
+		EXPECT_EQ(cursPosition, center);
+	}
+
+	// Old doorway tiles 420 and 421 should no longer trigger town warp hover.
+	dPiece[30][32] = 420;
+	cursPosition = { 30, 32 };
+	EXPECT_FALSE(ForceL4Trig());
+	cursPosition = { 31, 32 };
+	EXPECT_FALSE(ForceL4Trig());
+}
+
+TEST(TilePropertiesTest, CheckRportalOnLevel13ShowsUpToTown)
+{
+	Missiles.clear();
+	Missile portal {};
+	portal._mitype = MissileID::RedPortal;
+	portal.position.tile = { 30, 30 };
+	Missiles.push_back(portal);
+
+	currlevel = 13;
+	setlevel = false;
+	trigflag = false;
+	InfoString = std::string_view {};
+	cursPosition = { 30, 30 };
+	CheckRportal();
+	EXPECT_TRUE(trigflag);
+	EXPECT_EQ(InfoString.str(), "Up to town");
+	EXPECT_EQ(cursPosition, Point(30, 30));
+
+	currlevel = 15;
+	trigflag = false;
+	InfoString = std::string_view {};
+	cursPosition = { 30, 30 };
+	CheckRportal();
+	EXPECT_TRUE(trigflag);
+	EXPECT_EQ(InfoString.str(), "Portal to\nThe Unholy Altar");
+
+	Missiles.clear();
 }
 
 } // namespace
