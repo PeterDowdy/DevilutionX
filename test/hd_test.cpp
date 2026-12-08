@@ -4069,6 +4069,13 @@ TEST(HdTest, Tier2DdaWallOcclusionBlocksBleedAndLightsFrontFace)
 	corner[4 * W + 5] = 1;
 	corner[5 * W + 4] = 1;
 	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(corner.data(), W, H, 4.5f, 4.5f, 5.5f, 5.5f), 0.0f);
+
+	// Isolated freestanding pillar at (5, 5): blocks ray through inner pedestal core,
+	// but lets grazing ray over outer cobblestone floor skirt pass cleanly
+	std::array<uint8_t, W * H> pillar {};
+	pillar[5 * W + 5] = 1;
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(pillar.data(), W, H, 3.5f, 5.5f, 7.5f, 5.5f), 0.0f);
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(pillar.data(), W, H, 3.5f, 5.1f, 7.5f, 5.1f), 1.0f);
 }
 
 TEST(HdTest, Tier1ShadowProjectionDirectionAndLengthClamp)

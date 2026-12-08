@@ -2598,6 +2598,46 @@ bool IsTileSolidAt(const uint8_t *solidGrid, int width, int height, int tx, int 
 	return solidGrid[static_cast<size_t>(ty) * width + tx] != 0;
 }
 
+/** True when (tx, ty) is an isolated freestanding pillar (solid tile with all 4 cardinal neighbors open). */
+bool IsFreestandingPillarAt(const uint8_t *solidGrid, int width, int height, int tx, int ty)
+{
+	if (!IsTileSolidAt(solidGrid, width, height, tx, ty)) return false;
+	return !IsTileSolidAt(solidGrid, width, height, tx - 1, ty)
+	    && !IsTileSolidAt(solidGrid, width, height, tx + 1, ty)
+	    && !IsTileSolidAt(solidGrid, width, height, tx, ty - 1)
+	    && !IsTileSolidAt(solidGrid, width, height, tx, ty + 1);
+}
+
+/** 2D ray-vs-AABB intersection for shrinking freestanding pillar blockers to their inner pedestal core. */
+bool SegmentIntersectsBox(float x0, float y0, float x1, float y1, float minX, float minY, float maxX, float maxY)
+{
+	const float dx = x1 - x0;
+	const float dy = y1 - y0;
+	float tMin = 0.0f;
+	float tMax = 1.0f;
+	if (std::abs(dx) < 1e-6f) {
+		if (x0 < minX || x0 > maxX) return false;
+	} else {
+		float t1 = (minX - x0) / dx;
+		float t2 = (maxX - x0) / dx;
+		if (t1 > t2) std::swap(t1, t2);
+		tMin = std::max(tMin, t1);
+		tMax = std::min(tMax, t2);
+		if (tMin > tMax) return false;
+	}
+	if (std::abs(dy) < 1e-6f) {
+		if (y0 < minY || y0 > maxY) return false;
+	} else {
+		float t1 = (minY - y0) / dy;
+		float t2 = (maxY - y0) / dy;
+		if (t1 > t2) std::swap(t1, t2);
+		tMin = std::max(tMin, t1);
+		tMax = std::min(tMax, t2);
+		if (tMin > tMax) return false;
+	}
+	return tMax >= tMin && tMin <= 1.0f && tMax >= 0.0f;
+}
+
 float TraceWallVisibilityDDAImpl(const uint8_t *solidGrid, int width, int height, float x0, float y0, float x1, float y1)
 {
 	if (solidGrid == nullptr || width <= 0 || height <= 0) return 1.0f;
@@ -2630,7 +2670,15 @@ float TraceWallVisibilityDDAImpl(const uint8_t *solidGrid, int width, int height
 			tMaxY += tDeltaY;
 		}
 		if (ix == tx && iy == ty) return 1.0f; // allow corridor-facing surface of destination tile to be lit
-		if (IsTileSolidAt(solidGrid, width, height, ix, iy)) return 0.0f;
+		if (IsTileSolidAt(solidGrid, width, height, ix, iy)) {
+			// Freestanding pillars only block light in their inner stone pedestal core (0.56 x 0.56) so their cobblestone floor skirt stays cleanly lit
+			if (IsFreestandingPillarAt(solidGrid, width, height, ix, iy)) {
+				constexpr float Pad = 0.22f;
+				if (!SegmentIntersectsBox(x0, y0, x1, y1, ix + Pad, iy + Pad, ix + 1.0f - Pad, iy + 1.0f - Pad))
+					continue;
+			}
+			return 0.0f;
+		}
 	}
 	return 1.0f;
 }
@@ -2687,7 +2735,9 @@ void BuildVisGrid(const DynamicLight &light, VisGrid &out)
 		const int ty = static_cast<int>(std::floor(out.oy + (gy + 0.5f) * (1.0f / VisSub)));
 		for (int gx = 0; gx < out.gw; ++gx) {
 			const int tx = static_cast<int>(std::floor(out.ox + (gx + 0.5f) * (1.0f / VisSub)));
-			solidCell[static_cast<size_t>(gy) * out.gw + gx] = IsTileSolidAt(OcclusionGrid.data(), OcclusionW, OcclusionH, tx, ty) ? 1 : 0;
+			const bool solid = IsTileSolidAt(OcclusionGrid.data(), OcclusionW, OcclusionH, tx, ty)
+			    && !IsFreestandingPillarAt(OcclusionGrid.data(), OcclusionW, OcclusionH, tx, ty);
+			solidCell[static_cast<size_t>(gy) * out.gw + gx] = solid ? 1 : 0;
 		}
 	}
 	std::vector<uint8_t> tmp(total, 0);
@@ -3219,9 +3269,16 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 					const uint8_t artR = static_cast<uint8_t>((s >> 16) & 0xFF);
 					const uint8_t artG = static_cast<uint8_t>((s >> 8) & 0xFF);
 					const uint8_t artB = static_cast<uint8_t>(s & 0xFF);
-					const DecodedNormal nrm = hasNormal
+					DecodedNormal nrm = hasNormal
 					    ? DecodeNormalFast(nrmRow[u * 4], nrmRow[u * 4 + 1], nrmRow[u * 4 + 2])
 					    : repNrm;
+					if (p.floor != 0 && nrm.nz < 0.70f) {
+						// Pillar/arch floor-triangle skirt (LeftTriangle/RightTriangle) is geometrically flat floor (z=0);
+						// re-project any mis-baked vertical wall normal back onto the horizontal floor hemisphere
+						nrm.nx *= 0.22f;
+						nrm.ny *= 0.22f;
+						nrm.nz = std::sqrt(std::max(0.0f, 1.0f - nrm.nx * nrm.nx - nrm.ny * nrm.ny));
+					}
 					const float ar = luts.srgbToLin[artR];
 					const float ag = luts.srgbToLin[artG];
 					const float ab = luts.srgbToLin[artB];

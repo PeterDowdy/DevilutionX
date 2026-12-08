@@ -633,6 +633,10 @@ void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, P
 				const hd::FoliageScope hdFoliage;
 				RenderTileFoliage(out, bleedLightmap, targetBufferPosition,
 				    pDungeonCels.get(), levelCelBlock, foliageTbl);
+			} else if (tileType == TileType::LeftTriangle) {
+				const hd::FloorPassScope hdFloorTri;
+				RenderTile(out, bleedLightmap, targetBufferPosition,
+				    pDungeonCels.get(), levelCelBlock, getFirstTileMaskLeft(tileType), tbl);
 			} else {
 				RenderTile(out, bleedLightmap, targetBufferPosition,
 				    pDungeonCels.get(), levelCelBlock, getFirstTileMaskLeft(tileType), tbl);
@@ -646,6 +650,10 @@ void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, P
 				const hd::FoliageScope hdFoliage;
 				RenderTileFoliage(out, bleedLightmap, targetBufferPosition + RightFrameDisplacement,
 				    pDungeonCels.get(), levelCelBlock, foliageTbl);
+			} else if (tileType == TileType::RightTriangle) {
+				const hd::FloorPassScope hdFloorTri;
+				RenderTile(out, bleedLightmap, targetBufferPosition + RightFrameDisplacement,
+				    pDungeonCels.get(), levelCelBlock, getFirstTileMaskRight(tileType), tbl);
 			} else {
 				RenderTile(out, bleedLightmap, targetBufferPosition + RightFrameDisplacement,
 				    pDungeonCels.get(), levelCelBlock, getFirstTileMaskRight(tileType), tbl);
