@@ -43,6 +43,11 @@ constexpr int PlayerNameLength = 32;
 
 constexpr size_t NumHotkeys = 12;
 
+/** @brief Cooldown in game ticks (20 ticks = 1 second) between player block animations to prevent block-lock. */
+constexpr uint8_t BlockAnimCooldownTicks = 20;
+/** @brief Cooldown in game ticks (20 ticks = 1 second) between player hit-recovery animations to prevent hit-lock. */
+constexpr uint8_t HitAnimCooldownTicks = 20;
+
 /** Walking directions */
 enum {
 	// clang-format off
@@ -367,6 +372,10 @@ public:
 	uint8_t pDiabloKillLevel;
 	uint16_t wReflections;
 	ItemSpecialEffectHf pDamAcFlags;
+	/** @brief Remaining game ticks before the block animation can play again. */
+	uint8_t blockAnimCooldown = 0;
+	/** @brief Remaining game ticks before the hit-recovery animation can play again. */
+	uint8_t hitAnimCooldown = 0;
 
 	[[nodiscard]] std::string_view name() const
 	{
