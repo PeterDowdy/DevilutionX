@@ -9,6 +9,7 @@
 
 #include "engine/point.hpp"
 #include "levels/gendung.h"
+#include "utils/attributes.h"
 
 namespace devilution {
 
@@ -28,7 +29,7 @@ struct Portal {
 	uint8_t townId;
 };
 
-extern Portal Portals[MAXPORTAL];
+extern DVL_API_FOR_TEST Portal Portals[MAXPORTAL];
 
 void InitPortals();
 void SetPortalStats(int i, bool o, Point position, int lvl, dungeon_type lvltype, bool isSetLevel, uint8_t townId = 0);
