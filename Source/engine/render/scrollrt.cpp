@@ -793,6 +793,8 @@ void DrawHdProps(const Surface &out, const Lightmap &lightmap, Point tilePositio
 		const Point pillar = tilePosition - foot;
 		if (!InDungeonBounds(pillar)) continue;
 		if (IsHiddenByTownRoof(pillar)) continue; // (a prop of an interior's piece: its square shows the closed building now)
+		// a prop of a square outside a town's interior standing on one of its squares: the town's art from before the building was there
+		if (TownInteriorAt(tilePosition) >= 0 && TownInteriorAt(pillar) < 0) continue;
 		const hd::Prop *prop = hd::PropAt(dPiece[pillar.x][pillar.y], pillar, foot);
 		if (prop == nullptr) continue;
 		// the top-left of the pillar's picture: its square is ``foot`` squares behind this one

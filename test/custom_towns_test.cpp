@@ -449,8 +449,20 @@ TEST_F(CustomTownSaves, RisingSunRegistersItsLights)
 	EXPECT_EQ(tavern.decorations[0].width, 96);
 	EXPECT_EQ(tavern.decorations[0].offset, Displacement(-32, 0));
 	EXPECT_FALSE(tavern.decorations[0].lit);
-	EXPECT_FALSE(GetTownRegistry().GetTown(TristramTownId).ambientLight.has_value()) << "Tristram stays fully lit";
-	EXPECT_TRUE(GetTownRegistry().GetTown(TristramTownId).lights.empty());
+	// Tristram: fully lit outside, its tavern's inside lit by its own lights (TownInterior)
+	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+	EXPECT_FALSE(tristram.ambientLight.has_value()) << "Tristram stays fully lit";
+	ASSERT_EQ(tristram.interiors.size(), 1U);
+	const TownInterior &inside = tristram.interiors[0];
+	ASSERT_TRUE(inside.ambientLight.has_value());
+	EXPECT_GE(*inside.ambientLight, 6) << "the tavern is dark";
+	EXPECT_TRUE(inside.tint.has_value()) << "firelight";
+	EXPECT_EQ(tristram.lights.size(), 14U) << "the fire, ten candle pairs, the bar lantern, the sconce, the daylight at the door";
+	for (const TownLight &light : tristram.lights)
+		EXPECT_TRUE(inside.Contains(light.position)) << light.position;
+	ASSERT_EQ(tristram.decorations.size(), 1U);
+	EXPECT_EQ(tristram.decorations[0].position, Point(54, 50)) << "the flames, on the fire's square moved into Tristram";
+	EXPECT_EQ(tristram.decorations[0].spritePath, "levels\\risingsun\\firetown") << "the flames in town.pal's colours";
 }
 #endif
 
@@ -597,6 +609,179 @@ TEST(CustomTownQuestPieces, PieceChangesOnlyOnceTheQuestIsDone)
 	EXPECT_EQ(dPiece[33][30], 8);
 	Quests[Q_BUTCHER]._qactive = savedButcher;
 	Quests[Q_SKELKING]._qactive = savedKing;
+}
+
+// ------------------------------------------------------------------ interiors (a building's inside in a town, under a per-viewer roof)
+
+TEST(CustomTownInteriors, LevelFramesHaveThirteenBits)
+{
+	LevelCelBlock block { static_cast<uint16_t>(0x1000 | 4095) }; // type 1, the last 12-bit frame: as every 1997 .min has it
+	EXPECT_EQ(block.frame(), 4095);
+	EXPECT_EQ(block.type(), TileType::TransparentSquare);
+	block.setFrame(5000);
+	EXPECT_EQ(block.frame(), 5000);
+	EXPECT_EQ(block.type(), TileType::TransparentSquare) << "the type is kept";
+	block.setFrame(8191);
+	EXPECT_EQ(block.frame(), 8191);
+	block.setFrame(12);
+	EXPECT_EQ(block.data, 0x1000 | 12);
+}
+
+TEST_F(CustomTowns, TristramAdditionsSurviveItsRegistrationAndSkipHellfire)
+{
+	TownInterior inside;
+	inside.name = "The Rising Sun";
+	inside.squares = { { { 51, 50 }, { 56, 65 } } };
+	inside.ambientLight = 12;
+	TownAssets assets = GetTownRegistry().GetTown(TristramTownId).assets;
+	assets.added = TownAssets::Added { "a.cel", "a.min", "a.sol", "a.til", 1258, 342 };
+	GetTownRegistry().SetAssets(TristramTownId, assets);
+	GetTownRegistry().AddSector(TristramTownId, { "t.dun", 44, 46, true });
+	GetTownRegistry().AddInterior(TristramTownId, inside, { { { 54, 50 }, 7, 15, TownLightFlicker::Fire, std::nullopt } }, {},
+	    { { { 51, 53 }, 1366, Q_BUTCHER } });
+	InitializeTristram(); // every new game and loaded game
+	{
+		const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+		ASSERT_EQ(tristram.interiors.size(), 1U);
+		EXPECT_TRUE(tristram.interiors[0].Contains({ 53, 65 }));
+		EXPECT_FALSE(tristram.interiors[0].Contains({ 53, 66 }));
+		EXPECT_EQ(tristram.sectors.size(), 5U) << "Tristram's four and the overlay";
+		EXPECT_TRUE(tristram.sectors.back().overlay);
+		ASSERT_TRUE(tristram.assets.added.has_value());
+		EXPECT_EQ(tristram.assets.pieceMinPath, GetTownRegistry().GetTown(TristramTownId).assets.pieceMinPath);
+		EXPECT_EQ(tristram.lights.size(), 1U);
+		EXPECT_EQ(tristram.questPieces.size(), 1U);
+		EXPECT_FALSE(tristram.ambientLight.has_value()) << "the town itself stays fully lit";
+	}
+	gbIsHellfire = true;
+	InitializeTristram();
+	{
+		const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+		EXPECT_TRUE(tristram.interiors.empty()) << "a Hellfire Tristram has other pieces: nothing that needs Diablo's is applied";
+		EXPECT_EQ(tristram.sectors.size(), 4U);
+		EXPECT_FALSE(tristram.assets.added.has_value());
+		EXPECT_TRUE(tristram.lights.empty());
+	}
+	gbIsHellfire = false;
+	InitializeTristram();
+	EXPECT_EQ(GetTownRegistry().GetTown(TristramTownId).interiors.size(), 1U);
+}
+
+/** A town with one interior (squares 20..24 x 30..39, no roof file): what each client's own view of it does. */
+class CustomTownInteriorView : public ::testing::Test {
+protected:
+	TownConfig town;
+	std::vector<uint16_t> pieces;
+
+	void SetUp() override
+	{
+		town.townId = 5;
+		TownInterior inside;
+		inside.squares = { { { 20, 30 }, { 24, 39 } } };
+		inside.fadeMs = 250;
+		town.interiors = { inside };
+		leveltype = DTYPE_TOWN;
+		currlevel = 0;
+		setlevel = false;
+		for (int x = 0; x < MAXDUNX; x++)
+			for (int y = 0; y < MAXDUNY; y++)
+				dPiece[x][y] = static_cast<uint16_t>((x * 7 + y) % 300);
+		pieces.assign(&dPiece[0][0], &dPiece[0][0] + MAXDUNX * MAXDUNY);
+		BuildTownInteriors(town);
+		Players.resize(1);
+		MyPlayerId = 0;
+		MyPlayer = &Players[0];
+		*MyPlayer = {};
+		MyPlayer->setLevel(0);
+		Stand({ 22, 45 });
+		UpdateTownInteriorViews(1000); // (the first view: set at once, no fade on arrival)
+	}
+
+	void TearDown() override
+	{
+		BuildTownInteriors(TownConfig {});
+	}
+
+	static void Stand(Point p)
+	{
+		MyPlayer->position.tile = p;
+		MyPlayer->position.future = p;
+	}
+};
+
+TEST_F(CustomTownInteriorView, SquaresBelongToTheirInterior)
+{
+	EXPECT_TRUE(HasTownInteriors());
+	EXPECT_EQ(TownInteriorAt({ 20, 30 }), 0);
+	EXPECT_EQ(TownInteriorAt({ 24, 39 }), 0);
+	EXPECT_EQ(TownInteriorAt({ 25, 39 }), -1);
+	EXPECT_EQ(TownInteriorAt({ 22, 40 }), -1);
+	EXPECT_FALSE(TownRoofPieceAt({ 22, 35 }).has_value()) << "no roof file: no closed pieces";
+	EXPECT_TRUE(IsInsideTownInterior(0, { 22, 40 }, { 22, 39 })) << "walking in counts";
+	EXPECT_FALSE(IsInsideTownInterior(0, { 22, 41 }, { 22, 40 }));
+}
+
+TEST_F(CustomTownInteriorView, RoofFadesForTheLocalHeroAloneAndNeverTouchesTheMap)
+{
+	EXPECT_EQ(TownInteriorOpenness(0), 0.F) << "outside: closed";
+	EXPECT_TRUE(IsHiddenByTownRoof({ 22, 35 }));
+	EXPECT_FALSE(IsHiddenByTownRoof({ 22, 45 })) << "the street is never hidden";
+	EXPECT_EQ(TownRoofStageAt({ 22, 45 }), TownRoofStage::Open);
+
+	// the hero steps onto the doorway: the roof opens over 250 ms of real time, in three steps
+	MyPlayer->position.future = { 22, 39 };
+	UpdateTownInteriorViews(1050);
+	EXPECT_NEAR(TownInteriorOpenness(0), 0.2F, 1e-4);
+	EXPECT_EQ(TownRoofStageAt({ 22, 35 }), TownRoofStage::Closed);
+	UpdateTownInteriorViews(1125);
+	EXPECT_EQ(TownRoofStageAt({ 22, 35 }), TownRoofStage::Half);
+	EXPECT_FALSE(IsHiddenByTownRoof({ 22, 35 })) << "half way, people inside are seen";
+	UpdateTownInteriorViews(1250);
+	EXPECT_EQ(TownInteriorOpenness(0), 1.F);
+	EXPECT_EQ(TownRoofStageAt({ 22, 35 }), TownRoofStage::Open);
+	Stand({ 22, 35 });
+	UpdateTownInteriorViews(5000);
+	EXPECT_EQ(TownInteriorOpenness(0), 1.F) << "stays open while inside";
+
+	// out again: it closes the same way
+	Stand({ 22, 41 });
+	UpdateTownInteriorViews(5100);
+	EXPECT_NEAR(TownInteriorOpenness(0), 0.6F, 1e-4);
+	UpdateTownInteriorViews(5400);
+	EXPECT_EQ(TownInteriorOpenness(0), 0.F);
+	EXPECT_TRUE(IsHiddenByTownRoof({ 20, 30 }));
+
+	const std::vector<uint16_t> now(&dPiece[0][0], &dPiece[0][0] + MAXDUNX * MAXDUNY);
+	EXPECT_EQ(now, pieces) << "render only: the map is every client's, whatever its view";
+}
+
+TEST_F(CustomTownInteriorView, AnotherPlayerInsideDoesNotOpenIt)
+{
+	Players.resize(2);
+	MyPlayer = &Players[0];
+	Players[1] = {};
+	Players[1].setLevel(0);
+	Players[1].position.tile = { 22, 35 };
+	Players[1].position.future = { 22, 35 };
+	UpdateTownInteriorViews(2000);
+	EXPECT_EQ(TownInteriorOpenness(0), 0.F) << "each client decides by its own hero";
+	EXPECT_TRUE(IsHiddenByTownRoof(Players[1].position.tile)) << "and from the street the other player is out of sight";
+	Players.resize(1);
+	MyPlayer = &Players[0];
+}
+
+TEST(CustomTownInteriors, TintColoursTheDarkWithoutDimmingIt)
+{
+	const auto tint = TownLightTint({ 255, 196, 140 });
+	for (int k = 0; k < 3; k++)
+		EXPECT_EQ(tint[0][k], 256) << "a fully lit square keeps its colours";
+	for (size_t level = 3; level < tint.size(); level++) {
+		const double luma = 0.299 * tint[level][0] + 0.587 * tint[level][1] + 0.114 * tint[level][2];
+		EXPECT_NEAR(luma, 256.0, 2.0) << "level " << level << ": as bright as white light";
+		EXPECT_GT(tint[level][0], tint[level][2]) << "warm";
+	}
+	EXPECT_EQ(tint[3], tint[15]) << "all of it from level 3 on";
+	EXPECT_LT(tint[1][0], tint[3][0]);
 }
 
 // ------------------------------------------------------------------ the example mod's room (mods/risingsun, from the source tree)
@@ -778,8 +963,127 @@ TEST_F(RisingSunRoom, OgdenLeanSpriteIsAWholeCel)
 	}
 }
 
-/** init.lua as the game runs it: Ogden leans in the tavern (his own sprite, drawn with the bar's end), Tristram is not changed. */
-TEST(RisingSunMod, OgdenLeansInTheTavernOnly)
+/**
+ * The example mod as the game runs it, in Tristram: its added pieces load after Tristram's own, the building stands where init.lua says,
+ * its inside is walkable as built (the tables, the aisle, the bar, the ladder), the old inn's squares are open ground, the trophies keep
+ * their squares' solidity, the roof covers every inside square, and the inside is lit while Tristram stays fully lit.
+ */
+TEST_F(CustomTownSaves, RisingSunStandsInTristram)
+{
+	std::filesystem::create_directories(dir + "mods");
+	std::filesystem::create_directory_symlink(DEVILUTIONX_RISINGSUN_DIR, dir + "mods/risingsun");
+	const std::array<std::string_view, 1> mods { "risingsun" };
+	LoadModArchives(mods);
+	sol::environment sandbox = CreateLuaSandbox();
+	ASSERT_TRUE(GetLuaState().safe_script_file(DEVILUTIONX_RISINGSUN_DIR "/lua/mods/risingsun/init.lua", sandbox).valid());
+	ASSERT_TRUE(LoadGame(true).has_value());
+	FreeGameMem();
+	GetTownRegistry().SetCurrentTown(TristramTownId);
+	MyPlayer->_pCurrentTownId = TristramTownId;
+	setlevel = false;
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	MyPlayer->setLevel(0);
+	ASSERT_TRUE(LoadGameLevel(false, ENTRY_MAIN).has_value());
+	ASSERT_TRUE(AreTownAddedTilesLoaded()) << "Tristram's own tileset is the one the mod counts on (1258 pieces, 342 megatiles)";
+	ASSERT_TRUE(HasTownInteriors());
+
+	const auto solid = [](Point p) { return TileHasAny(p, TileProperties::Solid); };
+	const Point door { 53, 65 }, street { 53, 66 }, ogden { 49, 58 }, ladder { 48, 60 };
+	// the inside: its squares are the added pieces, each with a closed building piece over it
+	for (int x = 51; x <= 56; x++) {
+		for (int y = 50; y <= 65; y++) {
+			EXPECT_GE(dPiece[x][y], 1258) << Point(x, y);
+			EXPECT_TRUE(TownRoofPieceAt({ x, y }).has_value()) << Point(x, y);
+		}
+	}
+	// two long tables with a two-square aisle, the fireplace row solid, the bar and the keg
+	for (int y = 52; y <= 61; y++) {
+		EXPECT_TRUE(solid({ 52, y })) << y;
+		EXPECT_TRUE(solid({ 55, y })) << y;
+		EXPECT_FALSE(solid({ 53, y })) << y;
+		EXPECT_FALSE(solid({ 54, y })) << y;
+	}
+	for (int x = 51; x <= 56; x++)
+		EXPECT_TRUE(solid({ x, 50 })) << "the fireplace row " << x;
+	EXPECT_TRUE(solid({ 48, 59 }));
+	EXPECT_TRUE(solid({ 49, 59 }));
+	EXPECT_TRUE(solid({ 48, 58 }));
+	EXPECT_FALSE(solid(door));
+	EXPECT_FALSE(solid(street));
+	EXPECT_FALSE(solid(ladder));
+	// the 1997 inn is gone: its solid squares outside the new building are open ground now (the tree at 47, 52 stays)
+	for (const Point p : { Point { 46, 56 }, Point { 47, 60 }, Point { 50, 55 }, Point { 49, 63 }, Point { 52, 63 }, Point { 57, 62 } })
+		EXPECT_FALSE(solid(p)) << p;
+	EXPECT_TRUE(solid({ 47, 52 })) << "the tree that stays";
+
+	// everything inside is reached from the street through the door alone
+	std::set<std::pair<int, int>> seen { { street.x, street.y } };
+	std::vector<Point> todo { street };
+	const auto free = [&](Point p) { return InDungeonBounds(p) && !solid(p) && p != ogden; };
+	while (!todo.empty()) {
+		const Point p = todo.back();
+		todo.pop_back();
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dy = -1; dy <= 1; dy++) {
+				const Point n = p + Displacement { dx, dy };
+				if ((dx == 0 && dy == 0) || !free(n) || seen.count({ n.x, n.y }) != 0)
+					continue;
+				if (dx != 0 && dy != 0 && !(free(p + Displacement { dx, 0 }) && free(p + Displacement { 0, dy })))
+					continue;
+				if (std::abs(n.x - 53) > 20 || std::abs(n.y - 58) > 20)
+					continue; // (around the building is enough)
+				seen.insert({ n.x, n.y });
+				todo.push_back(n);
+			}
+		}
+	}
+	for (int x = 48; x <= 56; x++) {
+		for (int y = 50; y <= 65; y++) {
+			const Point p { x, y };
+			if (TownInteriorAt(p) >= 0 && free(p)) {
+				EXPECT_EQ(seen.count({ x, y }), 1U) << "cut off: " << p;
+			}
+		}
+	}
+	EXPECT_EQ(seen.count({ ladder.x, ladder.y }), 1U);
+	int besideOgden = 0;
+	for (int dx = -1; dx <= 1; dx++)
+		for (int dy = -1; dy <= 1; dy++)
+			besideOgden += (dx != 0 || dy != 0) && seen.count({ ogden.x + dx, ogden.y + dy }) != 0 ? 1 : 0;
+	EXPECT_GT(besideOgden, 0) << "Ogden can be talked to";
+	// Ogden behind his bar
+	bool foundOgden = false;
+	for (const Towner &towner : Towners) {
+		if (towner._ttype != TOWN_TAVERN)
+			continue;
+		foundOgden = true;
+		EXPECT_EQ(towner.position, ogden);
+		EXPECT_EQ(towner.drawAfter, Point(49, 59));
+	}
+	EXPECT_TRUE(foundOgden);
+
+	// light: Tristram fully lit, the inside dark but for its lights
+	EXPECT_TRUE(IsTownLit());
+	EXPECT_EQ(dLight[75][68], 0) << "the town square";
+	EXPECT_EQ(dLight[50][56], 0) << "the old inn's yard";
+	EXPECT_EQ(dLight[57][60], 0) << "just outside the east wall";
+	EXPECT_GT(dLight[51][64], 0) << "inside, away from the fire";
+	EXPECT_LT(dLight[54][51], dLight[51][64]) << "by the fire";
+	EXPECT_EQ(LightTables[0][100], 100);
+
+	// the trophy wall: each filled piece blocks what its slot does
+	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+	ASSERT_EQ(tristram.questPieces.size(), 5U);
+	for (const TownQuestPiece &qp : tristram.questPieces) {
+		ASSERT_LT(qp.piece, MAXTILES);
+		EXPECT_EQ(SOLData[qp.piece], SOLData[dPiece[qp.position.x][qp.position.y]]) << qp.position;
+		EXPECT_EQ(TownInteriorAt(qp.position), 0);
+	}
+}
+
+/** init.lua as the game runs it: Ogden leans on his bar in Tristram's tavern (his own sprite, drawn with the bar's end); the separate room keeps its own. */
+TEST(RisingSunMod, OgdenLeansAtHisBarInTristram)
 {
 	LoadCoreArchives();
 	LuaInitialize();
@@ -792,44 +1096,48 @@ TEST(RisingSunMod, OgdenLeansInTheTavernOnly)
 	const std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 	ASSERT_FALSE(src.empty());
 	SafeCallResult(GetLuaState().safe_script(src, CreateLuaSandbox()), /*optional=*/false);
+	InitializeTristram(); // as every game does
 
-	const TownConfig &tavern = GetTownRegistry().GetTown(TavernId);
-	ASSERT_EQ(tavern.npcs.size(), 1U);
-	const TownNpc &npc = tavern.npcs[0];
-	EXPECT_EQ(npc.role, "tavern");
-	EXPECT_EQ(npc.position, Point(31, 34));
-	EXPECT_EQ(npc.animPath, std::optional<std::string>("towners\\twnf\\twnflean"));
-	EXPECT_EQ(npc.animFrames, std::optional<uint8_t>(16));
-	EXPECT_EQ(npc.animDelay, std::optional<int16_t>(3));
-	ASSERT_TRUE(npc.animOrder.has_value());
-	EXPECT_EQ(npc.animOrder->size(), 32U);
-	for (const uint8_t f : *npc.animOrder)
-		EXPECT_LT(f, 16);
-	EXPECT_EQ(npc.animOrder->front(), 0);
-	EXPECT_EQ(npc.animOrder->back(), 15);
-	EXPECT_EQ(npc.drawAfter, std::optional<Point>(Point(31, 35)));
-
-	const std::vector<TownerDataEntry> inside = ResolveTownerEntries(&tavern);
-	ASSERT_EQ(inside.size(), 1U);
-	EXPECT_EQ(inside[0].type, TOWN_TAVERN);
-	EXPECT_EQ(inside[0].animPath, "towners\\twnf\\twnflean");
-	EXPECT_EQ(inside[0].animFrames, 16);
-	EXPECT_EQ(inside[0].animDelay, 3);
-	EXPECT_EQ(inside[0].animOrder, *npc.animOrder);
-	EXPECT_EQ(inside[0].drawAfter, std::optional<Point>(Point(31, 35)));
-
-	// Tristram: the same entries as before the mod (Ogden only moved out, by removeNpc), none drawn with another square
-	const std::vector<TownerDataEntry> tristram = ResolveTownerEntries(&GetTownRegistry().GetTown(TristramTownId));
-	ASSERT_EQ(tristram.size(), tristramBefore.size());
+	// Tristram: Ogden behind his bar (49, 58), leaning (towners\twnf\twnflean, drawn with the bar's end square 49, 59); the others as before
+	const std::vector<TownerDataEntry> tristram = PlaceTownerEntries(ResolveTownerEntries(&GetTownRegistry().GetTown(TristramTownId)), TristramTownId);
+	ASSERT_EQ(tristram.size(), tristramBefore.size()) << "nobody added or taken away";
+	int ogdens = 0;
 	for (size_t i = 0; i < tristram.size(); i++) {
-		EXPECT_EQ(tristram[i].animPath, tristramBefore[i].animPath);
-		EXPECT_EQ(tristram[i].animOrder, tristramBefore[i].animOrder);
-		EXPECT_FALSE(tristram[i].drawAfter.has_value());
+		const TownerDataEntry &e = tristram[i];
+		if (e.type != TOWN_TAVERN) {
+			EXPECT_EQ(e.position, tristramBefore[i].position);
+			EXPECT_EQ(e.animPath, tristramBefore[i].animPath);
+			EXPECT_FALSE(e.drawAfter.has_value());
+			continue;
+		}
+		ogdens++;
+		EXPECT_EQ(e.position, Point(49, 58));
+		EXPECT_EQ(e.animPath, "towners\\twnf\\twnflean");
+		EXPECT_EQ(e.animFrames, 16);
+		EXPECT_EQ(e.animDelay, 3);
+		ASSERT_EQ(e.animOrder.size(), 32U);
+		for (const uint8_t f : e.animOrder)
+			EXPECT_LT(f, 16);
+		EXPECT_EQ(e.drawAfter, std::optional<Point>(Point(49, 59)));
 	}
-	for (const TownerDataEntry &e : tristram) {
-		if (e.type == TOWN_TAVERN)
+	EXPECT_EQ(ogdens, 1);
+
+	// in a Hellfire game Tristram has no such building: Ogden stays at his door with his own sprite
+	gbIsHellfire = true;
+	for (const TownerDataEntry &e : PlaceTownerEntries(ResolveTownerEntries(&GetTownRegistry().GetTown(TristramTownId)), TristramTownId)) {
+		if (e.type == TOWN_TAVERN) {
 			EXPECT_EQ(e.animPath, "towners\\twnf\\twnfn");
+			EXPECT_FALSE(e.drawAfter.has_value());
+		}
 	}
+	gbIsHellfire = false;
+
+	// the separate room (unlinked since the tavern stands in Tristram) keeps its own Ogden
+	const TownConfig &room = GetTownRegistry().GetTown(TavernId);
+	ASSERT_EQ(room.npcs.size(), 1U);
+	EXPECT_EQ(room.npcs[0].position, Point(31, 34));
+	for (const TownTrigger &trigger : GetTownRegistry().GetTown(TristramTownId).triggers)
+		EXPECT_FALSE(trigger.msg == WM_DIABTOWNSWITCH && trigger.level == TavernId) << "nothing in Tristram leads to the separate room";
 
 	GetTownRegistry().ResetModTowns();
 	InitializeTristram();
