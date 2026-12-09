@@ -39,6 +39,7 @@
 #include "help.h"
 #include "minitext.h"
 #include "plrmsg.h"
+#include "qol/visual_store.h"
 #include "stores.h"
 
 #ifdef USE_SDL3
@@ -510,6 +511,9 @@ void AfterGameTick()
 		}
 	} else if (command.verb == "god") {
 		God = true;
+	} else if (command.verb == "decode" && !command.args.empty()) {
+		// decode sync: the draws load the art they show (a shot never shows the 1997 sprite while its art loads); async: as the game plays
+		hd::DecodeInBackground(command.args[0] != "sync");
 	} else if (command.verb == "spawn" && command.args.size() >= 2) {
 		// spawn <monster type> <count> [radius]: that many monsters of the type on free squares round the hero, the level's own left alone
 		const auto type = static_cast<_monster_id>(Int(command, 0));
@@ -608,10 +612,11 @@ void AfterGameTick()
 			    monsterType.getAnimData(graphic).frames);
 		}
 	} else if (command.verb == "ui" && !command.args.empty()) {
-		// ui store <TalkID> | qtext <speech id> | msg <diablo_message> | chat <words> | help | minimap | close: open (or close) a dialogue
-		// whose box is drawn see-through over the game view (DrawHalfTransparentRectTo)
+		// ui store <TalkID> | grid <VisualStoreVendor> | qtext <speech id> | msg <diablo_message> | chat <words> | help | minimap | close: open
+		// (or close) a dialogue whose box is drawn see-through over the game view (DrawHalfTransparentRectTo), or a vendor's store
 		const std::string &what = command.args[0];
 		if (what == "store") StartStore(static_cast<TalkID>(Int(command, 1)));
+		if (what == "grid") OpenVisualStore(static_cast<VisualStoreVendor>(Int(command, 1)));
 		if (what == "qtext") InitQTextMsg(static_cast<_speech_id>(Int(command, 1)));
 		if (what == "msg") InitDiabloMsg(static_cast<diablo_message>(Int(command, 1)), 1000000);
 		if (what == "chat") {
@@ -627,6 +632,7 @@ void AfterGameTick()
 		}
 		if (what == "close") {
 			if (IsPlayerInStore()) StartStore(TalkID::None);
+			if (IsVisualStoreOpen) CloseVisualStore();
 			qtextflag = false;
 			HelpFlag = false;
 			AutomapActive = false;

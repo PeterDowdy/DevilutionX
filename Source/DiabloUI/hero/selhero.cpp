@@ -93,7 +93,8 @@ const char *SelheroGenerateName(HeroClass heroClass);
  * step lists, the step shows one tall panel per class side by side instead of the class list (Diablo's three classes; a Hellfire game lists
  * the monk too, who has no shot, so it keeps the list). The list stays, hidden: it holds the focus and the choice, so Enter, Esc, the
  * gamepad and the focus callbacks work as before; left/right move along the row, the mouse focuses the panel it hovers and chooses the one
- * it clicks. The setting Graphics "Hero Panels" (on by default) or DEVILUTIONX_HEROPANELS=0 keeps the list. The shots are loaded on entering the step and let go of when the screen closes.
+ * it clicks. Without a shot for every class (no HD pack, or a class the pack has none for) the step shows the list. The shots are loaded on
+ * entering the step and let go of when the screen closes.
  */
 bool HeroPanels;             ///< the new-hero step shows the panels
 bool HeroPanelsNameStep;     ///< ... and is at the name entry, with the chosen class's panel
@@ -131,9 +132,6 @@ void ForgetHeroPanels()
 /** Whether the new-hero step shows panels for ``classes``: a shot for each in the shown pack. Loads the shots (they are shown next). */
 bool WantHeroPanels(const std::vector<HeroClass> &classes)
 {
-	if (!*GetOptions().Graphics.heroPanels) return false;
-	const char *setting = SDL_getenv("DEVILUTIONX_HEROPANELS"); // tests: off whatever the setting
-	if (setting != nullptr && setting[0] == '0') return false;
 	if (classes.empty()) return false;
 	for (const HeroClass heroClass : classes) {
 		if (!hd::HasPackImage(heropanels::HeroShotPath(HeroClassKey(heroClass)))) return false;
