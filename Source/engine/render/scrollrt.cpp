@@ -45,7 +45,6 @@
 #include "gmenu.h"
 #include "headless_mode.hpp"
 #include "help.h"
-#include "hwcursor.hpp"
 #include "init.hpp"
 #include "inv.h"
 #include "levels/dun_tile.hpp"
@@ -109,6 +108,7 @@ enum OutlineColors : uint8_t {
 };
 
 bool AutoMapShowItems;
+bool ZoomView = false;
 
 // DevilutionX extension.
 extern void DrawControllerModifierHints(const Surface &out);
@@ -310,12 +310,6 @@ inline void ClxDrawLightBlended(const Surface &out, Point position, ClxSprite cl
 void DrawCursor(const Surface &out)
 {
 	DrawnCursor &cursor = GetDrawnCursor();
-	if (IsHardwareCursor()) {
-		SetHardwareCursorVisible(ShouldShowCursor());
-		cursor.rect.size = { 0, 0 };
-		return;
-	}
-
 	if (pcurs <= CURSOR_NONE || !ShouldShowCursor()) {
 		cursor.rect.size = { 0, 0 };
 		return;
@@ -658,7 +652,7 @@ void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, P
 
 	// Create a special lightmap buffer to bleed light up walls
 	uint8_t lightmapBuffer[TILE_WIDTH * TILE_HEIGHT];
-	const Lightmap bleedLightmap = Lightmap::bleedUp(*GetOptions().Graphics.perPixelLighting, lightmap, targetBufferPosition, lightmapBuffer);
+	const Lightmap bleedLightmap = Lightmap::bleedUp(lightmap, targetBufferPosition, lightmapBuffer);
 
 	// If the first micro tile is a floor tile, it may be followed
 	// by foliage which should be rendered now. (A roof piece stands whole on its square: its floor blocks are the building's walls.)
@@ -800,7 +794,6 @@ void DrawPropFloorTile(const Surface &out, const Lightmap &lightmap, Point tileP
 void DrawHdProps(const Surface &out, const Lightmap &lightmap, Point tilePosition, Point targetBufferPosition, int lightTableIndex)
 {
 	const int rows = MicroTileLen / 2;
-	const bool perPixelLighting = *GetOptions().Graphics.perPixelLighting;
 	for (const Displacement foot : hd::PropFeet()) {
 		const Point pillar = tilePosition - foot;
 		if (!InDungeonBounds(pillar)) continue;
@@ -815,7 +808,7 @@ void DrawHdProps(const Surface &out, const Lightmap &lightmap, Point tilePositio
 		    - Displacement { 0, rows * TILE_HEIGHT - 1 };
 		std::array<uint8_t, 4096> levels; // (ParseProp: w <= 4096)
 		const int w = std::min(prop->w, static_cast<int>(levels.size()));
-		if (perPixelLighting && out.w() > 0 && out.h() > 0) {
+		if (out.w() > 0 && out.h() > 0) {
 			const int footY = std::clamp(topLeft.y + prop->footY, 0, out.h() - 1);
 			for (int i = 0; i < w; ++i)
 				levels[i] = *lightmap.getLightingAt(out.at(std::clamp(topLeft.x + prop->dx + i, 0, out.w() - 1), footY));
@@ -866,7 +859,10 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 	mi = std::abs(mi) - 1;
 
 	if (leveltype == DTYPE_TOWN) {
-		auto &towner = Towners[mi];
+		const Towner *townerOnSquare = TownerOnSquare(tilePosition);
+		if (townerOnSquare == nullptr)
+			return; // (the square names no NPC of this town)
+		const Towner &towner = *townerOnSquare;
 		if ((towner.drawAfter != towner.position) != townerDrawnLater)
 			return; // drawn with its later square instead (Towner::drawAfter, DrawDungeon)
 		const Point position = targetBufferPosition + towner.getRenderingOffset();
@@ -1092,6 +1088,10 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 		for (const Towner &towner : Towners) {
 			if (towner.drawAfter != tilePosition || towner.drawAfter == towner.position)
 				continue;
+			// only while its own square names it, as an NPC drawn with its own square: DrawMonsterHelper takes the NPC from that square,
+			// and one cleared (0: it read Towners[-1]) or naming another NPC must not be drawn as this one
+			if (TownerOnSquare(towner.position) != &towner)
+				continue;
 			const Displacement d = towner.position - towner.drawAfter;
 			const Displacement screen { (d.deltaX - d.deltaY) * TILE_WIDTH / 2, (d.deltaX + d.deltaY) * TILE_HEIGHT / 2 };
 			DrawMonsterHelper(out, towner.position, targetBufferPosition + screen, lightTableIndex, /*townerDrawnLater=*/true);
@@ -1108,7 +1108,6 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 	}
 
 	if (leveltype != DTYPE_TOWN) {
-		const bool perPixelLighting = *GetOptions().Graphics.perPixelLighting;
 		const int8_t bArch = dSpecial[tilePosition.x][tilePosition.y] - 1;
 		if (bArch >= 0) {
 			bool transparency = TransList[bMap];
@@ -1116,20 +1115,14 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 			// Turn transparency off here for debugging
 			transparency = transparency && (SDL_GetModState() & SDL_KMOD_ALT) == 0;
 #endif
-			if (perPixelLighting) {
-				// Create a special lightmap buffer to bleed light up walls
-				uint8_t lightmapBuffer[TILE_WIDTH * TILE_HEIGHT];
-				const Lightmap bleedLightmap = Lightmap::bleedUp(*GetOptions().Graphics.perPixelLighting, lightmap, targetBufferPosition, lightmapBuffer);
+			// Create a special lightmap buffer to bleed light up walls
+			uint8_t lightmapBuffer[TILE_WIDTH * TILE_HEIGHT];
+			const Lightmap bleedLightmap = Lightmap::bleedUp(lightmap, targetBufferPosition, lightmapBuffer);
 
-				if (transparency)
-					ClxDrawBlendedWithLightmap(out, targetBufferPosition, (*pSpecialCels)[bArch], bleedLightmap);
-				else
-					ClxDrawWithLightmap(out, targetBufferPosition, (*pSpecialCels)[bArch], bleedLightmap);
-			} else if (transparency) {
-				ClxDrawLightBlended(out, targetBufferPosition, (*pSpecialCels)[bArch], lightTableIndex);
-			} else {
-				ClxDrawLight(out, targetBufferPosition, (*pSpecialCels)[bArch], lightTableIndex);
-			}
+			if (transparency)
+				ClxDrawBlendedWithLightmap(out, targetBufferPosition, (*pSpecialCels)[bArch], bleedLightmap);
+			else
+				ClxDrawWithLightmap(out, targetBufferPosition, (*pSpecialCels)[bArch], bleedLightmap);
 		}
 	} else {
 		DrawTownLeaves(out, tilePosition, targetBufferPosition);
@@ -1423,11 +1416,11 @@ void CalcFirstTilePosition(Point &position, Displacement &offset)
 
 	// Skip rendering parts covered by the panels
 	if (CanPanelsCoverView() && (IsLeftPanelOpen() || IsRightPanelOpen())) {
-		const int multiplier = (*GetOptions().Graphics.zoom) ? 1 : 2;
+		const int multiplier = ZoomView ? 1 : 2;
 		position += Displacement(Direction::East) * multiplier;
 		offset.deltaX += -TILE_WIDTH * multiplier / 2 / 2;
 
-		if (IsLeftPanelOpen() && !*GetOptions().Graphics.zoom) {
+		if (IsLeftPanelOpen() && !ZoomView) {
 			offset.deltaX += SidePanelSize.width;
 			// SidePanelSize.width accounted for in Zoom()
 		}
@@ -1722,7 +1715,7 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 {
 	// Limit rendering to the view area
-	const Surface &out = !*GetOptions().Graphics.zoom
+	const Surface &out = !ZoomView
 	    ? fullOut.subregionY(0, gnViewportHeight)
 	    : fullOut.subregionY(0, (gnViewportHeight + 1) / 2);
 
@@ -1731,7 +1724,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 
 	// Skip rendering parts covered by the panels
 	if (CanPanelsCoverView() && (IsLeftPanelOpen() || IsRightPanelOpen())) {
-		columns -= (*GetOptions().Graphics.zoom) ? 2 : 4;
+		columns -= ZoomView ? 2 : 4;
 	}
 
 	UpdateMissilesRendererData();
@@ -1777,7 +1770,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	UpdateTownInteriorViews(GetMillisecondsSinceStartup());
 	PrepareRenderLights();
 
-	Lightmap lightmap = Lightmap::build(*GetOptions().Graphics.perPixelLighting, position, Point {} + offset,
+	Lightmap lightmap = Lightmap::build(position, Point {} + offset,
 	    gnScreenWidth, gnViewportHeight, rows, columns,
 	    out.at(0, 0), out.pitch(), LightTables, FullyLitLightTable, FullyDarkLightTable,
 	    RenderLights, MicroTileLen);
@@ -1791,7 +1784,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 		DrawTownRoofs(out, lightmap, position, Point {} + offset, rows, columns);
 	DrawOOB(out, lightmap, position, Point {} + offset, rows, columns);
 
-	if (*GetOptions().Graphics.zoom) {
+	if (ZoomView) {
 		Zoom(fullOut.subregionY(0, gnViewportHeight));
 		hd::NewScene(); // the view was drawn at half size and doubled: its effect layers went with its half-size picture (hd::BeforeZoom)
 	}
@@ -1845,11 +1838,11 @@ void DrawView(const Surface &out, Point startPosition)
 				continue;
 			if (megaTiles)
 				pixelCoords += Displacement { 0, TILE_HEIGHT / 2 };
-			if (*GetOptions().Graphics.zoom)
+			if (ZoomView)
 				pixelCoords *= 2;
 			if (debugGridTextNeeded && GetDebugGridText(dunCoords, debugGridText)) {
 				Size tileSize = { TILE_WIDTH, TILE_HEIGHT };
-				if (*GetOptions().Graphics.zoom)
+				if (ZoomView)
 					tileSize *= 2;
 				DrawString(out, debugGridText, { pixelCoords - Displacement { 0, tileSize.height }, tileSize },
 				    { .flags = UiFlags::ColorRed | UiFlags::AlignCenter | UiFlags::VerticalCenter });
@@ -1857,7 +1850,7 @@ void DrawView(const Surface &out, Point startPosition)
 			if (DebugGrid) {
 				int halfTileWidth = TILE_WIDTH / 2;
 				int halfTileHeight = TILE_HEIGHT / 2;
-				if (*GetOptions().Graphics.zoom) {
+				if (ZoomView) {
 					halfTileWidth *= 2;
 					halfTileHeight *= 2;
 				}
@@ -2125,7 +2118,7 @@ int RowsCoveredByPanel()
 	}
 
 	int rows = mainPanelSize.height / TILE_HEIGHT;
-	if (*GetOptions().Graphics.zoom) {
+	if (ZoomView) {
 		rows /= 2;
 	}
 
@@ -2140,7 +2133,7 @@ void CalcTileOffset(int *offsetX, int *offsetY)
 	int x;
 	int y;
 
-	if (!*GetOptions().Graphics.zoom) {
+	if (!ZoomView) {
 		x = screenWidth % TILE_WIDTH;
 		y = viewportHeight % TILE_HEIGHT;
 	} else {
@@ -2171,7 +2164,7 @@ void TilesInView(int *rcolumns, int *rrows)
 		rows++;
 	}
 
-	if (*GetOptions().Graphics.zoom) {
+	if (ZoomView) {
 		// Half the number of tiles, rounded up
 		if ((columns & 1) != 0) {
 			columns++;
@@ -2189,14 +2182,14 @@ void TilesInView(int *rcolumns, int *rrows)
 
 void CalcViewportGeometry()
 {
-	const int zoomFactor = *GetOptions().Graphics.zoom ? 2 : 1;
+	const int zoomFactor = ZoomView ? 2 : 1;
 	const int screenWidth = GetScreenWidth() / zoomFactor;
 	const int screenHeight = GetScreenHeight() / zoomFactor;
 	const int panelHeight = GetMainPanel().size.height / zoomFactor;
 	const int pixelsToPanel = screenHeight - panelHeight;
 	Point playerPosition { screenWidth / 2, pixelsToPanel / 2 };
 
-	if (*GetOptions().Graphics.zoom)
+	if (ZoomView)
 		playerPosition.y += TILE_HEIGHT / 4;
 
 	const int tilesToTop = (playerPosition.y + TILE_HEIGHT - 1) / TILE_HEIGHT;

@@ -16,7 +16,6 @@ set(libdevilutionx_SRCS
   gamemenu.cpp
   gmenu.cpp
   help.cpp
-  hwcursor.cpp
   interfac.cpp
   inv.cpp
   loadsave.cpp

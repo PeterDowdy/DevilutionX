@@ -6528,6 +6528,12 @@ void Flush()
 	FlushPipeline();
 }
 
+void Shutdown()
+{
+	CancelPreloads();
+	FlushPipeline();
+}
+
 namespace {
 
 /** RegisterSprites; a monster type's sprites (``swap``: its TRN's name, "" for none) preload only the art of its own swap. */
@@ -6979,12 +6985,16 @@ void CollectLooks(ClxSprite sprite, const std::vector<uint32_t> &seeds, std::vec
 	}
 }
 
-/** Composes ``work`` on up to ``threads`` threads and keeps what was made for the level of ``generation`` (LooksAhead), within the budget. */
-void MakeLooksAhead(std::vector<LookWork> &work, size_t threads, uint32_t generation)
+/**
+ * Composes ``work`` on up to ``threads`` threads and keeps what was made for the level of ``generation`` (LooksAhead), within the budget.
+ * ``cancel`` (LookWorker::Cancel): the rest is dropped as soon as it is set; the threads are joined before this returns.
+ */
+void MakeLooksAhead(std::vector<LookWork> &work, size_t threads, uint32_t generation, const std::atomic<bool> *cancel = nullptr)
 {
 	std::atomic<size_t> next { 0 };
 	const auto worker = [&]() {
 		for (;;) {
+			if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) break;
 			if (LooksGeneration.load(std::memory_order_relaxed) != generation) break;
 			if (BudgetBytes != 0 && ResidentBytes.load(std::memory_order_relaxed) > BudgetBytes) break; // (the rest: when first drawn)
 			const size_t i = next.fetch_add(1, std::memory_order_relaxed);
@@ -7017,12 +7027,19 @@ void MakeLooksAhead(std::vector<LookWork> &work, size_t threads, uint32_t genera
 	}
 }
 
-/** Looks composed ahead in the background (a monster spawned during play), one request after the other on a thread of its own. */
+/**
+ * Looks composed ahead in the background (a monster spawned during play), one request after the other on a thread of its own. A request
+ * can be thousands of frames (11.7k after a showcase's "spawn" + "looks"): Cancel (CancelPreloads: Init, Shutdown) stops the one running
+ * and waits for it, as Preloader::Cancel, so that it never runs on while SDL quits or the process's static objects go (engine-pin-1209:
+ * SIGFPE in SDL_ConvertSurfaceFormat, a corrupted heap, SIGSEGV at quit).
+ */
 struct LookWorker {
 	std::mutex mtx;
 	std::condition_variable cv;
 	std::deque<std::pair<std::vector<LookWork>, uint32_t>> jobs;
+	bool busy = false;
 	bool stop = false;
+	std::atomic<bool> cancel { false };
 	std::thread thread;
 
 	LookWorker()
@@ -7040,9 +7057,33 @@ struct LookWorker {
 				if (stop) return;
 				job = std::move(jobs.front());
 				jobs.pop_front();
+				busy = true;
 			}
-			MakeLooksAhead(job.first, 2, job.second);
+			MakeLooksAhead(job.first, 2, job.second, &cancel);
+			{
+				const std::lock_guard<std::mutex> lk(mtx);
+				busy = false;
+			}
+			cv.notify_all();
 		}
+	}
+
+	void WaitIdle()
+	{
+		std::unique_lock<std::mutex> lk(mtx);
+		cv.wait(lk, [&]() { return jobs.empty() && !busy; });
+	}
+
+	/** Drops the requests not started, stops the one running and waits for it (its threads joined). */
+	void Cancel()
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			jobs.clear();
+			cancel = true;
+		}
+		WaitIdle();
+		cancel = false;
 	}
 
 	void Add(std::vector<LookWork> &&work, uint32_t generation)
@@ -7060,11 +7101,14 @@ struct LookWorker {
 			const std::lock_guard<std::mutex> lk(mtx);
 			jobs.clear();
 			stop = true;
+			cancel = true;
 		}
 		cv.notify_all();
 		thread.join();
 	}
 };
+
+std::atomic<LookWorker *> TheLookWorker { nullptr }; ///< made at the first request in the background
 
 void RunLookWork(std::vector<LookWork> &&work, bool background)
 {
@@ -7072,6 +7116,7 @@ void RunLookWork(std::vector<LookWork> &&work, bool background)
 	const uint32_t generation = LooksGeneration.load();
 	if (background) {
 		static LookWorker lookWorker;
+		TheLookWorker = &lookWorker;
 		lookWorker.Add(std::move(work), generation);
 		return;
 	}
@@ -7564,9 +7609,10 @@ Preloader &GetPreloader()
 	return preloader;
 }
 
-/** Drops the preloads in the background not started, and stops the one running (Init). */
+/** Drops the preloads in the background not started (sprites, looks composed ahead), and stops the ones running (Init, Shutdown). */
 void CancelPreloads()
 {
+	if (LookWorker *lookWorker = TheLookWorker.load(); lookWorker != nullptr) lookWorker->Cancel();
 	if (ThePreloader != nullptr) ThePreloader->Cancel();
 	CancelDecodes();
 }
@@ -9394,6 +9440,7 @@ void SetExtendCacheForTest(bool /*on*/) { }
 DecodeUse Decoding() { return {}; }
 void PerfEndFrame() { }
 void Flush() { }
+void Shutdown() { }
 
 } // namespace devilution::hd
 

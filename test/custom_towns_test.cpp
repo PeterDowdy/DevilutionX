@@ -918,6 +918,18 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 		EXPECT_EQ(towner.drawAfter, Point(49, 59));
 	}
 	EXPECT_TRUE(foundOgden);
+	// he is drawn with the bar's end only while his square names him (dMonster): one cleared (a showcase's "town" clears every monster
+	// square; it read Towners[-1] and crashed) or naming an NPC the town doesn't have names none
+	Towner *const tavernOwner = GetTowner(TOWN_TAVERN);
+	ASSERT_NE(tavernOwner, nullptr);
+	EXPECT_EQ(TownerOnSquare(ogden), tavernOwner);
+	const auto ogdenSquare = dMonster[ogden.x][ogden.y];
+	dMonster[ogden.x][ogden.y] = 0;
+	EXPECT_EQ(TownerOnSquare(ogden), nullptr);
+	dMonster[ogden.x][ogden.y] = static_cast<int16_t>(Towners.size() + 1);
+	EXPECT_EQ(TownerOnSquare(ogden), nullptr);
+	dMonster[ogden.x][ogden.y] = ogdenSquare;
+	EXPECT_EQ(TownerOnSquare(Point { -1, 0 }), nullptr);
 
 	// light: Tristram fully lit, the inside dark but for its lights
 	EXPECT_TRUE(IsTownLit());

@@ -34,7 +34,6 @@
 #include "game_mode.hpp"
 #include "gmenu.h"
 #include "help.h"
-#include "hwcursor.hpp"
 #include "inv.h"
 #include "items.h"
 #include "levels/tile_properties.hpp"
@@ -42,6 +41,7 @@
 #include "levels/trigs.h"
 #include "minitext.h"
 #include "missiles.h"
+#include "options.h"
 #include "panels/quest_log.hpp"
 #include "panels/spell_icons.hpp"
 #include "panels/spell_list.hpp"
@@ -2076,10 +2076,7 @@ void DetectInputMethod(const SDL_Event &event, const ControllerButtonEvent &game
 		ControlDevice = newControlDevice;
 
 #ifndef USE_SDL1
-		if (ControlDevice != ControlTypes::KeyboardAndMouse) {
-			if (IsHardwareCursor())
-				SetHardwareCursor(CursorInfo::UnknownCursor());
-		} else {
+		if (ControlDevice == ControlTypes::KeyboardAndMouse) {
 			ResetCursor();
 		}
 		if (ControlDevice == ControlTypes::Gamepad) {

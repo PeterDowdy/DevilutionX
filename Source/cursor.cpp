@@ -30,9 +30,9 @@
 #include "engine/render/clx_render.hpp"
 #include "engine/render/hd.hpp"
 #include "engine/render/primitive_render.hpp"
+#include "engine/render/scrollrt.h"
 #include "engine/trn.hpp"
 #include "headless_mode.hpp"
-#include "hwcursor.hpp"
 #include "inv.h"
 #include "levels/town.h"
 #include "levels/trigs.h"
@@ -262,7 +262,7 @@ bool TrySelectPixelBased(Point tile)
 		const Point renderPosition = GetScreenPosition(renderingTile) + renderingOffset;
 		Point spriteTopLeft = renderPosition - Displacement { 0, sprite.height() };
 		Size spriteSize = { sprite.width(), sprite.height() };
-		if (*GetOptions().Graphics.zoom) {
+		if (ZoomView) {
 			spriteSize *= 2;
 			spriteTopLeft *= 2;
 		}
@@ -270,7 +270,7 @@ bool TrySelectPixelBased(Point tile)
 		if (!spriteCoords.contains(MousePosition))
 			return false;
 		Point pointInSprite = Point { 0, 0 } + (MousePosition - spriteCoords.position);
-		if (*GetOptions().Graphics.zoom)
+		if (ZoomView)
 			pointInSprite /= 2;
 		return IsPointWithinClx(pointInSprite, sprite);
 	};
@@ -513,17 +513,6 @@ void NewCursor(int cursId)
 		MyPlayer->HoldItem.clear();
 	}
 	pcurs = cursId;
-
-	if (IsHardwareCursorEnabled() && ControlDevice == ControlTypes::KeyboardAndMouse) {
-		if (!ArtCursor && cursId == CURSOR_NONE)
-			return;
-
-		const CursorInfo newCursor = ArtCursor
-		    ? CursorInfo::UserInterfaceCursor()
-		    : CursorInfo::GameCursor(cursId);
-		if (newCursor != GetCurrentCursorInfo())
-			SetHardwareCursor(newCursor);
-	}
 }
 
 void DrawSoftwareCursor(const Surface &out, Point position, int cursId)
@@ -619,7 +608,7 @@ void AlterMousePositionViaScrolling(Point &screenPosition, Rectangle mainPanel)
  */
 void AlterMousePositionViaZoom(Point &screenPosition)
 {
-	if (*GetOptions().Graphics.zoom) {
+	if (ZoomView) {
 		screenPosition.x /= 2;
 		screenPosition.y /= 2;
 	}
@@ -675,7 +664,7 @@ Point ConvertToTileGrid(Point &screenPosition)
 		currentTile.y++;
 	}
 
-	if (*GetOptions().Graphics.zoom) {
+	if (ZoomView) {
 		screenPosition.y -= TILE_HEIGHT / 4;
 	}
 

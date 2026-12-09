@@ -1,12 +1,14 @@
 #include "DiabloUI/hero/selhero.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -166,14 +168,17 @@ void RenderHeroPanel(const Surface &out, Rectangle rect, std::size_t index, bool
 	const std::string_view labels[] = { _("Strength"), _("Magic"), _("Dexterity"), _("Vitality") };
 	const int values[] = { stats.strength, stats.magic, stats.dexterity, stats.vitality };
 	const int rowH = 14;
-	const int colW = band.size.width / 2;
 	const int statsY = nameRect.position.y + nameRect.size.height + 2;
-	const UiFlags statFlags = UiFlags::FontSize12 | UiFlags::AlignCenter | (focused ? UiFlags::ColorUiSilver : UiFlags::ColorUiSilverDark);
+	const UiFlags statFlags = UiFlags::FontSize12 | UiFlags::AlignCenter | UiFlags::KerningFitSpacing | (focused ? UiFlags::ColorUiSilver : UiFlags::ColorUiSilverDark);
+	std::array<std::string, 4> texts;
+	std::array<int, 4> widths;
 	for (int i = 0; i < 4; ++i) {
-		const int x = band.position.x + (i % 2) * colW;
-		const int y = statsY + (i / 2) * rowH;
-		DrawString(out, StrCat(labels[i], " ", values[i]), Rectangle { { x, y }, { colW, rowH } }, { .flags = statFlags });
+		texts[i] = StrCat(labels[i], " ", values[i]);
+		widths[i] = GetLineWidth(texts[i], GameFont12);
 	}
+	const std::array<Rectangle, 4> cells = heropanels::StatCells(band, statsY, rowH, widths);
+	for (int i = 0; i < 4; ++i)
+		DrawString(out, texts[i], cells[i], { .flags = statFlags });
 }
 
 void RenderHeroPanels()
@@ -359,11 +364,11 @@ void SelheroListSelect(size_t value)
 				continue;
 			}
 
-			if (heroClass == HeroClass::Bard && !HaveBardAssets() && !(*GetOptions().Gameplay.testBard)) {
+			if (heroClass == HeroClass::Bard && !HaveBardAssets()) {
 				continue;
 			}
 
-			if (heroClass == HeroClass::Barbarian && !HaveBarbarianAssets() && !(*GetOptions().Gameplay.testBarbarian)) {
+			if (heroClass == HeroClass::Barbarian && !HaveBarbarianAssets()) {
 				continue;
 			}
 

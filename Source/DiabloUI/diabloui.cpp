@@ -46,7 +46,6 @@
 #include "engine/surface.hpp"
 #include "engine/ticks.hpp"
 #include "headless_mode.hpp"
-#include "hwcursor.hpp"
 #include "init.hpp"
 #include "options.h"
 #include "player.h"
@@ -166,7 +165,6 @@ void UiUpdateFadePalette()
 		fadeTc = 0;
 		ApplyGlobalBrightness(system_palette.data(), logical_palette.data());
 		SystemPaletteUpdated();
-		if (IsHardwareCursor()) ReinitializeHardwareCursor();
 		return;
 	}
 
@@ -175,7 +173,6 @@ void UiUpdateFadePalette()
 	ApplyFadeLevel(fadeValue, system_palette.data(), palette);
 
 	SystemPaletteUpdated();
-	if (IsHardwareCursor()) ReinitializeHardwareCursor();
 }
 
 #ifdef __3DS__
@@ -426,10 +423,6 @@ void UiOnBackgroundChange()
 {
 	StartUiFadeIn();
 
-	if (IsHardwareCursorEnabled() && ArtCursor && ControlDevice == ControlTypes::KeyboardAndMouse && GetCurrentCursorInfo().type() != CursorType::UserInterface) {
-		SetHardwareCursor(CursorInfo::UserInterfaceCursor());
-	}
-
 	// It may take some time to get to the first `UiFadeIn()` call from here
 	// if there is non-trivial initialization work, such as loading the list
 	// of single-player characters.
@@ -548,9 +541,6 @@ void UiHandleEvents(SDL_Event *event)
 	case SDL_EVENT_WINDOW_MINIMIZED:
 		gbActive = false;
 		break;
-	case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-		DoReinitializeHardwareCursor();
-		break;
 	case SDL_EVENT_WINDOW_FOCUS_LOST:
 		if (*GetOptions().Gameplay.pauseOnFocusLoss) music_mute();
 		break;
@@ -566,13 +556,6 @@ void UiHandleEvents(SDL_Event *event)
 			gbActive = true;
 		} else if (IsAnyOf(event->window.event, SDL_WINDOWEVENT_HIDDEN, SDL_WINDOWEVENT_MINIMIZED)) {
 			gbActive = false;
-		} else if (event->window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
-			// We reinitialize immediately (by calling `DoReinitializeHardwareCursor` instead of `ReinitializeHardwareCursor`)
-			// because the cursor's Enabled state may have changed, resulting in changes to visibility.
-			//
-			// For example, if the previous size was too large for a hardware cursor then it was invisible
-			// but may now become visible.
-			DoReinitializeHardwareCursor();
 		} else if (event->window.event == SDL_WINDOWEVENT_FOCUS_LOST && *GetOptions().Gameplay.pauseOnFocusLoss) {
 			music_mute();
 		} else if (event->window.event == SDL_WINDOWEVENT_FOCUS_GAINED && *GetOptions().Gameplay.pauseOnFocusLoss) {
@@ -881,11 +864,6 @@ void UiPollAndRender(std::optional<tl::function_ref<bool(SDL_Event &)>> eventHan
 	UiRenderListItems();
 	DrawMouse();
 	UiFadeIn();
-
-	// Must happen after at least one call to `UiFadeIn` with non-zero fadeValue.
-	// `UiFadeIn` reinitializes the hardware cursor only for fadeValue > 0.
-	if (IsHardwareCursor() && fadeValue != 0)
-		SetHardwareCursorVisible(ControlDevice == ControlTypes::KeyboardAndMouse);
 
 #ifdef __3DS__
 	// Keyboard blocks until input is finished
@@ -1238,7 +1216,7 @@ bool UiItemMouseEvents(SDL_Event *event, const std::vector<std::unique_ptr<UiIte
 
 void DrawMouse()
 {
-	if (ControlDevice != ControlTypes::KeyboardAndMouse || IsHardwareCursor() || !ArtCursor)
+	if (ControlDevice != ControlTypes::KeyboardAndMouse || !ArtCursor)
 		return;
 	RenderClxSprite(Surface(DiabloUiSurface()), (*ArtCursor)[0], MousePosition);
 }
