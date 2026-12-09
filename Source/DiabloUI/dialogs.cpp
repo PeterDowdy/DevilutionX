@@ -30,7 +30,6 @@
 #include "engine/point.hpp"
 #include "engine/render/text_render.hpp"
 #include "headless_mode.hpp"
-#include "hwcursor.hpp"
 #include "init.hpp"
 #include "utils/is_of.hpp"
 #include "utils/language.h"
@@ -83,7 +82,7 @@ bool Init(std::string_view caption, std::string_view text, bool error, bool rend
 			}
 		}
 	}
-	if (!IsHardwareCursor() && !ArtCursor) {
+	if (!ArtCursor) {
 		ArtCursor = LoadPcx("ui_art\\cursor", /*transparentColor=*/0);
 	}
 	LoadDialogButtonGraphics();
@@ -183,12 +182,6 @@ void UiOkDialog(std::string_view caption, std::string_view text, bool error, con
 			}
 		}
 		return;
-	}
-
-	if (IsHardwareCursor()) {
-		if (!SDLC_ShowCursor()) {
-			LogError("{}", SDL_GetError());
-		}
 	}
 
 	if (!Init(caption, text, error, !renderBehind.empty())) {

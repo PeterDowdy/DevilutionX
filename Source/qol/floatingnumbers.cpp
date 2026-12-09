@@ -11,6 +11,7 @@
 #include <SDL.h>
 #endif
 
+#include "engine/render/scrollrt.h"
 #include "engine/render/text_render.hpp"
 #include "options.h"
 #include "utils/str_cat.hpp"
@@ -87,7 +88,7 @@ void DrawFloatingNumbers(const Surface &out, Point viewPosition, Displacement of
 		Displacement worldOffset = viewPosition - floatingNum.startPos;
 		worldOffset = worldOffset.worldToScreen() + offset + Displacement { TILE_WIDTH / 2, -TILE_HEIGHT / 2 } + floatingNum.startOffset;
 
-		if (*GetOptions().Graphics.zoom) {
+		if ZoomView {
 			worldOffset *= 2;
 		}
 

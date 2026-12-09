@@ -51,6 +51,7 @@
 #include "engine/random.hpp"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/hd.hpp"
+#include "engine/render/scrollrt.h"
 #include "engine/sound.h"
 #include "game_mode.hpp"
 #include "gamemenu.h"
@@ -58,7 +59,6 @@
 #include "hd_showcase.h"
 #include "headless_mode.hpp"
 #include "help.h"
-#include "hwcursor.hpp"
 #include "init.hpp"
 #include "inv.h"
 #include "levels/drlg_l1.h"
@@ -1336,8 +1336,6 @@ void DiabloInit()
 			// Reinitialize the UI Elements because we changed the game
 			UnloadUiGFX();
 			UiInitialize();
-			if (IsHardwareCursor())
-				SetHardwareCursor(CursorInfo::UnknownCursor());
 		}
 	}
 
@@ -2112,7 +2110,7 @@ void InitKeymapActions()
 	    N_("Zoom Game Screen."),
 	    'Z',
 	    [] {
-		    GetOptions().Graphics.zoom.SetValue(!*GetOptions().Graphics.zoom);
+		    ZoomView = !ZoomView;
 		    CalcViewportGeometry();
 	    },
 	    nullptr,
@@ -2645,7 +2643,7 @@ void InitPadmapActions()
 	    N_("Zoom Game Screen."),
 	    ControllerButton_NONE,
 	    [] {
-		    GetOptions().Graphics.zoom.SetValue(!*GetOptions().Graphics.zoom);
+		    ZoomView = !ZoomView;
 		    CalcViewportGeometry();
 	    },
 	    nullptr,
@@ -3635,9 +3633,6 @@ bool game_loop(bool bStartup)
 
 void diablo_color_cyc_logic()
 {
-	if (!*GetOptions().Graphics.colorCycling)
-		return;
-
 	if (PauseMode != 0)
 		return;
 

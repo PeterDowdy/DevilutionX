@@ -2387,19 +2387,13 @@ bool IsItemAvailable(int i)
 	if (gbIsHellfire)
 		return true;
 
-	return (
-	           i != IDI_MAPOFDOOM                   // Cathedral Map
-	           && i != IDI_LGTFORGE                 // Bovine Plate
-	           && (i < IDI_OIL || i > IDI_GREYSUIT) // Hellfire exclusive items
-	           && (i < 83 || i > 86)                // Oils
-	           && i != 92                           // Scroll of Search
-	           && (i < 161 || i > 165)              // Runes
-	           && i != IDI_SORCERER                 // Short Staff of Mana
-	           )
-	    || (
-	        // Bard items are technically Hellfire-exclusive
-	        // but are just normal items with adjusted stats.
-	        *GetOptions().Gameplay.testBard && IsAnyOf(i, IDI_BARDSWORD, IDI_BARDDAGGER));
+	return i != IDI_MAPOFDOOM                // Cathedral Map
+	    && i != IDI_LGTFORGE                 // Bovine Plate
+	    && (i < IDI_OIL || i > IDI_GREYSUIT) // Hellfire exclusive items (the bard's sword and dagger among them)
+	    && (i < 83 || i > 86)                // Oils
+	    && i != 92                           // Scroll of Search
+	    && (i < 161 || i > 165)              // Runes
+	    && i != IDI_SORCERER;                // Short Staff of Mana
 }
 
 uint8_t GetOutlineColor(const Item &item, bool checkReq)

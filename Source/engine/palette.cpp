@@ -25,7 +25,6 @@
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
 #include "headless_mode.hpp"
-#include "hwcursor.hpp"
 #include "levels/town_data.h"
 #include "options.h"
 #include "utils/display.h"
@@ -219,9 +218,7 @@ void LoadRndLvlPal(dungeon_type l)
 	int rv = RandomIntBetween(1, 4);
 	char szFileName[27];
 	if (l == DTYPE_NEST) {
-		if (!*GetOptions().Graphics.alternateNestArt) {
-			rv++;
-		}
+		rv++;
 		*BufCopy(szFileName, R"(nlevels\l6data\l6base)", rv, ".pal") = '\0';
 	} else {
 		char nbuf[3];
@@ -299,11 +296,6 @@ void PaletteFadeIn(int fr, const std::array<SDL_Color, 256> &srcPalette)
 			ApplyFadeLevel(i, system_palette.data(), palette.data());
 			SystemPaletteUpdated();
 
-			// We can skip hardware cursor update for fade level 0 (everything is black).
-			if (i != 0 && IsHardwareCursor()) {
-				ReinitializeHardwareCursor();
-			}
-
 			prevFadeValue = i;
 
 			BltFast(nullptr, nullptr);
@@ -313,7 +305,6 @@ void PaletteFadeIn(int fr, const std::array<SDL_Color, 256> &srcPalette)
 	system_palette = palette;
 	SystemPaletteUpdated();
 	RedrawEverything();
-	if (IsHardwareCursor()) ReinitializeHardwareCursor();
 
 	if (fr <= 0) {
 		BltFast(nullptr, nullptr);
@@ -352,7 +343,6 @@ void PaletteFadeOut(int fr, const std::array<SDL_Color, 256> &srcPalette)
 	}
 
 	BlackPalette();
-	if (IsHardwareCursor()) ReinitializeHardwareCursor();
 
 	if (fr <= 0) {
 		BltFast(nullptr, nullptr);

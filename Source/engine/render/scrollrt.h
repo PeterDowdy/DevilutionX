@@ -10,10 +10,13 @@
 #include "engine/displacement.hpp"
 #include "engine/point.hpp"
 #include "engine/surface.hpp"
+#include "utils/attributes.h"
 
 namespace devilution {
 
 extern bool AutoMapShowItems;
+/** The view is zoomed in (twice the size, half the squares): the Zoom key toggles it; every game starts without (not a setting). */
+extern DVL_API_FOR_TEST bool ZoomView;
 extern bool frameflag;
 
 /**

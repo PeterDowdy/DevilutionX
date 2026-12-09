@@ -29,7 +29,6 @@
 #include "engine/render/hd.hpp"
 #include "engine/render/text_render.hpp"
 #include "engine/size.hpp"
-#include "hwcursor.hpp"
 #include "inv_iterators.hpp"
 #include "levels/tile_properties.hpp"
 #include "levels/town.h"

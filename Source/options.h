@@ -536,27 +536,11 @@ struct GraphicsOptions : OptionCategoryBase {
 	OptionEntryEnum<FrameRateControl> frameRateControl;
 	/** @brief Brightness level. */
 	OptionEntryInt<int> brightness;
-	/** @brief Zoom on start. */
-	OptionEntryBoolean zoom;
-	/** @brief Subtile lighting for smoother light gradients. */
-	OptionEntryBoolean perPixelLighting;
-	/** @brief Enable color cycling animations. */
-	OptionEntryBoolean colorCycling;
-	/** @brief Use alternate nest palette. */
-	OptionEntryBoolean alternateNestArt;
 	/**
 	 * @brief The HD pack to load (diablo.ini "HD Pack", not in the settings menu): a folder or an .hdpk archive, absolute or relative to the
 	 * config folder; empty: none. DEVILUTIONX_HD_PACK, when set, wins over it.
 	 */
 	std::string hdPack;
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-	/** @brief Use a hardware cursor (SDL2 only). */
-	OptionEntryBoolean hardwareCursor;
-	/** @brief Use a hardware cursor for items. */
-	OptionEntryBoolean hardwareCursorForItems;
-	/** @brief Maximum width / height for the hardware cursor. Larger cursors fall back to software. */
-	OptionEntryInt<int> hardwareCursorMaxSize;
-#endif
 	/** @brief Show FPS, even without the -f command line flag. */
 	OptionEntryBoolean showFPS;
 };
@@ -585,10 +569,6 @@ struct GameplayOptions : OptionCategoryBase {
 	/** @brief Score kills, gold, potions and identifying in multiplayer games this player hosts (point values in [Scoring]). */
 	OptionEntryBoolean scoring;
 #endif
-	/** @brief Enable the bard hero class. */
-	OptionEntryBoolean testBard;
-	/** @brief Enable the babarian hero class. */
-	OptionEntryBoolean testBarbarian;
 	/** @brief Show the current level progress. */
 	OptionEntryBoolean experienceBar;
 	/** @brief Display current/max health values on health globe. */
@@ -930,8 +910,6 @@ struct Options {
  * @brief Get the Options singleton object
  */
 [[nodiscard]] Options &GetOptions();
-
-bool HardwareCursorSupported();
 
 /**
  * @brief Save game configurations to ini file

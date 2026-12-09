@@ -30,7 +30,6 @@
 #include "engine/rectangle.hpp"
 #include "engine/render/text_render.hpp"
 #include "game_mode.hpp"
-#include "hwcursor.hpp"
 #include "items.h"
 #include "options.h"
 #include "utils/enum_traits.h"
@@ -236,7 +235,6 @@ bool ChangeOptionValue(OptionEntryBase *pOption, size_t listIndex)
 		// Reinitialize UI with changed settings (for example game mode, language or resolution)
 		UiInitialize();
 		InitItemGFX();
-		SetHardwareCursor(CursorInfo::UnknownCursor());
 		return false;
 	}
 
