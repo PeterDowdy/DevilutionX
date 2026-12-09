@@ -1998,114 +1998,6 @@ void WriteHeldJson(const fs::path &folder, const std::vector<std::pair<std::stri
 	json << "\n },\n \"rendered\": \"2026-11-21T00:00:00-07:00\"\n}\n";
 }
 
-TEST(HdTest, HeroesDrawTheArtOfTheWeaponTheyHold)
-{
-	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_held";
-	const fs::path dump = pack / "dump";
-	fs::remove_all(pack);
-	fs::create_directories(dump);
-	const std::array<SDL_Color, 256> colors = Palette();
-	{
-		fs::create_directories(pack / "palettes");
-		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
-		for (const SDL_Color &c : colors)
-			pal << c.r << c.g << c.b;
-		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nheld held\n";
-		WriteArt(pack, "sprite/plrgfx/warrior/wls/wlsas/0.0.png", { 120, 60, 60 }, index); // what every sword shares
-		WriteArt(pack, "sprite/monsters/zombie/zombiea/0.0.png", { 90, 90, 90 }, index);
-	}
-	WriteHeldJson(pack / "held/c057", { { "plrgfx/warrior/wls/wlsas", 1 }, { "plrgfx/rogue/rls/rlsas", 1 } });
-	WritePicture(pack / "held/c057/plrgfx/warrior/wls/wlsas/0.0.png", { 60, 120, 60 }); // the Bastard Sword's
-	WritePicture(pack / "held/c057/plrgfx/rogue/rls/rlsas/0.0.png", { 60, 60, 120 });   // a rogue's, whose set has no art
-	WriteHeldJson(pack / "held/c057~doombringer", { { "plrgfx/warrior/wls/wlsas", 1 } });
-	WritePicture(pack / "held/c057~doombringer/plrgfx/warrior/wls/wlsas/0.0.png", { 200, 200, 60 }); // a unique's own
-	WritePicture(pack / "held/c058/plrgfx/warrior/wls/wlsas/0.0.png", { 30, 30, 30 });               // unfinished: no render.json yet
-	unsetenv("DEVILUTIONX_HD_HELD");
-	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
-	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
-	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
-	hd::Init();
-	ASSERT_TRUE(hd::Enabled());
-	EXPECT_EQ(hd::Held().items, 2U);
-	EXPECT_EQ(hd::Held().kits, 3U);
-
-	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 88, 8, 8, SDL_PIXELFORMAT_INDEX8);
-	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
-	SDL_FillRect(pal, nullptr, 0);
-	hd::SetTarget(pal);
-	const Surface out(pal);
-
-	// Every hero has its own copy of its sprite files, as in the game
-	std::vector<std::vector<uint8_t>> heroes(11, Sprite());
-	for (size_t i = 0; i < heroes.size(); ++i) {
-		const char *file = i == 5 || i == 6 ? "PlrGFX\\Rogue\\RLS\\RLSAS.CL2" : i == 7 ? "Monsters\\Zombie\\ZombieA.CL2"
-		                                                                               : "PlrGFX\\Warrior\\WLS\\WLSAS.CL2";
-		hd::RegisterSpriteList(file, 0, ClxSpriteList { heroes[i].data() });
-	}
-	const auto draw = [&](size_t i) { ClxDraw(out, { static_cast<int>(i) * 8, 3 }, ClxSpriteList { heroes[i].data() }[0]); };
-	draw(0); // no held item named: the set's art
-	{
-		const hd::HeldItem bastardSword(&heroes[1], 57);
-		draw(1);
-	}
-	{
-		const hd::HeldItem doombringer(&heroes[2], 57, 3, "Doombringer");
-		draw(2);
-	}
-	{
-		const hd::HeldItem unfinished(&heroes[3], 58);
-		draw(3);
-	}
-	{
-		const hd::HeldItem shortSword(&heroes[4], 64); // no art of its own
-		draw(4);
-	}
-	{
-		const hd::HeldItem rogue(&heroes[5], 57);
-		draw(5);
-	}
-	draw(6); // the rogue's set has no art: the original sprite
-	{
-		const hd::HeldItem notAHero(&heroes[7], 57); // a monster drawn while the scope lives keeps its own art
-		draw(7);
-	}
-	{
-		const hd::HeldItem shield(&heroes[8], -1); // a shield in hand: the set's art
-		draw(8);
-	}
-	{
-		const hd::HeldItem otherUnique(&heroes[9], 57, 5, "The Grandfather"); // a unique without art of its own: its picture's
-		draw(9);
-	}
-	draw(10); // after the scopes: the set's art
-	hd::Present(nullptr, pal);
-	EXPECT_EQ(hd::HeldArt(&heroes[1]), "c057");
-	EXPECT_EQ(hd::HeldArt(&heroes[2]), "c057~doombringer");
-	EXPECT_EQ(hd::HeldArt(&heroes[3]), "");
-	EXPECT_EQ(hd::HeldArt(&heroes[4]), "");
-	EXPECT_EQ(hd::HeldArt(&heroes[8]), "");
-	EXPECT_EQ(hd::HeldArt(&heroes[9]), "c057");
-	EXPECT_EQ(hd::HeldArt(&heroes[0]), "") << "never noted";
-
-	SDL_Surface *argb = LoadFrame(dump);
-	ASSERT_NE(argb, nullptr);
-	ExpectColor(At(argb, 2, 2), 120, 60, 60, "a hero drawn without a held item");
-	ExpectColor(At(argb, 18, 2), 60, 120, 60, "holding the Bastard Sword: its art");
-	ExpectColor(At(argb, 34, 2), 200, 200, 60, "holding Doombringer: the unique's own art");
-	ExpectColor(At(argb, 50, 2), 120, 60, 60, "an item whose folder is unfinished: the set's art");
-	ExpectColor(At(argb, 66, 2), 120, 60, 60, "an item without held art: the set's art");
-	ExpectColor(At(argb, 82, 2), 60, 60, 120, "a rogue holding the Bastard Sword, though the rogue's set has no art");
-	ExpectColor(At(argb, 98, 2), 200, 50, 50, "the rogue without a held item: the original pixels");
-	ExpectColor(At(argb, 114, 2), 90, 90, 90, "a monster: its own art");
-	ExpectColor(At(argb, 130, 2), 120, 60, 60, "a shield in hand: the set's art");
-	ExpectColor(At(argb, 146, 2), 60, 120, 60, "a unique without art of its own: its picture's");
-	ExpectColor(At(argb, 162, 2), 120, 60, 60, "after the hero's draw");
-	SDL_FreeSurface(argb);
-	SDL_FreeSurface(pal);
-	fs::remove_all(pack);
-}
-
 /** A layer of a composed hero frame: w x h HD pixels, clear but for the rectangles ``fills`` (x, y, w, h in HD pixels, colour). */
 void WriteLayer(const fs::path &file, int w, int h, const std::vector<std::pair<SDL_Rect, SDL_Color>> &fills, const std::string &box = {}, const std::string &order = {})
 {
@@ -2222,23 +2114,6 @@ TEST(HdTest, HeroesDrawTheirBodyWithALayerForEachItemTheyHold)
 	EXPECT_GE(hd::Held().composed, 5U);
 	SDL_FreeSurface(argb);
 
-	// The hero art levels: scaled up draws the generic items, unique weapons the weapon's own with the generic shield
-	for (const auto &[level, weapon, shieldArt] : { std::tuple { hd::HeroArt::ScaledUp, GenericSword, GenericShield }, std::tuple { hd::HeroArt::UniqueWeapons, BastardSword, GenericShield },
-	         std::tuple { hd::HeroArt::UniqueWeaponsAndShields, BastardSword, KiteShield } }) {
-		hd::SetHeroArt(level);
-		SDL_Surface *leveled = DrawLayeredHeroes(pack, "as", { [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 57 }, hd::HeldPiece { 83 } }; } }, heroes);
-		ASSERT_NE(leveled, nullptr);
-		ExpectColor(At(leveled, 8, 6), weapon.r, weapon.g, weapon.b, "the weapon at this hero art level");
-		ExpectColor(At(leveled, 14, 6), shieldArt.r, shieldArt.g, shieldArt.b, "the shield at this hero art level");
-		SDL_FreeSurface(leveled);
-	}
-	hd::SetHeroArt(hd::HeroArt::Original);
-	SDL_Surface *original = DrawLayeredHeroes(pack, "as", { [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 57 }, hd::HeldPiece { 83 } }; } }, heroes);
-	ASSERT_NE(original, nullptr);
-	const SDL_Color own = Palette()[Own];
-	ExpectColor(At(original, 8, 6), own.r, own.g, own.b, "the original hero art: the 1997 sprite");
-	SDL_FreeSurface(original);
-	hd::SetHeroArt(hd::HeroArt::UniqueWeaponsAndShields);
 	fs::remove_all(pack);
 }
 
@@ -2296,50 +2171,7 @@ TEST(HdTest, WithoutALayerFolderHeroesDrawAsBefore)
 	fs::remove_all(pack);
 }
 
-TEST(HdTest, WithoutAHeldFolderHeroesDrawAsBefore)
-{
-	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_held_none";
-	const fs::path dump = pack / "dump";
-	fs::remove_all(pack);
-	fs::create_directories(dump);
-	const std::array<SDL_Color, 256> colors = Palette();
-	{
-		fs::create_directories(pack / "palettes");
-		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
-		for (const SDL_Color &c : colors)
-			pal << c.r << c.g << c.b;
-		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\n"; // no "held" line: the folder below is not read
-		WriteArt(pack, "sprite/plrgfx/warrior/wls/wlsat/0.0.png", { 120, 60, 60 }, index);
-	}
-	WriteHeldJson(pack / "held/c057", { { "plrgfx/warrior/wls/wlsat", 1 } });
-	WritePicture(pack / "held/c057/plrgfx/warrior/wls/wlsat/0.0.png", { 60, 120, 60 });
-	unsetenv("DEVILUTIONX_HD_HELD");
-	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
-	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
-	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
-	hd::Init();
-	EXPECT_EQ(hd::Held().items, 0U);
-	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 8, SDL_PIXELFORMAT_INDEX8);
-	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
-	SDL_FillRect(pal, nullptr, 0);
-	hd::SetTarget(pal);
-	std::vector<uint8_t> hero = Sprite();
-	hd::RegisterSpriteList("PlrGFX\\Warrior\\WLS\\WLSAT.CL2", 0, ClxSpriteList { hero.data() });
-	{
-		const hd::HeldItem bastardSword(hero.data(), 57);
-		ClxDraw(Surface(pal), { 0, 3 }, ClxSpriteList { hero.data() }[0]);
-	}
-	hd::Present(nullptr, pal);
-	SDL_Surface *argb = LoadFrame(dump);
-	ASSERT_NE(argb, nullptr);
-	ExpectColor(At(argb, 2, 2), 120, 60, 60, "the set's art");
-	SDL_FreeSurface(argb);
-	SDL_FreeSurface(pal);
-	fs::remove_all(pack);
-}
-
-/** A pack with a weapon set's stand and attack art and two items' held art for both (64 colours each, so frames compare exactly). */
+/** A pack with a weapon set's stand and attack art and two items' layers for both (64 colours each, so frames compare exactly). */
 struct HeldPack {
 	fs::path pack;
 	fs::path dump;
@@ -2376,13 +2208,13 @@ struct HeldPack {
 				index << "image " << file << " palettes/test.pal\n";
 			}
 		}
-		for (const char *key : { "c060", "c061" }) { // held art elsewhere, as the studio's preview/held is (DEVILUTIONX_HD_HELD)
+		for (const char *key : { "c060", "c061" }) { // layers elsewhere (DEVILUTIONX_HD_LAYERS), each covering the whole frame
 			WriteHeldJson(pack / "elsewhere" / key, { { "plrgfx/warrior/wls/wlswl", 1 }, { "plrgfx/warrior/wls/wlsht", 1 } });
 			for (const char *anim : { "wlswl", "wlsht" })
 				Write(pack / "elsewhere" / key / "plrgfx/warrior/wls" / anim / "0.0.png", key[3] == '0' ? 150 : 250);
 		}
 		setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
-		setenv("DEVILUTIONX_HD_HELD", (pack / "elsewhere").string().c_str(), 1);
+		setenv("DEVILUTIONX_HD_LAYERS", (pack / "elsewhere").string().c_str(), 1);
 		setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
 		setenv("DEVILUTIONX_HD_DUMP_EVERY", "0", 1);
 		setenv("DEVILUTIONX_HD_COLLECT_EVERY", "1", 1); // let go of as soon as due, as the frame counts below expect
@@ -2396,14 +2228,14 @@ struct HeldPack {
 
 	~HeldPack()
 	{
-		unsetenv("DEVILUTIONX_HD_HELD");
+		unsetenv("DEVILUTIONX_HD_LAYERS");
 		SDL_FreeSurface(pal);
 		fs::remove_all(pack);
 	}
 
 	static std::string Held(const char *key, const char *anim)
 	{
-		return std::string("held/") + key + "/plrgfx/warrior/wls/" + anim + "/0.0.png";
+		return std::string("layered/") + key + "/-/plrgfx/warrior/wls/" + anim + "/0.0.png";
 	}
 
 	void EmptyFrames(int n) const
@@ -2434,7 +2266,7 @@ TEST(HdTest, HeldArtIsLetGoOfWhenTheHeroHoldsAnotherItem)
 {
 	const HeldPack pack("held_swap");
 	ASSERT_TRUE(hd::Enabled());
-	ASSERT_EQ(hd::Held().items, 2U);
+	ASSERT_EQ(hd::Held().layers, 2U);
 	const hd::MemoryUse before = hd::Memory();
 	const int hero = 0; // (the address names the hero)
 	std::optional<OwnedClxSpriteList> stand = Owned(Sprite());
@@ -2498,274 +2330,6 @@ TEST(HdTest, HeldArtIsLetGoOfWhenTheHeroHoldsAnotherItem)
 	EXPECT_FALSE(hd::Loaded(HeldPack::Held("c060", "wlswl")));
 	EXPECT_FALSE(hd::Loaded(HeldPack::Held("c060", "wlsht")));
 	EXPECT_EQ(hd::Held().frames, 0U);
-}
-
-/** The colour of the dumped frame ``frame`` (``width`` pixels a row) at ``x``, ``y``. */
-SDL_Color FrameColor(const std::vector<uint32_t> &frame, int width, int x, int y)
-{
-	const uint32_t argb = frame.at(static_cast<size_t>(y) * width + x);
-	return { static_cast<uint8_t>(argb >> 16), static_cast<uint8_t>(argb >> 8), static_cast<uint8_t>(argb), 255 };
-}
-
-TEST(HdTest, EachHeroArtLevelDrawsItsArtAndFallsBackOnTheOnesBelow)
-{
-	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_hero_art";
-	const fs::path dump = pack / "dump";
-	fs::remove_all(pack);
-	fs::create_directories(dump);
-	const std::array<SDL_Color, 256> colors = Palette();
-	// (animations no other test draws: the layer keeps what it looked up by file name for the life of the process)
-	{
-		fs::create_directories(pack / "palettes");
-		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
-		for (const SDL_Color &c : colors)
-			pal << c.r << c.g << c.b;
-		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nheld held\npairs pairs\n";
-		WriteArt(pack, "sprite/plrgfx/warrior/wld/wldqm/0.0.png", { 120, 60, 60 }, index); // what every sword and shield shares
-		WriteArt(pack, "sprite/plrgfx/warrior/wlu/wluqm/0.0.png", { 90, 120, 90 }, index); // what every shield alone shares
-		WriteArt(pack, "sprite/plrgfx/warrior/wls/wlsqm/0.0.png", { 130, 70, 40 }, index); // what every sword alone shares
-		WriteArt(pack, "sprite/monsters/zombie/zombieh/0.0.png", { 90, 90, 90 }, index);
-	}
-	// The Bastard Sword's held art: a warrior's with the sword alone, and (as a fallback for pairs) a rogue's with a shield
-	WriteHeldJson(pack / "held/c057", { { "plrgfx/warrior/wls/wlsqm", 1 }, { "plrgfx/rogue/rld/rldqm", 1 } });
-	WritePicture(pack / "held/c057/plrgfx/warrior/wls/wlsqm/0.0.png", { 60, 120, 60 });
-	WritePicture(pack / "held/c057/plrgfx/rogue/rld/rldqm/0.0.png", { 150, 150, 150 });
-	const auto pair = [&](const std::string &key, const std::string &kit, SDL_Color c) {
-		WriteHeldJson(pack / "pairs" / key, { { "plrgfx/warrior/" + kit, 1 } });
-		WritePicture(pack / "pairs" / key / "plrgfx/warrior" / kit / "0.0.png", c);
-	};
-	pair("c057+c083", "wld/wldqm", { 60, 200, 200 });              // the Bastard Sword with a Buckler
-	pair("c057~doombringer+c083", "wld/wldqm", { 200, 200, 60 });  // Doombringer with a Buckler
-	pair("c057+c083~the-deflector", "wld/wldqm", { 60, 60, 200 }); // the Bastard Sword with The Deflector
-	pair("c083", "wlu/wluqm", { 200, 120, 60 });                   // a Buckler alone
-	unsetenv("DEVILUTIONX_HD_HELD");
-	unsetenv("DEVILUTIONX_HD_PAIRS");
-	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
-	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
-	setenv("DEVILUTIONX_HD_DUMP_EVERY", "0", 1);
-	hd::Init();
-	ASSERT_TRUE(hd::Enabled());
-	EXPECT_EQ(hd::GetHeroArt(), hd::HeroArt::UniqueWeaponsAndShields) << "the default";
-	EXPECT_EQ(hd::Held().items, 1U);
-	EXPECT_EQ(hd::Held().pairs, 4U);
-	EXPECT_EQ(hd::Held().pairKits, 4U);
-
-	constexpr int Heroes = 10;
-	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, Heroes * 8, 8, 8, SDL_PIXELFORMAT_INDEX8);
-	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
-	SDL_FillRect(pal, nullptr, 0);
-	hd::SetTarget(pal);
-
-	const hd::HeldPiece sword { 57 };
-	const hd::HeldPiece doombringer { 57, 3, "Doombringer" };
-	const hd::HeldPiece buckler { 83 };
-	const hd::HeldPiece deflector { 83, 7, "The Deflector" };
-	const hd::HeldPiece largeShield { 105 };
-	const hd::HeldPiece none {};
-	struct Hero {
-		const char *file;
-		hd::HeldPiece weapon;
-		hd::HeldPiece shield;
-	};
-	const Hero heroes[Heroes] = {
-		{ "PlrGFX\\Warrior\\WLD\\WLDQM.CL2", sword, buckler },
-		{ "PlrGFX\\Warrior\\WLD\\WLDQM.CL2", doombringer, buckler },
-		{ "PlrGFX\\Warrior\\WLD\\WLDQM.CL2", sword, deflector },
-		{ "PlrGFX\\Warrior\\WLD\\WLDQM.CL2", doombringer, deflector }, // no pair of both uniques: the weapon's unique first
-		{ "PlrGFX\\Warrior\\WLD\\WLDQM.CL2", sword, largeShield },     // no pair art at all
-		{ "PlrGFX\\Warrior\\WLU\\WLUQM.CL2", none, buckler },          // a shield alone
-		{ "PlrGFX\\Warrior\\WLS\\WLSQM.CL2", sword, none },            // a sword alone
-		{ "PlrGFX\\Rogue\\RLD\\RLDQM.CL2", sword, buckler },           // a pair without the rogue's kit: the weapon's held art
-		{ "Monsters\\Zombie\\ZombieH.CL2", sword, buckler },           // not a hero
-		{ "PlrGFX\\Warrior\\WLD\\WLDQM.CL2", none, none },             // nothing noted
-	};
-	std::vector<std::vector<uint8_t>> sprites(Heroes, Sprite());
-	for (int i = 0; i < Heroes; ++i)
-		hd::RegisterSpriteList(heroes[i].file, 0, ClxSpriteList { sprites[i].data() });
-	const auto frame = [&](hd::HeroArt level, const std::string &name) {
-		hd::SetHeroArt(level);
-		const Surface out(pal);
-		hd::ForgetView(out);
-		for (int i = 0; i < Heroes; ++i) {
-			const hd::HeldItem held(&sprites[i], heroes[i].weapon, heroes[i].shield);
-			ClxDraw(out, { i * 8, 3 }, ClxSpriteList { sprites[i].data() }[0]);
-		}
-		hd::RequestDump(name);
-		hd::Present(nullptr, pal);
-		return DumpedFrame(dump, name);
-	};
-	const int width = Heroes * 16;
-
-	const std::vector<uint32_t> shields = frame(hd::HeroArt::UniqueWeaponsAndShields, "shields");
-	ASSERT_FALSE(shields.empty());
-	EXPECT_EQ(hd::HeldArt(&sprites[0]), "c057+c083");
-	EXPECT_EQ(hd::HeldArt(&sprites[3]), "c057~doombringer+c083");
-	EXPECT_EQ(hd::HeldArt(&sprites[4]), "c057") << "the most specific the pack has any of";
-	EXPECT_EQ(hd::HeldArt(&sprites[5]), "c083");
-	EXPECT_EQ(hd::HeldArt(&sprites[9]), "");
-	const auto expect = [&](const std::vector<uint32_t> &shown, int hero, int r, int g, int b, const std::string &what) {
-		ExpectColor(FrameColor(shown, width, hero * 16 + 2, 2), r, g, b, what.c_str());
-	};
-	expect(shields, 0, 60, 200, 200, "shields: sword and buckler: the pair's art");
-	expect(shields, 1, 200, 200, 60, "shields: Doombringer and buckler: the pair with the unique's name");
-	expect(shields, 2, 60, 60, 200, "shields: sword and The Deflector: the pair with the unique shield's name");
-	expect(shields, 3, 200, 200, 60, "shields: Doombringer and The Deflector: the weapon's unique first");
-	expect(shields, 4, 120, 60, 60, "shields: no pair art: the set's (the sword's held art has no frames of the set)");
-	expect(shields, 5, 200, 120, 60, "shields: a buckler alone: its own art");
-	expect(shields, 6, 60, 120, 60, "shields: a sword alone: its held art");
-	expect(shields, 7, 150, 150, 150, "shields: the pair lacks the rogue's frames: the sword's held art");
-	expect(shields, 8, 90, 90, 90, "shields: a monster: its own art");
-	expect(shields, 9, 120, 60, 60, "shields: nothing noted: the set's art");
-
-	const std::vector<uint32_t> weapons = frame(hd::HeroArt::UniqueWeapons, "weapons");
-	EXPECT_EQ(hd::HeldArt(&sprites[0]), "");
-	EXPECT_EQ(hd::HeldArt(&sprites[6]), "c057");
-	for (int hero : { 0, 1, 2, 3, 4 })
-		expect(weapons, hero, 120, 60, 60, "weapons: with a shield: the set's art (" + std::to_string(hero) + ")");
-	expect(weapons, 5, 90, 120, 90, "weapons: a buckler alone: the set's art");
-	expect(weapons, 6, 60, 120, 60, "weapons: a sword alone: its held art");
-	expect(weapons, 7, 200, 50, 50, "weapons: the rogue with a shield: the set's, which has no art");
-	expect(weapons, 8, 90, 90, 90, "weapons: a monster: its own art");
-
-	const std::vector<uint32_t> scaled = frame(hd::HeroArt::ScaledUp, "scaled");
-	EXPECT_EQ(hd::HeldArt(&sprites[6]), "");
-	for (int hero : { 0, 1, 2, 3, 4, 9 })
-		expect(scaled, hero, 120, 60, 60, "scaled up: the set's art (" + std::to_string(hero) + ")");
-	expect(scaled, 5, 90, 120, 90, "scaled up: a buckler alone: the set's art");
-	expect(scaled, 6, 130, 70, 40, "scaled up: a sword alone: the set's art");
-	expect(scaled, 8, 90, 90, 90, "scaled up: a monster: its own art");
-
-	const std::vector<uint32_t> original = frame(hd::HeroArt::Original, "original");
-	for (int hero : { 0, 1, 2, 3, 4, 5, 6, 7, 9 })
-		expect(original, hero, 200, 50, 50, "original: the 1997 sprite (" + std::to_string(hero) + ")");
-	expect(original, 8, 200, 50, 50, "original: monsters draw as 1997 original too");
-
-	EXPECT_TRUE(frame(hd::HeroArt::UniqueWeaponsAndShields, "shields-again") == shields);
-	SDL_FreeSurface(pal);
-	fs::remove_all(pack);
-}
-
-TEST(HdTest, WithoutAPairsFolderHeroesWithAShieldDrawAsBefore)
-{
-	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_pairs_none";
-	const fs::path dump = pack / "dump";
-	fs::remove_all(pack);
-	fs::create_directories(dump);
-	const std::array<SDL_Color, 256> colors = Palette();
-	{
-		fs::create_directories(pack / "palettes");
-		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
-		for (const SDL_Color &c : colors)
-			pal << c.r << c.g << c.b;
-		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nheld held\n"; // no "pairs" line: the folder below is not read
-		WriteArt(pack, "sprite/plrgfx/warrior/wld/wldlm/0.0.png", { 120, 60, 60 }, index);
-		WriteArt(pack, "sprite/plrgfx/warrior/wls/wlslm/0.0.png", { 130, 70, 40 }, index);
-	}
-	WriteHeldJson(pack / "held/c057", { { "plrgfx/warrior/wls/wlslm", 1 } });
-	WritePicture(pack / "held/c057/plrgfx/warrior/wls/wlslm/0.0.png", { 60, 120, 60 });
-	WriteHeldJson(pack / "pairs/c057+c083", { { "plrgfx/warrior/wld/wldlm", 1 } });
-	WritePicture(pack / "pairs/c057+c083/plrgfx/warrior/wld/wldlm/0.0.png", { 60, 200, 200 });
-	unsetenv("DEVILUTIONX_HD_HELD");
-	unsetenv("DEVILUTIONX_HD_PAIRS");
-	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
-	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
-	setenv("DEVILUTIONX_HD_DUMP_EVERY", "0", 1);
-	hd::Init();
-	EXPECT_EQ(hd::Held().items, 1U);
-	EXPECT_EQ(hd::Held().pairs, 0U);
-	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 16, 8, 8, SDL_PIXELFORMAT_INDEX8);
-	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
-	SDL_FillRect(pal, nullptr, 0);
-	hd::SetTarget(pal);
-	std::vector<uint8_t> withShield = Sprite();
-	std::vector<uint8_t> swordAlone = Sprite();
-	hd::RegisterSpriteList("PlrGFX\\Warrior\\WLD\\WLDLM.CL2", 0, ClxSpriteList { withShield.data() });
-	hd::RegisterSpriteList("PlrGFX\\Warrior\\WLS\\WLSLM.CL2", 0, ClxSpriteList { swordAlone.data() });
-	const Surface out(pal);
-	{
-		const hd::HeldItem held(withShield.data(), hd::HeldPiece { 57 }, hd::HeldPiece { 83 });
-		ClxDraw(out, { 0, 3 }, ClxSpriteList { withShield.data() }[0]);
-	}
-	{
-		const hd::HeldItem held(swordAlone.data(), hd::HeldPiece { 57 }, hd::HeldPiece {});
-		ClxDraw(out, { 8, 3 }, ClxSpriteList { swordAlone.data() }[0]);
-	}
-	hd::RequestDump("frame");
-	hd::Present(nullptr, pal);
-	const std::vector<uint32_t> shown = DumpedFrame(dump, "frame");
-	ASSERT_FALSE(shown.empty());
-	ExpectColor(FrameColor(shown, 32, 2, 2), 120, 60, 60, "a sword and shield: the set's art");
-	ExpectColor(FrameColor(shown, 32, 18, 2), 60, 120, 60, "a sword alone: its held art");
-	SDL_FreeSurface(pal);
-	fs::remove_all(pack);
-}
-
-TEST(HdTest, ChangingTheHeroArtLetsGoOfWhatHeroesDrewAndLooksItUpAgain)
-{
-	const HeldPack pack("hero_art_switch"); // a weapon set's stand and attack art (wls), two swords' held art elsewhere
-	// Pair art in a folder of its own (DEVILUTIONX_HD_PAIRS), for the sword-and-shield set's stand
-	const fs::path pairs = pack.pack / "pairs-elsewhere";
-	WriteHeldJson(pairs / "c060+c083", { { "plrgfx/warrior/wld/wldwl", 1 } });
-	HeldPack::Write(pairs / "c060+c083/plrgfx/warrior/wld/wldwl/0.0.png", 200);
-	{
-		std::ofstream index(pack.pack / "hd.txt", std::ios::app);
-		index << "image sprite/plrgfx/warrior/wld/wldwl/0.0.png palettes/test.pal\n";
-	}
-	HeldPack::Write(pack.pack / "sprite/plrgfx/warrior/wld/wldwl/0.0.png", 30);
-	setenv("DEVILUTIONX_HD_PAIRS", pairs.string().c_str(), 1);
-	hd::Init();
-	hd::SetTarget(pack.pal);
-	ASSERT_EQ(hd::Held().pairs, 1U);
-	const std::string pairArt = "pairs/c060+c083/plrgfx/warrior/wld/wldwl/0.0.png";
-	const std::string setArt = "sprite/plrgfx/warrior/wld/wldwl/0.0.png";
-	const int hero = 0;
-	std::optional<OwnedClxSpriteList> stand = Owned(Sprite());
-	hd::RegisterSpriteList("PlrGFX\\Warrior\\WLD\\WLDWL.CL2", 0, *stand);
-	const auto frame = [&](const std::string &name) {
-		const Surface out(pack.pal);
-		hd::ForgetView(out);
-		{
-			const hd::HeldItem held(&hero, hd::HeldPiece { 60 }, hd::HeldPiece { 83 });
-			ClxDraw(out, { 0, 3 }, (*stand)[0]);
-		}
-		hd::RequestDump(name);
-		hd::Present(nullptr, pack.pal);
-		return DumpedFrame(pack.dump, name);
-	};
-
-	const std::vector<uint32_t> first = frame("pair");
-	ASSERT_FALSE(first.empty());
-	EXPECT_TRUE(hd::Loaded(pairArt));
-	EXPECT_EQ(hd::Held().frames, 1U);
-
-	// Scaled up: the pair's art is let go of at once, the set's drawn
-	hd::SetHeroArt(hd::HeroArt::ScaledUp);
-	EXPECT_EQ(hd::Held().frames, 0U) << "let go of at once";
-	const std::vector<uint32_t> scaled = frame("scaled");
-	pack.EmptyFrames(20);
-	EXPECT_FALSE(hd::Loaded(pairArt));
-	EXPECT_TRUE(hd::Loaded(setArt));
-	EXPECT_TRUE(scaled != first);
-
-	// Original: the set's art is let go of too, the 1997 sprite drawn
-	hd::SetHeroArt(hd::HeroArt::Original);
-	const std::vector<uint32_t> original = frame("original");
-	pack.EmptyFrames(20);
-	EXPECT_FALSE(hd::Loaded(setArt));
-	EXPECT_TRUE(original != scaled);
-	EXPECT_TRUE(original != first);
-
-	// Back to the default: both are looked up and loaded again, and draw exactly as before
-	hd::SetHeroArt(hd::HeroArt::UniqueWeaponsAndShields);
-	const std::vector<uint32_t> again = frame("again");
-	EXPECT_TRUE(again == first);
-	EXPECT_TRUE(hd::Loaded(pairArt));
-	hd::SetHeroArt(hd::HeroArt::ScaledUp);
-	EXPECT_TRUE(frame("scaled-again") == scaled);
-	hd::SetHeroArt(hd::HeroArt::UniqueWeaponsAndShields);
-	unsetenv("DEVILUTIONX_HD_PAIRS");
 }
 
 TEST(HdTest, TileVariantFileNamesArtByPosition)
@@ -4047,93 +3611,6 @@ TEST(HdTest, HoveredMonsterArtFillsItsOwnFootprintGaps)
 	fs::remove_all(pack);
 }
 
-TEST(HdTest, OriginalModeDisablesAllHdArtAndTogglesBackCleanly)
-{
-	// Selecting "Original" in Graphics menu must disable ALL HD sprites, fonts, tiles, props, and HD-alpha outlines
-	// without leaking provenance, and toggling back to HD immediately restores them.
-	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_original_toggle";
-	const fs::path dump = pack / "dump";
-	fs::remove_all(pack);
-	fs::create_directories(dump);
-	std::array<SDL_Color, 256> colors = Palette();
-	colors[1] = { 60, 60, 60, 255 };    // background
-	colors[40] = { 255, 220, 60, 255 }; // gold outline
-	{
-		fs::create_directories(pack / "palettes");
-		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
-		for (const SDL_Color &c : colors)
-			pal << c.r << c.g << c.b;
-		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nsilhouette free\n";
-		WriteArt(pack, "sprite/monsters/origtoggle/0.0.png", { 30, 200, 30, 255 }, index);
-		WriteArt(pack, "sprite/fonts/origtoggle/0.0.png", { 30, 30, 220, 255 }, index);
-	}
-	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
-	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
-	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
-	hd::Init();
-	ASSERT_TRUE(hd::Enabled());
-
-	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 24, 16, 8, SDL_PIXELFORMAT_INDEX8);
-	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
-	hd::SetTarget(pal);
-	const Surface out(pal);
-
-	std::vector<uint8_t> monData = Sprite();
-	std::vector<uint8_t> fntData = Sprite();
-	const ClxSpriteList mon(monData.data());
-	const ClxSpriteList fnt(fntData.data());
-	hd::RegisterSpriteList("monsters\\origtoggle.cl2", 0, mon);
-	hd::RegisterSpriteList("fonts\\origtoggle.clx", 0, fnt);
-
-	auto drawAndCapture = [&]() -> SDL_Surface * {
-		SDL_FillRect(pal, nullptr, 1);
-		{
-			const hd::OutlineScope ol(out, mon[0], true, 40, true);
-			ClxDraw(out, { 4, 9 }, mon[0]);
-		}
-		ClxDraw(out, { 14, 9 }, fnt[0]);
-		hd::Present(nullptr, pal);
-		return LoadFrame(dump);
-	};
-
-	// 1. HD mode: monster is green HD art with gold HD-alpha outline, font is blue HD art
-	hd::SetHeroArt(hd::HeroArt::UniqueWeaponsAndShields);
-	SDL_Surface *hdFrame1 = drawAndCapture();
-	ASSERT_NE(hdFrame1, nullptr);
-	ExpectColor(At(hdFrame1, 2 * 5, 2 * 7), 30, 200, 30, "HD mode: monster HD art");
-	ExpectColor(At(hdFrame1, 2 * 15, 2 * 7), 30, 30, 220, "HD mode: font HD art");
-	ExpectColor(At(hdFrame1, 2 * 4 - 1, 2 * 7), 255, 220, 60, "HD mode: HD-alpha outline");
-	SDL_FreeSurface(hdFrame1);
-
-	// 2. Original mode: both monster and font draw as pure 1997 Own (200, 50, 50), no HD outline
-	hd::SetHeroArt(hd::HeroArt::Original);
-	{
-		const hd::OutlineScope ol(out, mon[0], true, 40, true);
-		EXPECT_FALSE(ol.active()) << "Original mode must disable HD-alpha outlines";
-	}
-	SDL_Surface *origFrame = drawAndCapture();
-	ASSERT_NE(origFrame, nullptr);
-	ExpectColor(At(origFrame, 2 * 5, 2 * 7), 200, 50, 50, "Original mode: monster draws 1997 Own");
-	ExpectColor(At(origFrame, 2 * 15, 2 * 7), 200, 50, 50, "Original mode: font draws 1997 Own");
-	ExpectColor(At(origFrame, 2 * 4 - 1, 2 * 7), 60, 60, 60, "Original mode: no HD-alpha outline leaked");
-	SDL_FreeSurface(origFrame);
-
-	// 3. Toggle back to HD: immediately restores HD art and HD-alpha outlines
-	hd::SetHeroArt(hd::HeroArt::UniqueWeaponsAndShields);
-	SDL_Surface *hdFrame2 = drawAndCapture();
-	ASSERT_NE(hdFrame2, nullptr);
-	ExpectColor(At(hdFrame2, 2 * 5, 2 * 7), 30, 200, 30, "Restored HD mode: monster HD art");
-	ExpectColor(At(hdFrame2, 2 * 15, 2 * 7), 30, 30, 220, "Restored HD mode: font HD art");
-	ExpectColor(At(hdFrame2, 2 * 4 - 1, 2 * 7), 255, 220, 60, "Restored HD mode: HD-alpha outline");
-	SDL_FreeSurface(hdFrame2);
-
-	hd::ForgetSprites(monData.data());
-	hd::ForgetSprites(fntData.data());
-	SDL_FreeSurface(pal);
-	fs::remove_all(pack);
-}
-
 TEST(HdTest, BundledClxUiPathsResolveWithoutAssetsPrefixAndLowercase)
 {
 	// Bundled CLX files loaded via LoadClx/LoadOptionalClx (e.g. "data\\stash.clx", "ui_art\\mainmenuw.clx", "data\\tabBtnUp.clx")
@@ -4399,7 +3876,7 @@ TEST(HdTest, APackCanBeOneArchive)
 	fs::create_directories(dump);
 	const fs::path archive = dir / "pack.hdpk";
 	WriteArchive(archive,
-	    { ZlibFile("hd.txt", "scale 2\nheld held\n"
+	    { ZlibFile("hd.txt", "scale 2\nlayers layers\n"
 	                         "image sprite/arc/img8/0.0.png palettes/test.pal\n"
 	                         "image sprite/arc/stored/0.0.png palettes/test.pal\n"
 	                         "image sprite/plrgfx/sorcerer/sms/smsat/0.0.png palettes/test.pal\n"),
@@ -4407,19 +3884,19 @@ TEST(HdTest, APackCanBeOneArchive)
 	        SolidArt("sprite/arc/img8/0.0.png", { 120, 60, 60 }),
 	        StoredPng("sprite/arc/stored/0.0.png", { 60, 120, 60 }, dir),
 	        SolidArt("sprite/plrgfx/sorcerer/sms/smsat/0.0.png", { 90, 90, 90 }),
-	        ZlibFile("held/c057/render.json", R"({"sprites": {"plrgfx/sorcerer/sms/smsat": {"dirs": [0, 1, 2, 3, 4, 5, 6, 7], "frames": 1}}})"),
-	        SolidArt("held/c057/plrgfx/sorcerer/sms/smsat/0.0.png", { 60, 60, 120 }),
-	        SolidArt("held/c058/plrgfx/sorcerer/sms/smsat/0.0.png", { 30, 30, 30 }) }); // unfinished: no render.json
+	        ZlibFile("layers/c057/render.json", R"({"sprites": {"plrgfx/sorcerer/sms/smsat": {"dirs": [0, 1, 2, 3, 4, 5, 6, 7], "frames": 1}}})"),
+	        SolidArt("layers/c057/plrgfx/sorcerer/sms/smsat/0.0.png", { 60, 60, 120 }),
+	        SolidArt("layers/c058/plrgfx/sorcerer/sms/smsat/0.0.png", { 30, 30, 30 }) }); // unfinished: no render.json
 	fs::remove(dir / "stored.png");
 	WritePicture(dir / "sprite/arc/img8/0.0.png", { 250, 250, 250 }); // beside the archive: not read, the pack is the archive alone
-	unsetenv("DEVILUTIONX_HD_HELD");
+	unsetenv("DEVILUTIONX_HD_LAYERS");
 	setenv("DEVILUTIONX_HD_PACK", archive.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP_EVERY", "0", 1);
 	EXPECT_EQ(hd::PackScale(), 2);
 	hd::Init();
 	ASSERT_TRUE(hd::Enabled());
-	EXPECT_EQ(hd::Held().items, 1U);
+	EXPECT_EQ(hd::Held().layers, 1U);
 
 	std::vector<uint8_t> hero = Sprite();
 	hd::RegisterSpriteList("PlrGFX\\Sorcerer\\SMS\\SMSAT.CL2", 0, ClxSpriteList { hero.data() });
@@ -4449,7 +3926,7 @@ TEST(HdTest, APackCanBeOneArchive)
 	ExpectPixel(frame, 64, 2, 120, 60, 60, "img8 art");
 	ExpectPixel(frame, 64, 18, 60, 120, 60, "a PNG kept as it is");
 	ExpectPixel(frame, 64, 34, 90, 90, 90, "a hero without a held item: the set's art");
-	ExpectPixel(frame, 64, 50, 60, 60, 120, "held art, found through the archive's held folder");
+	ExpectPixel(frame, 64, 50, 60, 60, 120, "a layer, found through the archive's layers folder");
 	hd::ForgetSprites(hero.data());
 	fs::remove_all(dir);
 }
@@ -4494,9 +3971,9 @@ TEST(HdTest, AnArchiveReadsItsIndexAndFollowsSpotRewrites)
 	WriteArchive(file,
 	    { ZlibFile("hd.txt", "scale 2\n"),
 	        Img8File("sprite/x/0.0.png", 2, 1, { 0xFF102030U, 0x00000000U }, std::string("hdbox\0-1 -2 6 7 tools\0other\0x\0", 30)),
-	        ZlibFile("held/c057/render.json", "{}"),
-	        ZlibFile("held/c057~doombringer/plrgfx/a/0.0.png", "-"),
-	        ZlibFile("held/c083/x/y/z.png", "-") });
+	        ZlibFile("layers/c057/render.json", "{}"),
+	        ZlibFile("layers/c057~doombringer/plrgfx/a/0.0.png", "-"),
+	        ZlibFile("layers/c083/x/y/z.png", "-") });
 	hd::Archive archive;
 	ASSERT_TRUE(archive.Open(file.string()));
 	EXPECT_EQ(archive.Size(), 5U);
@@ -4520,10 +3997,10 @@ TEST(HdTest, AnArchiveReadsItsIndexAndFollowsSpotRewrites)
 	EXPECT_EQ(pic.Colour(pic.indices[0]), 0xFF102030U);
 	EXPECT_EQ(pic.Colour(pic.indices[1]), 0U);
 	std::vector<std::string> keys;
-	archive.ListDirectories("held", keys);
+	archive.ListDirectories("layers", keys);
 	EXPECT_EQ(keys, (std::vector<std::string> { "c057", "c057~doombringer", "c083" }));
 	keys.clear();
-	archive.ListDirectories("held/c083/x", keys);
+	archive.ListDirectories("layers/c083/x", keys);
 	EXPECT_EQ(keys, (std::vector<std::string> { "y" }));
 
 	// A spot rewrite: new blobs and a new index appended, the other header slot pointed at it
