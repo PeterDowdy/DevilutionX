@@ -59,7 +59,12 @@ struct NameLayout {
 	Rectangle panel; ///< the chosen class's panel
 	Rectangle label; ///< "Enter Name"
 	Rectangle edit;  ///< the name field
+	Rectangle stats; ///< the class's starting stats, StatRows rows under the field
 };
+
+/** Rows of stats beside the name field (strength, magic, dexterity, vitality) and their height. */
+inline constexpr int StatRows = 4;
+inline constexpr int StatRowHeight = 26;
 
 /** NameLayout on a screen of ``screen`` pixels whose row has ``count`` panels (LayOut); all empty when LayOut has no panels. */
 NameLayout LayOutNameEntry(Size screen, std::size_t count);

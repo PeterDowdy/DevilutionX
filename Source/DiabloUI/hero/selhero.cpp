@@ -92,7 +92,7 @@ const char *SelheroGenerateName(HeroClass heroClass);
  * step lists, the step shows one tall panel per class side by side instead of the class list (Diablo's three classes; a Hellfire game lists
  * the monk too, who has no shot, so it keeps the list). The list stays, hidden: it holds the focus and the choice, so Enter, Esc, the
  * gamepad and the focus callbacks work as before; left/right move along the row, the mouse focuses the panel it hovers and chooses the one
- * it clicks. DEVILUTIONX_HEROPANELS=0 keeps the list. The shots are loaded on entering the step and let go of when the screen closes.
+ * it clicks. The setting Graphics "Hero Panels" (on by default) or DEVILUTIONX_HEROPANELS=0 keeps the list. The shots are loaded on entering the step and let go of when the screen closes.
  */
 bool HeroPanels;          ///< the new-hero step shows the panels
 bool HeroPanelsNameStep;  ///< ... and is at the name entry, with the chosen class's panel
@@ -130,7 +130,8 @@ void ForgetHeroPanels()
 /** Whether the new-hero step shows panels for ``classes``: a shot for each in the shown pack. Loads the shots (they are shown next). */
 bool WantHeroPanels(const std::vector<HeroClass> &classes)
 {
-	const char *setting = SDL_getenv("DEVILUTIONX_HEROPANELS");
+	if (!*GetOptions().Graphics.heroPanels) return false;
+	const char *setting = SDL_getenv("DEVILUTIONX_HEROPANELS"); // tests: off whatever the setting
 	if (setting != nullptr && setting[0] == '0') return false;
 	if (classes.empty()) return false;
 	for (const HeroClass heroClass : classes) {
@@ -177,6 +178,19 @@ void RenderHeroPanels()
 	const Surface out(DiabloUiSurface());
 	if (HeroPanelsNameStep) {
 		RenderHeroPanel(out, HeroPanelNameLayout.panel, HeroPanelChosen, true);
+		// the chosen class's starting stats under the name field
+		const _uidefaultstats &stats = HeroPanelStats[HeroPanelChosen];
+		const std::string_view labels[] = { _("Strength:"), _("Magic:"), _("Dexterity:"), _("Vitality:") };
+		const int values[] = { stats.strength, stats.magic, stats.dexterity, stats.vitality };
+		const Rectangle &area = HeroPanelNameLayout.stats;
+		const int labelW = area.size.width * 2 / 3;
+		for (int i = 0; i < heropanels::StatRows; ++i) {
+			const int y = area.position.y + i * heropanels::StatRowHeight;
+			DrawString(out, labels[i], Rectangle { { area.position.x, y }, { labelW - 12, heropanels::StatRowHeight } },
+			    { .flags = UiFlags::FontSize24 | UiFlags::ColorUiSilver | UiFlags::AlignRight });
+			DrawString(out, StrCat(values[i]), Rectangle { { area.position.x + labelW, y }, { area.size.width - labelW, heropanels::StatRowHeight } },
+			    { .flags = UiFlags::FontSize24 | UiFlags::ColorUiGold });
+		}
 		return;
 	}
 	for (std::size_t i = 0; i < HeroPanelLayout.panels.size(); ++i)

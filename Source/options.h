@@ -579,6 +579,8 @@ struct GraphicsOptions : OptionCategoryBase {
 	OptionEntryBoolean alternateNestArt;
 	/** @brief Which art an HD pack draws heroes with. */
 	OptionEntryHeroArt heroArt;
+	/** @brief New heroes choose their class from panels with hero shots, where the HD pack has them (else the class list). */
+	OptionEntryBoolean heroPanels;
 	/**
 	 * @brief The HD pack to load (diablo.ini "HD Pack", not in the settings menu): a folder or an .hdpk archive, absolute or relative to the
 	 * config folder; empty: none. DEVILUTIONX_HD_PACK, when set, wins over it.

@@ -89,7 +89,7 @@ std::string HeroShotPath(std::string_view classKey)
 NameLayout LayOutNameEntry(Size screen, std::size_t count)
 {
 	NameLayout name;
-	name.panel = name.label = name.edit = { { 0, 0 }, { 0, 0 } };
+	name.panel = name.label = name.edit = name.stats = { { 0, 0 }, { 0, 0 } };
 	const Layout row = LayOut(screen, count);
 	if (row.panels.empty()) return name;
 	name.panel = row.panels.front();
@@ -98,9 +98,14 @@ NameLayout LayOutNameEntry(Size screen, std::size_t count)
 	const int right = std::max(left, row.panels.back().position.x + row.panels.back().size.width);
 	const int areaW = right - left;
 	const int editW = std::min(320, areaW);
-	const int centreY = name.panel.position.y + name.panel.size.height / 2;
-	name.label = { { left, centreY - 50 }, { areaW, 33 } };
-	name.edit = { { left + (areaW - editW) / 2, centreY - 8 }, { editW, 33 } };
+	// label, field and stats as one group, centred on the panel
+	const int statsH = StatRows * StatRowHeight;
+	const int groupH = 33 + 8 + 33 + 28 + statsH;
+	const int top = name.panel.position.y + (name.panel.size.height - groupH) / 2;
+	name.label = { { left, top }, { areaW, 33 } };
+	name.edit = { { left + (areaW - editW) / 2, top + 33 + 8 }, { editW, 33 } };
+	const int statsW = std::min(300, areaW);
+	name.stats = { { left + (areaW - statsW) / 2, name.edit.position.y + 33 + 28 }, { statsW, statsH } };
 	return name;
 }
 

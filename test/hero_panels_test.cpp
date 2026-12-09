@@ -147,6 +147,12 @@ TEST(HeroPanelsTest, NameEntryKeepsTheChosenPanelBesideTheField)
 		EXPECT_FALSE(Overlap(name.label, name.panel));
 		EXPECT_FALSE(Overlap(name.label, name.edit));
 		EXPECT_GT(name.edit.size.width, 100);
+		EXPECT_TRUE(Inside(name.stats, screen));
+		EXPECT_FALSE(Overlap(name.stats, name.panel));
+		EXPECT_FALSE(Overlap(name.stats, name.edit));
+		EXPECT_GT(name.stats.position.y, name.edit.position.y) << "stats under the field";
+		EXPECT_EQ(name.stats.size.height, heropanels::StatRows * heropanels::StatRowHeight);
+		EXPECT_LE(name.stats.position.y + name.stats.size.height, row.ok.position.y) << "clear of the buttons";
 	}
 	EXPECT_EQ(LayOutNameEntry({ 853, 480 }, 0).edit.size.width, 0);
 }
