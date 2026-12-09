@@ -30,8 +30,7 @@
  *     draw, and left out of every sum above: their (reference, live) pairs follow the animation, not the light, and pulled the grade of
  *     the rest of their draw or light level off (a Hell pillar's pixels drawn red and dark);
  *   - a sum lit to black grades to black (the per-pixel grade read a factor of 0 as "add the offset", so art lit to black kept most of
- *     its colour);
- *   - "shading pixel" in hd.txt keeps the old per-pixel grade everywhere.
+ *     its colour).
  *
  * See-through (blended) draws: the game draws walls near the hero, and some sprites (the arches over a see-through wall, spell effects),
  * half over what is behind them: paletteTransparencyLookup, the palette colour nearest to the mean of the two. The index it writes is neither
@@ -65,8 +64,8 @@
  * pack is loaded again (loose files are read again whenever an image is, as before).
  *
  * Pack layout (a folder, given by DEVILUTIONX_HD_PACK, or an archive of the same files):
- *   hd.txt                                    "scale N", then one "image <file> <palette file>" per line, and optionally
- *                                             "silhouette free" (see below)
+ *   hd.txt                                    "scale N", then one "image <file> <palette file>" per line (and the lines
+ *                                             described below; any other line is ignored)
  *   sprite/<mpq path without ext>/<group>.<frame>.png   a CEL/CL2 frame, any size (sampled proportionally)
  *   sprite/<mpq path without ext>@<swap>/<group>.<frame>.png   the frame in a palette swap of its own: a monster
  *                                             type's TRN ("@bluered"), a unique monster's on top ("@bluered+rcrn",
@@ -136,11 +135,11 @@
  *   palettes/<mpq path>.pal                   768-byte RGB reference palettes
  *   fx/<mpq path without ext>/<group>.<frame>.png   an effect layer for that sprite frame (a spell cast's glow), see below
  *
- * "silhouette free": sprite art is no longer bound to the footprint of the original sprite. Where it is opaque
+ * Free silhouettes: sprite art is not bound to the footprint of the original sprite. Where it is opaque
  * outside the footprint it is drawn there (the pixel takes the lighting of the nearest pixel of the sprite), and
  * where it is transparent inside the footprint what was behind the sprite shows instead of the original pixel,
- * HD art of whatever was behind included (one layer deep). Without the line, art shows only where the original
- * sprite has pixels, and transparent art shows the original pixel. Pillars (tiles) are not affected.
+ * HD art of whatever was behind included (one layer deep). Pillars (tiles) are not affected. (Packs made before
+ * this was the only way may still say "silhouette free" in hd.txt; the line is ignored.)
  * The art of the game world (monsters, heroes, towners, items, objects, missiles, level sprites) is drawn wherever it is opaque within its
  * rectangle (the sprite's, or its box), however far from the sprite's own pixels; the panels' and menus' art only within 6 original pixels
  * of them (24 over a figure drawn earlier).
@@ -151,8 +150,8 @@
  * reach beyond the sprite's own rectangle (above it, too); the picture is sampled proportionally over that rectangle. Neither half is shaded
  * by the game's lighting (it is light), only by palette fades. Whatever is drawn after the sprite (a wall in front, a later sprite, the
  * panels, the cursor) covers the layer as it covers the sprite; parts of the effect behind the figure are left out of the file by whoever
- * makes it. A frame with an effect layer is also free of the limit on how far outside the original footprint its art may be drawn
- * (silhouette free), since a cast's pose is not bound to the original's. A palette swap's art ("sprite/<path>@<swap>/...") may have a layer
+ * makes it. A frame with an effect layer is also free of the limit on how far outside the original footprint its art may be drawn,
+ * since a cast's pose is not bound to the original's. A palette swap's art ("sprite/<path>@<swap>/...") may have a layer
  * of its own ("fx/<path>@<swap>/...", with its own "hdfx"), which then replaces the body's for that swap; a swap without one shows the body's.
  *
  * Marked shadows: the ground shadow baked into a world sprite's art is opaque pure black, as are the figure's darkest tones, so the hover
@@ -167,10 +166,10 @@
  * "<dx> <dy> <w> <h>" is the rectangle the picture covers, in original pixels relative to the sprite's top-left ("-8 -12 112 108" on a
  * 96 x 96 sprite: 8 more on either side, 12 more on top; words after the four numbers are for tools and ignored here); the picture is
  * sampled proportionally over it. Inside the sprite's footprint
- * nothing else changes. With "silhouette free" the art outside the footprint is drawn as that line describes, the part beyond the sprite's
+ * nothing else changes. The art outside the footprint is drawn as a free silhouette (above), the part beyond the sprite's
  * rectangle included, and without the limit on how far from the sprite's own pixels (as for a frame with an effect layer); it is clipped
  * to the surface the sprite is drawn into, covered by whatever is drawn after the sprite, and absent while the sprite itself draws no
- * pixel (clipped away at the edge of the view). Without "silhouette free" a box only says where the picture sits. Effect layers stay
+ * pixel (clipped away at the edge of the view). Effect layers stay
  * relative to the sprite's top-left. A frame without the chunk is drawn exactly as before.
  *
  * Props ("prop/..."): a level's free-standing things (a plant, a tree, stairs, a fence) drawn whole from a 3D render, not bound to the 1997
@@ -201,18 +200,18 @@
  *
  * Preloading: a level's pillars and props (SetTileset) and every frame of a monster type, towner, object or missile the game loads, with its
  * effect layer (RegisterSprites; a monster type's own palette swap alone: RegisterMonsterSprites) are loaded up front, so that their first draws don't
- * load them (DEVILUTIONX_HD_PRELOAD=0: not). The level loader's preloads are done before its loading screen ends, and while it shows the last
+ * load them. The level loader's preloads are done before its loading screen ends, and while it shows the last
  * level's art nothing holds any more is let go of at once (the heroes' aside) and the heap trimmed: the loading screen swaps the art. A
  * monster type the game loads while a level runs (a spawn) is preloaded in the background, on its own threads (DEVILUTIONX_HD_PRELOAD_THREADS,
- * default half the cores, at most 8; DEVILUTIONX_HD_PRELOAD_ASYNC=0: before RegisterSprites returns, as before), and its frames drawn before
+ * default half the cores, at most 8), and its frames drawn before
  * that load as they are drawn. Preloaded images count against the budget: above it, images preloaded and not drawn since go first, images
  * nothing holds go without waiting out their grace, and a preload in the background stops. On glibc the memory of images let go of is given
- * back to the system (malloc_trim, on a thread of its own; DEVILUTIONX_HD_TRIM=0: not). An image keeps only the rows between its first and
- * its last that aren't wholly clear (a pillar's picture is mostly clear above its floor; DEVILUTIONX_HD_CROP=0: all rows).
+ * back to the system (malloc_trim, on a thread of its own). An image keeps only the rows between its first and
+ * its last that aren't wholly clear (a pillar's picture is mostly clear above its floor).
  * Loading in the background: while the game is played (DecodeInBackground), a picture of the game world (or an effect layer) the main thread
  * draws and isn't loaded (not preloaded, or let go of since) is not loaded by the draw: the draw shows its sprite's other art meanwhile (a hero's set art for its composed
- * art), else the 1997 sprite, and the Decoder loads it on threads of its own (DEVILUTIONX_HD_DECODE_THREADS, default 2; 0: the draw loads it,
- * as before), so that no frame waits for art (in a multiplayer game a long frame holds every player's game up: "Player X is timing out!").
+ * art), else the 1997 sprite, and the Decoder loads it on threads of its own (DEVILUTIONX_HD_DECODE_THREADS, 1-16, default 2), so that no
+ * frame waits for art (in a multiplayer game a long frame holds every player's game up: "Player X is timing out!").
  * Props are loaded by their draw still (a pillar without its prop would show a hole). The level loader also loads the heroes' art ahead
  * (PreloadHeroArt: the frames of every animation the game loaded for a hero on the level, with what it holds), and a hero frame drawn on the
  * main thread has the Decoder load the other frames of its sprite file ahead. Where the loading happens, what the image works out on its first
@@ -229,12 +228,11 @@
  * DEVILUTIONX_HD_MEMORY_MB (or "memory <MB>" in hd.txt) bounds what images that are still held but haven't been drawn for a while may take:
  * above it the longest unused are let go first (0: no bound). Images of 256 colours or fewer (the pack's pixel-filtered art) are kept as
  * 8-bit indices into a palette of their own colours, a quarter of the memory; others in full colour. Either way every pixel draws exactly as
- * it would from full colour. DEVILUTIONX_HD_UNLOAD=0 and DEVILUTIONX_HD_INDEXED=0 turn the two off (for comparisons);
- * DEVILUTIONX_HD_MEMLOG=<file> logs what the images take every 300 presents.
+ * it would from full colour. DEVILUTIONX_HD_MEMLOG=<file> logs what the images take every 300 presents.
  *
  * Pipelining: with a renderer, Present copies what composing the frame reads and composes it on a thread of its own while the game draws the
- * next frame, and shows it at the next present (one present later; each frame exactly as before). DEVILUTIONX_HD_PIPELINE=0 composes every
- * frame in place, as before; DEVILUTIONX_HD_COMPOSE_THREADS=<n> sets how many threads compose (default one per core, at most 16).
+ * next frame, and shows it at the next present (one present later; each frame exactly as composed in place). Without a renderer (tests,
+ * dumps) a frame is composed in place. DEVILUTIONX_HD_COMPOSE_THREADS=<n> sets how many threads compose (default half the cores, at most 16).
  */
 
 #include <atomic>
@@ -248,6 +246,7 @@
 #include "engine/point.hpp"
 #include "engine/rectangle.hpp"
 #include "engine/surface.hpp"
+#include "utils/attributes.h"
 
 /**
  * Whether this build has the HD layer: it needs SDL 2 and the C++ thread library (std::thread, std::mutex, std::condition_variable).
@@ -499,6 +498,12 @@ void WaitForPreloads();
  * the background" at the top of this file).
  */
 void DecodeInBackground(bool on);
+
+/** Tests only: false keeps every row of an image, the clear ones too (to compare with the cropped rows; on by default, see "Preloading"). */
+DVL_API_FOR_TEST void SetCropRowsForTest(bool on);
+
+/** Tests only: false has ExtendFootprint work every draw out anew (to compare with its cached answers; on by default). */
+DVL_API_FOR_TEST void SetExtendCacheForTest(bool on);
 
 /** What the Decoder did, and the draws that showed something else meanwhile (see "Loading in the background" at the top of this file). */
 struct DecodeUse {
@@ -1037,7 +1042,7 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep = -1)
 void PerfEndFrame();
 
 /**
- * Finishes the frame still being composed (DEVILUTIONX_HD_PIPELINE: with a renderer, Present hands each frame to a thread of its own, which
+ * Finishes the frame still being composed (pipelining: with a renderer, Present hands each frame to a thread of its own, which
  * composes it while the game draws the next, and shows it at the next present): waits for it, writes its dumps and lets go of its texture
  * without showing it. Call before the renderer goes away.
  */

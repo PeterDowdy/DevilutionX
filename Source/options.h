@@ -90,15 +90,6 @@ enum class Resampler : uint8_t {
 #endif
 };
 
-enum class StoreUi : uint8_t {
-	/** @brief Vanilla Diablo UI. */
-	Text = 0,
-	/** @brief Show item graphics to the left of item descriptions in store menus. */
-	ListWithItemGraphics = 1,
-	/** @brief Use visual grid-based store UI instead of text-based menus. */
-	VisualGrid = 2,
-};
-
 std::string_view ResamplerToString(Resampler resampler);
 std::optional<Resampler> ResamplerFromString(std::string_view resampler);
 
@@ -555,8 +546,6 @@ struct GraphicsOptions : OptionCategoryBase {
 	OptionEntryBoolean colorCycling;
 	/** @brief Use alternate nest palette. */
 	OptionEntryBoolean alternateNestArt;
-	/** @brief New heroes choose their class from panels with hero shots, where the HD pack has them (else the class list). */
-	OptionEntryBoolean heroPanels;
 	/**
 	 * @brief The HD pack to load (diablo.ini "HD Pack", not in the settings menu): a folder or an .hdpk archive, absolute or relative to the
 	 * config folder; empty: none. DEVILUTIONX_HD_PACK, when set, wins over it.
@@ -660,8 +649,6 @@ struct GameplayOptions : OptionCategoryBase {
 	OptionEntryInt<int> numRejuPotionPickup;
 	/** @brief Number of Full Rejuvenating potions to pick up automatically */
 	OptionEntryInt<int> numFullRejuPotionPickup;
-	/** @brief Store user interface. */
-	OptionEntryEnum<StoreUi> storeUi;
 
 	/**
 	 * @brief If loading takes less than this value, skips displaying the loading screen.

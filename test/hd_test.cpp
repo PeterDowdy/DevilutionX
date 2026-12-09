@@ -262,7 +262,7 @@ constexpr uint8_t BackgroundIndex = 5;
  * the art of the front sprite of the second has a hole over its pixel (17, 5). ``after`` runs before the frame is presented.
  * Returns the HD frame; the PalSurface comes back in ``palOut``.
  */
-SDL_Surface *DrawFreeScenario(const std::string &name, bool free, int width, SDL_Surface **palOut, const std::function<void(SDL_Surface *)> &after = {}, bool overlap = false)
+SDL_Surface *DrawFreeScenario(const std::string &name, int width, SDL_Surface **palOut, const std::function<void(SDL_Surface *)> &after = {}, bool overlap = false)
 {
 	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
 	const fs::path dump = pack / "dump";
@@ -276,7 +276,6 @@ SDL_Surface *DrawFreeScenario(const std::string &name, bool free, int width, SDL
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
 		index << "scale 2\n";
-		if (free) index << "silhouette free\n";
 		WriteArtWithHole(pack, "sprite/" + name + "/a/0.0.png", FrontArt, false, index);
 		WriteArtWithHole(pack, "sprite/" + name + "/back/0.0.png", BackArt, false, index);
 		WriteArtWithHole(pack, "sprite/" + name + "/front/0.0.png", FrontArt, true, index);
@@ -322,7 +321,7 @@ SDL_Surface *DrawFreeScenario(const std::string &name, bool free, int width, SDL
 TEST(HdTest, FreeSilhouetteDrawsOutsideTheFootprintAndRevealsWhatWasBehind)
 {
 	SDL_Surface *pal = nullptr;
-	SDL_Surface *frame = DrawFreeScenario("free", true, 40, &pal);
+	SDL_Surface *frame = DrawFreeScenario("free", 40, &pal);
 	ASSERT_NE(frame, nullptr);
 	// The art covers the transparent left column of the first sprite (lo pixel (8, 4) is HD (16, 8))
 	ExpectColor(At(frame, 16, 8), FrontArt.r, FrontArt.g, FrontArt.b, "the art outside the footprint");
@@ -338,20 +337,6 @@ TEST(HdTest, FreeSilhouetteDrawsOutsideTheFootprintAndRevealsWhatWasBehind)
 	SDL_FreeSurface(pal);
 }
 
-TEST(HdTest, WithoutFreeSilhouetteArtStaysInsideTheFootprint)
-{
-	SDL_Surface *pal = nullptr;
-	SDL_Surface *frame = DrawFreeScenario("bound", false, 44, &pal);
-	ASSERT_NE(frame, nullptr);
-	ExpectColor(At(frame, 16, 8), Background.r, Background.g, Background.b, "no art outside the footprint");
-	ExpectColor(At(frame, 18, 8), FrontArt.r, FrontArt.g, FrontArt.b, "the art inside the footprint");
-	EXPECT_EQ(static_cast<uint8_t *>(pal->pixels)[4 * pal->pitch + 8], BackgroundIndex) << "the PalSurface is as the game drew it";
-	const SDL_Color own = Palette()[Own];
-	ExpectColor(At(frame, 34, 10), own.r, own.g, own.b, "the hole shows the sprite's own pixel");
-	SDL_FreeSurface(frame);
-	SDL_FreeSurface(pal);
-}
-
 TEST(HdTest, ASeeThroughDrawOverAFreeSilhouetteKeepsWhatWasBehindTheSilhouette)
 {
 	// The front sprite's hole (lo (17, 5)) shows the back sprite's art. A see-through draw over the front sprite then takes the front sprite
@@ -360,7 +345,7 @@ TEST(HdTest, ASeeThroughDrawOverAFreeSilhouetteKeepsWhatWasBehindTheSilhouette)
 	SDL_Surface *pal = nullptr;
 	static std::vector<uint8_t> over;
 	over = Sprite();
-	SDL_Surface *frame = DrawFreeScenario("behind2", true, 56, &pal, [](SDL_Surface *s) {
+	SDL_Surface *frame = DrawFreeScenario("behind2", 56, &pal, [](SDL_Surface *s) {
 		hd::RegisterSpriteList("behind2\\Back.CL2", 0, ClxSpriteList { over.data() }); // the back art (BackArt, whole)
 		ClxDrawBlended(Surface(s), { 16, 7 }, ClxSpriteList { over.data() }[0]);
 	});
@@ -387,7 +372,7 @@ TEST(HdTest, ASeeThroughBoxDarkensTheHdPictureNotThe1997One)
 	// pixels held nothing the layer drew, so the box showed the 1997 picture, darkened, instead of the HD one
 	SDL_Surface *pal = nullptr;
 	std::array<uint8_t, 2> under {};
-	SDL_Surface *frame = DrawFreeScenario("tint", true, 60, &pal, [&under](SDL_Surface *s) {
+	SDL_Surface *frame = DrawFreeScenario("tint", 60, &pal, [&under](SDL_Surface *s) {
 		under = { static_cast<uint8_t *>(s->pixels)[5 * s->pitch + 9], static_cast<uint8_t *>(s->pixels)[5 * s->pitch + 18] };
 		const Surface out(s);
 		DrawHalfTransparentRectTo(out, 8, 4, 4, 4); // over the first sprite, once
@@ -425,7 +410,7 @@ TEST(HdTest, ArtDrawnOverASeeThroughBoxShowsTheDarkenedHdPictureWhereItIsTranspa
 	SDL_Surface *pal = nullptr;
 	static std::vector<uint8_t> over;
 	over = Sprite();
-	SDL_Surface *frame = DrawFreeScenario("tintover", true, 68, &pal, [](SDL_Surface *s) {
+	SDL_Surface *frame = DrawFreeScenario("tintover", 68, &pal, [](SDL_Surface *s) {
 		const Surface out(s);
 		DrawHalfTransparentRectTo(out, 8, 4, 4, 4);
 		hd::RegisterSpriteList("tintover\\Front.CL2", 0, ClxSpriteList { over.data() }); // the front art: a hole at lo (9, 5)
@@ -521,7 +506,7 @@ TEST(HdTest, FreeSilhouetteGivesWayToLaterDraws)
 {
 	SDL_Surface *pal = nullptr;
 	// Draws that don't know the HD layer overwrite an extension pixel and a pixel of the sprite after it has drawn
-	SDL_Surface *frame = DrawFreeScenario("later", true, 48, &pal, [](SDL_Surface *s) {
+	SDL_Surface *frame = DrawFreeScenario("later", 48, &pal, [](SDL_Surface *s) {
 		static_cast<uint8_t *>(s->pixels)[4 * s->pitch + 8] = Unique;
 		static_cast<uint8_t *>(s->pixels)[5 * s->pitch + 9] = Unique;
 	});
@@ -540,7 +525,7 @@ TEST(HdTest, ALaterSpritesRectangleLeavesWhatIsBehindAnEarlierOneAlone)
 	// such a rectangle used to take the sprite under it as its "ground": the hero's transparent art then blended over his own original
 	// pixels (the 1997 warrior behind the new one). Now a draw keeps the record only of the pixels it wrote.
 	SDL_Surface *pal = nullptr;
-	SDL_Surface *frame = DrawFreeScenario("rect", true, 52, &pal, {}, true);
+	SDL_Surface *frame = DrawFreeScenario("rect", 52, &pal, {}, true);
 	ASSERT_NE(frame, nullptr);
 	ExpectColor(At(frame, 34, 10), BackArt.r, BackArt.g, BackArt.b, "the hole still shows what was behind the front sprite");
 	ExpectColor(At(frame, 35, 11), BackArt.r, BackArt.g, BackArt.b, "the hole still shows what was behind, its last pixel");
@@ -553,7 +538,7 @@ TEST(HdTest, FreeSilhouetteStaysOverFoliage)
 {
 	SDL_Surface *pal = nullptr;
 	// Floor foliage drawn after the sprite (the tile beside it, DrawCell) goes under the sprite's extension pixels but over its own
-	SDL_Surface *frame = DrawFreeScenario("foliage", true, 52, &pal, [](SDL_Surface *s) {
+	SDL_Surface *frame = DrawFreeScenario("foliage", 52, &pal, [](SDL_Surface *s) {
 		const Surface out(s);
 		const hd::PillarScope pillar(out, { 0, 11 }, 0, 1);
 		const hd::FoliageScope foliage;
@@ -1109,7 +1094,7 @@ SDL_Surface *DrawReachScenario(const std::string &name, bool withFx, int width)
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nsilhouette free\n";
+		index << "scale 2\n";
 		WriteArt(pack, "sprite/" + name + "/a/0.0.png", FrontArt, index);
 		if (withFx) WriteEffect(pack, "fx/" + name + "/a/0.0.png", 1, 1, "0 0 1 1", {}, index);
 	}
@@ -1182,7 +1167,7 @@ void WriteBoxedArt(const fs::path &pack, const std::string &file, const std::str
  * y 12..13; its far pixel at (4, 9)), in a pack that is ``free`` or not, drawn into the rows from ``clipTop`` down. ``withFx`` adds the
  * effect layer of DrawEffectScenario; a second sprite with art is there for ``after``, which runs once the first has drawn.
  */
-SDL_Surface *DrawBoxScenario(const std::string &name, const std::string &box, bool free, int width, bool withFx = false, int clipTop = 0, const std::function<void(SDL_Surface *, ClxSprite)> &after = {}, SDL_Surface **palOut = nullptr)
+SDL_Surface *DrawBoxScenario(const std::string &name, const std::string &box, int width, bool withFx = false, int clipTop = 0, const std::function<void(SDL_Surface *, ClxSprite)> &after = {}, SDL_Surface **palOut = nullptr)
 {
 	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
 	const fs::path dump = pack / "dump";
@@ -1197,7 +1182,6 @@ SDL_Surface *DrawBoxScenario(const std::string &name, const std::string &box, bo
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
 		index << "scale 2\n";
-		if (free) index << "silhouette free\n";
 		WriteBoxedArt(pack, "sprite/" + name + "/a/0.0.png", box, index);
 		WriteArt(pack, "sprite/" + name + "/b/0.0.png", OtherArt, index);
 		if (withFx) WriteEffect(pack, "fx/" + name + "/a/0.0.png", 8, 8, "-2 -4 8 8", { { 0, 0, 0xFF0A141EU }, { 8 + 6, 1, 0xFF323C46U } }, index);
@@ -1232,7 +1216,7 @@ SDL_Surface *DrawBoxScenario(const std::string &name, const std::string &box, bo
 TEST(HdTest, BoxedArtIsDrawnWholeBeyondTheSprite)
 {
 	SDL_Surface *pal = nullptr;
-	SDL_Surface *frame = DrawBoxScenario("box", "-4 -8 12 14", true, 84, false, 0, {}, &pal);
+	SDL_Surface *frame = DrawBoxScenario("box", "-4 -8 12 14", 84, false, 0, {}, &pal);
 	ASSERT_NE(frame, nullptr);
 	// lo pixel (x, y) is the HD block at (2x, 2y)
 	ExpectColor(At(frame, 16, 16), CornerArt.r, CornerArt.g, CornerArt.b, "the sprite's top-left pixel shows its own part of the picture");
@@ -1253,21 +1237,10 @@ TEST(HdTest, BoxedArtIsDrawnWholeBeyondTheSprite)
 	SDL_FreeSurface(pal);
 }
 
-TEST(HdTest, BoxedArtWithoutFreeSilhouetteStaysInsideTheFootprint)
-{
-	SDL_Surface *frame = DrawBoxScenario("boxbound", "-4 -8 12 14", false, 88);
-	ASSERT_NE(frame, nullptr);
-	ExpectColor(At(frame, 16, 16), CornerArt.r, CornerArt.g, CornerArt.b, "the picture sits where its box says");
-	ExpectColor(At(frame, 23, 23), FrontArt.r, FrontArt.g, FrontArt.b, "the art inside the sprite");
-	ExpectColor(At(frame, 18, 14), Background.r, Background.g, Background.b, "no tip outside the footprint");
-	ExpectColor(At(frame, 20, 26), Background.r, Background.g, Background.b, "no foot outside the footprint");
-	SDL_FreeSurface(frame);
-}
-
 TEST(HdTest, BoxedArtGivesWayToLaterDrawsAndToTheSurfacesEdge)
 {
 	// After the sprite: a draw that doesn't know the HD layer changes lo pixel (9, 6), and a sprite with art covers lo pixels x 8..11, y 0..3
-	SDL_Surface *frame = DrawBoxScenario("boxlater", "-4 -8 12 14", true, 92, false, 0, [](SDL_Surface *s, ClxSprite other) {
+	SDL_Surface *frame = DrawBoxScenario("boxlater", "-4 -8 12 14", 92, false, 0, [](SDL_Surface *s, ClxSprite other) {
 		static_cast<uint8_t *>(s->pixels)[6 * s->pitch + 9] = Unique;
 		ClxDraw(Surface(s), { 8, 3 }, other);
 	});
@@ -1278,7 +1251,7 @@ TEST(HdTest, BoxedArtGivesWayToLaterDrawsAndToTheSurfacesEdge)
 	ExpectColor(At(frame, 18, 10), TipArt.r, TipArt.g, TipArt.b, "the tip between them");
 	SDL_FreeSurface(frame);
 	// Drawn into the rows from 4 down: the tip stops at the surface's edge
-	SDL_Surface *clipped = DrawBoxScenario("boxclip", "-4 -8 12 14", true, 96, false, 4);
+	SDL_Surface *clipped = DrawBoxScenario("boxclip", "-4 -8 12 14", 96, false, 4);
 	ASSERT_NE(clipped, nullptr);
 	ExpectColor(At(clipped, 18, 6), Background.r, Background.g, Background.b, "no tip above the surface the sprite is drawn into");
 	ExpectColor(At(clipped, 18, 8), TipArt.r, TipArt.g, TipArt.b, "the tip from its first row");
@@ -1288,7 +1261,7 @@ TEST(HdTest, BoxedArtGivesWayToLaterDrawsAndToTheSurfacesEdge)
 
 TEST(HdTest, EffectLayerOfBoxedArtStaysRelativeToTheSprite)
 {
-	SDL_Surface *frame = DrawBoxScenario("boxfx", "-4 -8 12 14", true, 100, true);
+	SDL_Surface *frame = DrawBoxScenario("boxfx", "-4 -8 12 14", 100, true);
 	ASSERT_NE(frame, nullptr);
 	ExpectColor(At(frame, 12, 8), 10, 20, 30, "laid over at the layer's top-left, 2 left of and 4 above the sprite");
 	ExpectColor(At(frame, 24, 10), 150, 160, 170, "added right of the sprite");
@@ -1300,7 +1273,7 @@ TEST(HdTest, EffectLayerOfBoxedArtStaysRelativeToTheSprite)
 TEST(HdTest, ABoxThatCantBeReadIsIgnored)
 {
 	// The picture is then taken to cover the sprite, as any art without a box: nothing is drawn beyond the sprite's rectangle
-	SDL_Surface *frame = DrawBoxScenario("boxbad", "-4 -8 0 14", true, 104);
+	SDL_Surface *frame = DrawBoxScenario("boxbad", "-4 -8 0 14", 104);
 	ASSERT_NE(frame, nullptr);
 	ExpectColor(At(frame, 18, 14), Background.r, Background.g, Background.b, "nothing above the sprite");
 	ExpectColor(At(frame, 18, 0), Background.r, Background.g, Background.b, "nothing far above the sprite");
@@ -1446,17 +1419,9 @@ TEST(HdTest, DimLightTakesTheSameBrightnessOffEveryColour)
 	std::array<uint8_t, 256> dim = Identity();
 	dim[Own] = OwnDim;
 	dim[Other] = OtherDim;
-	setenv("DEVILUTIONX_HD_ARTMATCH", "0", 1);
+	// ArtMatch: the line's offset is solved on the art, which keeps the share of its brightness the light left the 1997 colours (here 30
+	// off the art's channels: the art is darker than its reference colours, so the same 40 would take a larger share)
 	SDL_Surface *frame = DrawShadingScenario("shadedim", "", dim.data(), true);
-	unsetenv("DEVILUTIONX_HD_ARTMATCH");
-	ASSERT_NE(frame, nullptr);
-	ExpectColor(At(frame, 9, 4), FrontArt.r - 40, FrontArt.g - 40, FrontArt.b - 40, "40 darker");
-	ExpectColor(At(frame, 22, 4), FrontArt.r - 40, FrontArt.g - 40, FrontArt.b - 40, "40 darker, both halves alike");
-	SDL_FreeSurface(frame);
-
-	// ArtMatch (the default): the same line, its offset solved on the art, which keeps the share of its brightness the light left the 1997
-	// colours (here 30 off the art's channels: the art is darker than its reference colours, so the same 40 would take a larger share)
-	frame = DrawShadingScenario("shadedim", "", dim.data(), true);
 	ASSERT_NE(frame, nullptr);
 	ExpectColor(At(frame, 9, 4), FrontArt.r - 30, FrontArt.g - 30, FrontArt.b - 30, "the 1997 share, on the art");
 	ExpectColor(At(frame, 22, 4), FrontArt.r - 30, FrontArt.g - 30, FrontArt.b - 30, "the 1997 share, on the art, both halves alike");
@@ -1540,16 +1505,25 @@ TEST(HdTest, ARecolourKeepsItsRegions)
 	SDL_FreeSurface(frame);
 }
 
-TEST(HdTest, PixelShadingKeepsTheOldGrade)
+TEST(HdTest, RetiredFlagLinesInHdTxtAreIgnored)
 {
+	// "shading pixel" (the old per-pixel grade) and "silhouette free" (free silhouettes are the only way now): packs made before may still
+	// have them, and draw as without them
 	std::array<uint8_t, 256> light = Identity();
 	light[Own] = OwnLit;
 	light[Other] = OtherLit;
-	SDL_Surface *frame = DrawShadingScenario("shadepixel", "shading pixel\n", light.data(), true);
-	ASSERT_NE(frame, nullptr);
-	ExpectColor(At(frame, 9, 4), FrontArt.r / 2, FrontArt.g / 2, FrontArt.b / 2, "Own: half");
-	ExpectColor(At(frame, 22, 4), FrontArt.r / 4, FrontArt.g * 37 / 150, FrontArt.b / 4, "Other: a quarter");
-	SDL_FreeSurface(frame);
+	SDL_Surface *plain = DrawShadingScenario("shadeplain", "", light.data(), true);
+	SDL_Surface *old = DrawShadingScenario("shadeold", "shading pixel\nsilhouette free\n", light.data(), true);
+	ASSERT_NE(plain, nullptr);
+	ASSERT_NE(old, nullptr);
+	for (const int x : { 9, 22 }) {
+		const SDL_Color want = At(plain, x, 4);
+		ExpectColor(At(old, x, 4), want.r, want.g, want.b, "as without the lines");
+	}
+	const SDL_Color left = At(old, 9, 4);
+	ExpectColor(At(old, 22, 4), left.r, left.g, left.b, "graded as a whole, not pixel by pixel");
+	SDL_FreeSurface(plain);
+	SDL_FreeSurface(old);
 }
 
 TEST(HdTest, ColoursTheLevelAnimatesAreGradedOnTheirOwn)
@@ -1930,7 +1904,7 @@ void DrawManyColours(const std::string &name, int rows, std::vector<uint32_t> &s
 	for (int y = 0; y < 16; ++y)
 		for (int x = 0; x < 16; ++x) {
 			const uint32_t c = art[static_cast<size_t>(y * rows / 16) * 16 + x];
-			expected.push_back((c >> 24) == 0 ? 0xFFC83232U : c); // a transparent pixel shows the sprite's own colour
+			expected.push_back((c >> 24) == 0 ? 0xFF646464U : c); // a transparent pixel shows what was behind the sprite (free silhouettes)
 		}
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
@@ -2020,7 +1994,7 @@ constexpr SDL_Color GenericShield = { 60, 60, 120, 255 };
 constexpr SDL_Color KiteShield = { 30, 140, 140, 255 };
 
 /** A pack of one hero frame (an animation ``anim`` of the sword and shield set, 4x4 at scale 2) as a body, with layers ("layers layers"). */
-fs::path LayerPack(const std::string &name, bool free, const std::string &anim)
+fs::path LayerPack(const std::string &name, const std::string &anim)
 {
 	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
 	fs::remove_all(pack);
@@ -2033,7 +2007,6 @@ fs::path LayerPack(const std::string &name, bool free, const std::string &anim)
 	}
 	std::ofstream index(pack / "hd.txt");
 	index << "scale 2\nlayers layers\n";
-	if (free) index << "silhouette free\n";
 	WriteArt(pack, "sprite/plrgfx/warrior/wld/wld" + anim + "/0.0.png", BodyArt, index); // the body: what the set's art is with layers
 	// (each test its own animation: the images of a file once loaded stay known by its name across packs)
 	return pack;
@@ -2069,7 +2042,7 @@ SDL_Surface *DrawLayeredHeroes(const fs::path &pack, const std::string &anim, co
 
 TEST(HdTest, HeroesDrawTheirBodyWithALayerForEachItemTheyHold)
 {
-	const fs::path pack = LayerPack("layers", false, "as");
+	const fs::path pack = LayerPack("layers", "as");
 	const std::string frame = "/plrgfx/warrior/wld/wldas/0.0.png";
 	// each layer: the item alone, clear where the body is (the sword in the first original column, the shield in the last)
 	const SDL_Rect sword = { 0, 0, 2, 8 }, shield = { 6, 0, 2, 8 };
@@ -2119,7 +2092,7 @@ TEST(HdTest, HeroesDrawTheirBodyWithALayerForEachItemTheyHold)
 
 TEST(HdTest, LayersAreLaidInTheirOrderOverTheBodyAndBeyondTheSprite)
 {
-	const fs::path pack = LayerPack("layers_order", true, "at");
+	const fs::path pack = LayerPack("layers_order", "at");
 	const std::string frame = "plrgfx/warrior/wld/wldat/0.0.png";
 	const SDL_Color under = { 250, 20, 20, 255 };
 	for (const char *key : { "_weapon", "_shield", "c057" })
@@ -2152,7 +2125,7 @@ TEST(HdTest, LayersAreLaidInTheirOrderOverTheBodyAndBeyondTheSprite)
 
 TEST(HdTest, WithoutALayerFolderHeroesDrawAsBefore)
 {
-	const fs::path pack = LayerPack("layers_none", false, "aw");
+	const fs::path pack = LayerPack("layers_none", "aw");
 	{
 		std::ofstream index(pack / "hd.txt");
 		index << "scale 2\n"; // no "layers" line
@@ -2464,12 +2437,10 @@ SDL_Surface *DrawCycledPillar(const std::string &name, const std::string &extra,
 TEST(HdTest, ColoursTheLevelAnimatesStayOutOfAPillarsLightLevel)
 {
 	// A pillar's grade is its light level's, over all the pillar pixels lit at that level: the blood walls of Hell are most of them, and drew
-	// the rest of the pillar red and dark. Left out of the level's grade and graded on their own, every pixel is as "shading pixel" draws it
-	SDL_Surface *pixel = DrawCycledPillar("cycled_pillar_pixel", "shading pixel\n", false);
-	ASSERT_NE(pixel, nullptr);
-	const SDL_Color own = At(pixel, 8, 8), other = At(pixel, 8, 16);
-	ExpectColor(other, FrontArt.r, FrontArt.g, FrontArt.b, "shading pixel: Other as it is");
-	SDL_FreeSurface(pixel);
+	// the rest of the pillar red and dark. Left out of the level's grade and graded on their own, every pixel is as the per-pixel grade draws
+	// it: Other as it is, Own at OwnLit / Own (a half)
+	const SDL_Color own = { static_cast<uint8_t>(FrontArt.r / 2), static_cast<uint8_t>(FrontArt.g / 2), static_cast<uint8_t>(FrontArt.b / 2), 255 };
+	const SDL_Color other = FrontArt;
 
 	SDL_Surface *before = DrawCycledPillar("cycled_pillar_none", "", false);
 	ASSERT_NE(before, nullptr);
@@ -2479,9 +2450,9 @@ TEST(HdTest, ColoursTheLevelAnimatesStayOutOfAPillarsLightLevel)
 
 	SDL_Surface *frame = DrawCycledPillar("cycled_pillar", "", true);
 	ASSERT_NE(frame, nullptr);
-	ExpectColor(At(frame, 8, 16), other.r, other.g, other.b, "Other: as shading pixel draws it");
-	ExpectColor(At(frame, 8, 8), own.r, own.g, own.b, "Own: as shading pixel draws it");
-	ExpectColor(At(frame, 22, 9), own.r, own.g, own.b, "Own, the last pixel: as shading pixel draws it");
+	ExpectColor(At(frame, 8, 16), other.r, other.g, other.b, "Other: as the per-pixel grade draws it");
+	ExpectColor(At(frame, 8, 8), own.r, own.g, own.b, "Own: as the per-pixel grade draws it");
+	ExpectColor(At(frame, 22, 9), own.r, own.g, own.b, "Own, the last pixel: as the per-pixel grade draws it");
 	SDL_FreeSurface(frame);
 }
 
@@ -3041,7 +3012,7 @@ TEST(HdTest, FontGlyphsAreGradedPerDrawThroughTextTrns)
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nsilhouette free\n";
+		index << "scale 2\n";
 		fs::create_directories(pack / "sprite/fonts/12-00");
 		// 8x8 HD glyph: uniform mid-ramp grey (200, 200, 200)
 		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -3109,7 +3080,7 @@ TEST(HdTest, OutlinedFontGlyphDrawsSmoothOutlineFromHdAlpha)
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nsilhouette free\n";
+		index << "scale 2\n";
 		fs::create_directories(pack / "sprite/fonts/24-00");
 		// 8x8 HD glyph (scale 2 over 4x4): solid white 8x8 so outline extends 1 original px (2 HD px) outside on all sides
 		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -3184,7 +3155,7 @@ TEST(HdTest, DimnessGradingIsAchromaticAndPitchBlackStaysBlack)
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nsilhouette free\n";
+		index << "scale 2\n";
 		fs::create_directories(pack / "sprite/monsters/skel");
 		// 8x8 HD sprite: left half neutral steel (180,180,180), right half bright blue (40,80,220) to expose dark-channel scale=1 bugs
 		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -3268,7 +3239,7 @@ TEST(HdTest, DroppedItemOutlineUsesSwapArtColorAndSkipsShadow)
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nsilhouette free\n";
+		index << "scale 2\n";
 		fs::create_directories(pack / "sprite/items/goldflip@c006");
 		// 8x8 HD sprite over 4x4: top 4 HD rows = gold item (220,180,40), bottom 4 HD rows = baked black shadow (0,0,0,a=255)
 		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -3335,7 +3306,7 @@ TEST(HdTest, SwappedMonsterOutlineTracesSwappedModelNotBaseSprite)
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nsilhouette free\n";
+		index << "scale 2\n";
 		fs::create_directories(pack / "sprite/monsters/fat/fatn");
 		fs::create_directories(pack / "sprite/monsters/fat/fatn@fatb");
 		// Base Overlord fills whole 8x8; swapped Toad Demon fills ONLY right half (x=4..7)
@@ -3505,7 +3476,7 @@ TEST(HdTest, HoveredMonsterOutlineStaysOutOfItsDarkCrease)
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 4\nsilhouette free\n";
+		index << "scale 4\n";
 		fs::create_directories(pack / "sprite/monsters/crease");
 		// 16x16 HD over the 4x4 sprite: the figure in rows 0-9 with a black crease at x 7-8 from row 3 down, the shadow in rows 10-15
 		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 32, SDL_PIXELFORMAT_ARGB8888);
@@ -3569,7 +3540,7 @@ TEST(HdTest, HoveredMonsterArtFillsItsOwnFootprintGaps)
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nsilhouette free\n";
+		index << "scale 2\n";
 		WriteArt(pack, "sprite/monsters/gappy/0.0.png", { 150, 150, 150, 255 }, index);
 	}
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
@@ -3626,7 +3597,7 @@ TEST(HdTest, BundledClxUiPathsResolveWithoutAssetsPrefixAndLowercase)
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nsilhouette free\n";
+		index << "scale 2\n";
 		WriteArt(pack, "sprite/data/stash/0.0.png", { 20, 180, 200, 255 }, index);
 		WriteArt(pack, "sprite/ui_art/mainmenuw/0.0.png", { 200, 140, 20, 255 }, index);
 		WriteArt(pack, "sprite/data/tabbtnup/0.0.png", { 180, 40, 200, 255 }, index);
@@ -4365,11 +4336,11 @@ TEST(HdTest, DrawPackImageGoesBehindTheMenuAndDims)
 	fs::remove_all(pack);
 }
 
-/** A pack with a monster's art (sprite/monsters/<name>/a, frame 0.0) and pillar 7 of tileset <name>; DEVILUTIONX_HD_PRELOAD ``preload``. */
+/** A pack with a monster's art (sprite/monsters/<name>/a, frame 0.0) and pillar 7 of tileset <name>. */
 struct PreloadPack {
 	fs::path pack;
 	std::string monster, tile;
-	PreloadPack(const std::string &name, const char *preload)
+	explicit PreloadPack(const std::string &name)
 	    : monster("sprite/monsters/" + name + "/a/0.0.png")
 	    , tile("tile/" + name + "/7.png")
 	{
@@ -4388,23 +4359,24 @@ struct PreloadPack {
 		}
 		setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 		unsetenv("DEVILUTIONX_HD_DUMP");
-		if (preload != nullptr)
-			setenv("DEVILUTIONX_HD_PRELOAD", preload, 1);
-		else
-			unsetenv("DEVILUTIONX_HD_PRELOAD");
 		hd::Init();
 	}
 	~PreloadPack()
 	{
 		hd::SetTileset("");
-		unsetenv("DEVILUTIONX_HD_PRELOAD");
 		fs::remove_all(pack);
 	}
 };
 
+/** RegisterSprites on a thread of its own, as the level loader does: its preload is done when it returns (on the main thread, a spawn's runs in the background). */
+void RegisterOnLoaderThread(std::string_view path, ClxSpriteListOrSheet sprites)
+{
+	std::thread([&]() { hd::RegisterSprites(path, sprites); }).join();
+}
+
 TEST(HdTest, AMonstersArtAndALevelsTilesAreLoadedBeforeTheyAreDrawn)
 {
-	const PreloadPack pack("preload", nullptr);
+	const PreloadPack pack("preload");
 	ASSERT_TRUE(hd::Enabled());
 	EXPECT_FALSE(hd::Loaded(pack.monster)) << "nothing is loaded before the game loads the sprites";
 	static std::vector<uint8_t> sprite;
@@ -4415,19 +4387,6 @@ TEST(HdTest, AMonstersArtAndALevelsTilesAreLoadedBeforeTheyAreDrawn)
 	EXPECT_FALSE(hd::Loaded(pack.tile));
 	hd::SetTileset("preload", 2);
 	EXPECT_TRUE(hd::Loaded(pack.tile)) << "a tileset's pillars load with the level";
-	hd::ForgetSprites(sprite.data());
-}
-
-TEST(HdTest, WithoutPreloadArtIsLoadedWhenFirstDrawn)
-{
-	const PreloadPack pack("preload_off", "0");
-	ASSERT_TRUE(hd::Enabled());
-	static std::vector<uint8_t> sprite;
-	sprite = Sprite();
-	hd::RegisterSprites("Monsters\\Preload_off\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
-	hd::SetTileset("preload_off", 2);
-	EXPECT_FALSE(hd::Loaded(pack.monster));
-	EXPECT_FALSE(hd::Loaded(pack.tile));
 	hd::ForgetSprites(sprite.data());
 }
 
@@ -4451,7 +4410,6 @@ TEST(HdTest, APreloadTakesTheFilesOfItsSpriteAndItsSwapsAlone)
 	}
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 	unsetenv("DEVILUTIONX_HD_DUMP");
-	unsetenv("DEVILUTIONX_HD_PRELOAD");
 	hd::Init();
 	ASSERT_TRUE(hd::Enabled());
 	static std::vector<uint8_t> sprite;
@@ -4472,13 +4430,12 @@ TEST(HdTest, TheBudgetBoundsPreloadedArtThatIsNeverDrawn)
 	// Above the budget, art preloaded and not drawn since goes first; drawn again, it is loaded again.
 	setenv("DEVILUTIONX_HD_MEMORY_MB", "0.00001", 1); // (10 bytes: less than the one image)
 	setenv("DEVILUTIONX_HD_COLLECT_EVERY", "1", 1);
-	setenv("DEVILUTIONX_HD_PRELOAD_ASYNC", "0", 1);
 	{
-		const PreloadPack pack("preload_budget", nullptr);
+		const PreloadPack pack("preload_budget");
 		ASSERT_TRUE(hd::Enabled());
 		static std::vector<uint8_t> sprite;
 		sprite = Sprite();
-		hd::RegisterSprites("Monsters\\Preload_budget\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
+		RegisterOnLoaderThread("Monsters\\Preload_budget\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
 		EXPECT_TRUE(hd::Loaded(pack.monster)) << "preloaded";
 		SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 20, 13, 8, SDL_PIXELFORMAT_INDEX8);
 		const std::array<SDL_Color, 256> colors = Palette();
@@ -4497,15 +4454,14 @@ TEST(HdTest, TheBudgetBoundsPreloadedArtThatIsNeverDrawn)
 	}
 	unsetenv("DEVILUTIONX_HD_MEMORY_MB");
 	unsetenv("DEVILUTIONX_HD_COLLECT_EVERY");
-	unsetenv("DEVILUTIONX_HD_PRELOAD_ASYNC");
 }
 
 /**
  * A 4x4 sprite at scale 8 whose 32x32 art is clear in its top and bottom 8 rows, with 512 colours between (full colour) or 4 (``indexed``),
- * drawn at lo (2, 6) on a ``width`` x 13 PalSurface with DEVILUTIONX_HD_CROP ``crop``. Returns the HD frame's first 21 x 13 lo pixels' blocks;
+ * drawn at lo (2, 6) on a ``width`` x 13 PalSurface, its clear rows cropped or not (``crop``, hd::SetCropRowsForTest). Returns the HD frame's first 21 x 13 lo pixels' blocks;
  * ``bytes``: what the image takes.
  */
-std::vector<uint32_t> DrawCropScenario(const std::string &name, bool indexed, const char *crop, int width, size_t &bytes)
+std::vector<uint32_t> DrawCropScenario(const std::string &name, bool indexed, bool crop, int width, size_t &bytes)
 {
 	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
 	const fs::path dump = pack / "dump";
@@ -4540,7 +4496,7 @@ std::vector<uint32_t> DrawCropScenario(const std::string &name, bool indexed, co
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
-	setenv("DEVILUTIONX_HD_CROP", crop, 1);
+	hd::SetCropRowsForTest(crop);
 	hd::Init();
 	EXPECT_TRUE(hd::Enabled());
 	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, width, 13, 8, SDL_PIXELFORMAT_INDEX8);
@@ -4561,7 +4517,7 @@ std::vector<uint32_t> DrawCropScenario(const std::string &name, bool indexed, co
 				frame.push_back(static_cast<uint32_t *>(hd->pixels)[y * (hd->pitch / 4) + x]);
 		SDL_FreeSurface(hd);
 	}
-	unsetenv("DEVILUTIONX_HD_CROP");
+	hd::SetCropRowsForTest(true);
 	hd::ForgetSprites(sprite.data());
 	SDL_FreeSurface(pal);
 	fs::remove_all(pack);
@@ -4574,16 +4530,15 @@ TEST(HdTest, ArtWithoutItsClearRowsDrawsExactlyAsWithThem)
 	// floor: 3.4 GB of town's pillars were clear rows), and draws exactly as with all of them
 	for (const bool indexed : { true, false }) {
 		size_t whole = 0, cropped = 0;
-		const auto all = DrawCropScenario(indexed ? "crop_all8" : "crop_all32", indexed, "0", 21, whole);
-		const auto some = DrawCropScenario(indexed ? "crop_some8" : "crop_some32", indexed, "1", 25, cropped);
+		const auto all = DrawCropScenario(indexed ? "crop_all8" : "crop_all32", indexed, false, 21, whole);
+		const auto some = DrawCropScenario(indexed ? "crop_some8" : "crop_some32", indexed, true, 25, cropped);
 		ASSERT_EQ(all.size(), static_cast<size_t>(21 * 8 * 13 * 8)) << indexed;
 		EXPECT_EQ(all, some) << (indexed ? "indexed" : "full colour");
 		EXPECT_GT(whole, 0U) << indexed;
 		EXPECT_LT(cropped, whole) << (indexed ? "indexed" : "full colour") << ": the clear rows take nothing";
-		const SDL_Color own = Palette()[Own];
-		const uint32_t original = 0xFF000000U | (own.r << 16) | (own.g << 8) | own.b;
-		EXPECT_EQ(all[(3 * 8 + 1) * 21 * 8 + 2 * 8 + 1], original) << "a clear row shows the sprite's own pixel";
-		EXPECT_NE(all[(4 * 8 + 1) * 21 * 8 + 2 * 8 + 1], original) << "the art";
+		const uint32_t behind = 0xFF000000U | (Background.r << 16) | (Background.g << 8) | Background.b;
+		EXPECT_EQ(all[(3 * 8 + 1) * 21 * 8 + 2 * 8 + 1], behind) << "a clear row shows what was behind the sprite (free silhouettes)";
+		EXPECT_NE(all[(4 * 8 + 1) * 21 * 8 + 2 * 8 + 1], behind) << "the art";
 	}
 }
 
@@ -4592,13 +4547,12 @@ TEST(HdTest, LowSystemMemoryLetsGoOfArtThatIsLoadedAgainWhenDrawn)
 	// Below DEVILUTIONX_HD_LOW_MEMORY_MB of available system memory (here: more than any machine has), art not drawn in the frame and not on
 	// screen is let go of, preloaded art first; drawn again, it is loaded again and the game goes on
 	setenv("DEVILUTIONX_HD_LOW_MEMORY_MB", "100000000", 1);
-	setenv("DEVILUTIONX_HD_PRELOAD_ASYNC", "0", 1);
 	{
-		const PreloadPack pack("preload_lowmem", nullptr);
+		const PreloadPack pack("preload_lowmem");
 		ASSERT_TRUE(hd::Enabled());
 		static std::vector<uint8_t> sprite;
 		sprite = Sprite();
-		hd::RegisterSprites("Monsters\\Preload_lowmem\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
+		RegisterOnLoaderThread("Monsters\\Preload_lowmem\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
 		EXPECT_TRUE(hd::Loaded(pack.monster)) << "preloaded";
 		SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 22, 13, 8, SDL_PIXELFORMAT_INDEX8);
 		const std::array<SDL_Color, 256> colors = Palette();
@@ -4619,20 +4573,18 @@ TEST(HdTest, LowSystemMemoryLetsGoOfArtThatIsLoadedAgainWhenDrawn)
 		SDL_FreeSurface(pal);
 	}
 	unsetenv("DEVILUTIONX_HD_LOW_MEMORY_MB");
-	unsetenv("DEVILUTIONX_HD_PRELOAD_ASYNC");
 }
 
 TEST(HdTest, ALevelLoadLetsGoOfTheLastLevelsArtAtOnce)
 {
 	// The loading screen swaps the art: the last level's art nothing holds any more goes at the next present, its grace not waited out
-	setenv("DEVILUTIONX_HD_PRELOAD_ASYNC", "0", 1);
 	setenv("DEVILUTIONX_HD_COLLECT_EVERY", "1000", 1); // (only the level load lets go of it here)
 	{
-		const PreloadPack pack("preload_switch", nullptr);
+		const PreloadPack pack("preload_switch");
 		ASSERT_TRUE(hd::Enabled());
 		static std::vector<uint8_t> sprite;
 		sprite = Sprite();
-		hd::RegisterSprites("Monsters\\Preload_switch\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
+		RegisterOnLoaderThread("Monsters\\Preload_switch\\A.CL2", ClxSpriteListOrSheet { sprite.data(), 0 });
 		ASSERT_TRUE(hd::Loaded(pack.monster));
 		SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 23, 13, 8, SDL_PIXELFORMAT_INDEX8);
 		const std::array<SDL_Color, 256> colors = Palette();
@@ -4649,7 +4601,6 @@ TEST(HdTest, ALevelLoadLetsGoOfTheLastLevelsArtAtOnce)
 		EXPECT_TRUE(hd::Loaded(pack.tile)) << "and the new level's pillars are loaded";
 		SDL_FreeSurface(pal);
 	}
-	unsetenv("DEVILUTIONX_HD_PRELOAD_ASYNC");
 	unsetenv("DEVILUTIONX_HD_COLLECT_EVERY");
 }
 
@@ -4674,10 +4625,10 @@ TEST(HdTest, WorldArtIsDrawnWholeFarFromItsSprite)
 
 /**
  * In a free pack, two sprites of different shapes whose frames are the same art (one image, two footprints), drawn one after the other at
- * several places, the last ones clipped at the surface's edges; DEVILUTIONX_HD_EXTEND_CACHE ``cache``. ``dir``: under "sprite/" (world art
+ * several places, the last ones clipped at the surface's edges; ExtendFootprint's cache on or off (``cache``, hd::SetExtendCacheForTest). ``dir``: under "sprite/" (world art
  * is drawn whole). Returns the HD frame's pixels, then the PalSurface's indices.
  */
-std::pair<std::vector<uint32_t>, std::vector<uint8_t>> DrawExtendScenario(const std::string &name, const std::string &dir, const char *cache, int width, int height)
+std::pair<std::vector<uint32_t>, std::vector<uint8_t>> DrawExtendScenario(const std::string &name, const std::string &dir, bool cache, int width, int height)
 {
 	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
 	const fs::path dump = pack / "dump";
@@ -4690,13 +4641,13 @@ std::pair<std::vector<uint32_t>, std::vector<uint8_t>> DrawExtendScenario(const 
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nsilhouette free\n";
+		index << "scale 2\n";
 		WriteArtWithHole(pack, "sprite/" + dir + "/a/0.0.png", FrontArt, true, index);
 	}
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
-	setenv("DEVILUTIONX_HD_EXTEND_CACHE", cache, 1);
+	hd::SetExtendCacheForTest(cache);
 	hd::Init();
 	EXPECT_TRUE(hd::Enabled());
 	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, width, height, 8, SDL_PIXELFORMAT_INDEX8);
@@ -4731,7 +4682,7 @@ std::pair<std::vector<uint32_t>, std::vector<uint8_t>> DrawExtendScenario(const 
 	std::vector<uint8_t> indices;
 	for (int y = 0; y < pal->h; ++y)
 		indices.insert(indices.end(), static_cast<uint8_t *>(pal->pixels) + y * pal->pitch, static_cast<uint8_t *>(pal->pixels) + y * pal->pitch + width);
-	unsetenv("DEVILUTIONX_HD_EXTEND_CACHE");
+	hd::SetExtendCacheForTest(true);
 	SDL_FreeSurface(pal);
 	fs::remove_all(pack);
 	return { frame, indices };
@@ -4743,8 +4694,8 @@ TEST(HdTest, ExtendingAFootprintAgainGivesWhatWorkingItOutAnewGives)
 	// with and without (world art drawn whole, and the panels' art within its few pixels)
 	for (const std::string dir : { "monsters/extendworld", "extendpanel" }) {
 		// (surfaces of their own sizes, so that each starts with a clean provenance plane; the rows past the first's are background)
-		const auto fresh = DrawExtendScenario("extend_fresh", dir, "0", 43, dir == "extendpanel" ? 15 : 13);
-		const auto cached = DrawExtendScenario("extend_cached", dir, "1", 43, dir == "extendpanel" ? 16 : 14);
+		const auto fresh = DrawExtendScenario("extend_fresh", dir, false, 43, dir == "extendpanel" ? 15 : 13);
+		const auto cached = DrawExtendScenario("extend_cached", dir, true, 43, dir == "extendpanel" ? 16 : 14);
 		ASSERT_GE(fresh.first.size(), static_cast<size_t>(86 * 26)) << dir;
 		ASSERT_GE(cached.first.size(), static_cast<size_t>(86 * 26)) << dir;
 		EXPECT_TRUE(std::equal(fresh.first.begin(), fresh.first.begin() + 86 * 26, cached.first.begin())) << dir;
@@ -4804,7 +4755,7 @@ SDL_Surface *DrawMarkedShadowScenario(const std::string &name, uint8_t shadowAlp
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 4\nsilhouette free\n";
+		index << "scale 4\n";
 		fs::create_directories(pack / "sprite/monsters" / name);
 		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 16, 16, 32, SDL_PIXELFORMAT_ARGB8888);
 		SDL_FillRect(s, nullptr, SDL_MapRGBA(s->format, 0, 0, 0, shadowAlpha));
@@ -4881,10 +4832,10 @@ std::vector<uint32_t> DumpedPixels(const fs::path &file)
 }
 
 /**
- * Two frames presented with ``renderer`` (DEVILUTIONX_HD_PIPELINE ``pipeline``): a free sprite at lo x 4, then, the screen cleared and the
+ * Two frames presented with ``renderer`` (pipelined; none: composed in place): a free sprite at lo x 4, then, the screen cleared and the
  * view drawn anew, at lo x 20. Returns the two dumped HD frames; ``firstEarly``: whether the first was dumped by its own present.
  */
-std::array<std::vector<uint32_t>, 2> DrawTwoFrames(SDL_Renderer *renderer, const std::string &name, const char *pipeline, int width, bool &firstEarly)
+std::array<std::vector<uint32_t>, 2> DrawTwoFrames(SDL_Renderer *renderer, const std::string &name, int width, bool &firstEarly)
 {
 	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
 	const fs::path dump = pack / "dump";
@@ -4897,13 +4848,12 @@ std::array<std::vector<uint32_t>, 2> DrawTwoFrames(SDL_Renderer *renderer, const
 		for (const SDL_Color &c : colors)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
-		index << "scale 2\nsilhouette free\n";
+		index << "scale 2\n";
 		WriteArt(pack, "sprite/" + name + "/a/0.0.png", FrontArt, index);
 	}
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
-	setenv("DEVILUTIONX_HD_PIPELINE", pipeline, 1);
 	hd::Init();
 	EXPECT_TRUE(hd::Enabled());
 	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, width, 13, 8, SDL_PIXELFORMAT_INDEX8);
@@ -4927,7 +4877,6 @@ std::array<std::vector<uint32_t>, 2> DrawTwoFrames(SDL_Renderer *renderer, const
 	hd::Present(renderer, pal, 1);
 	hd::Flush();
 	std::array<std::vector<uint32_t>, 2> frames { DumpedPixels(dump / "hd-00000.png"), DumpedPixels(dump / "hd-00001.png") };
-	unsetenv("DEVILUTIONX_HD_PIPELINE");
 	SDL_FreeSurface(pal);
 	fs::remove_all(pack);
 	return frames;
@@ -4940,8 +4889,8 @@ TEST(HdTest, APipelinedFrameIsTheFrameComposedInPlaceOnePresentLater)
 	static SDL_Renderer *renderer = SDL_CreateSoftwareRenderer(screen); // (kept: the layer's textures are the renderer's)
 	ASSERT_NE(renderer, nullptr);
 	bool inPlaceEarly = false, pipelinedEarly = true;
-	const auto inPlace = DrawTwoFrames(renderer, "pipe_off", "0", 61, inPlaceEarly);
-	const auto pipelined = DrawTwoFrames(renderer, "pipe_on", "1", 65, pipelinedEarly);
+	const auto inPlace = DrawTwoFrames(nullptr, "pipe_off", 61, inPlaceEarly);
+	const auto pipelined = DrawTwoFrames(renderer, "pipe_on", 65, pipelinedEarly);
 	EXPECT_TRUE(inPlaceEarly) << "composed in place, a frame is dumped by its own present";
 	EXPECT_FALSE(pipelinedEarly) << "pipelined, a frame is dumped by the next present";
 	for (int f = 0; f < 2; ++f) {
@@ -5222,7 +5171,6 @@ TEST(HdTest, APreloadTakesTheEffectLayersOfItsFramesToo)
 	}
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 	unsetenv("DEVILUTIONX_HD_DUMP");
-	unsetenv("DEVILUTIONX_HD_PRELOAD");
 	hd::Init();
 	ASSERT_TRUE(hd::Enabled());
 	static std::vector<uint8_t> sprite;
@@ -5279,7 +5227,7 @@ fs::path LookPack(const std::string &family, bool looks)
 			pal << c.r << c.g << c.b;
 	}
 	std::ofstream index(pack / "hd.txt");
-	index << "scale 2\nsilhouette free\n";
+	index << "scale 2\n";
 	if (looks) index << "look monsters/" << family << " weapon sword axe\nlook monsters/" << family << " shield -:1 round:1\n";
 	const std::string stem = "sprite/monsters/" + family + "/a";
 	const uint32_t mark = static_cast<uint32_t>(hd::ShadowMarkAlpha) << 24;

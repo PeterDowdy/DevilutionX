@@ -500,7 +500,7 @@ TEST_F(PanelStateTest, FullPanelWorkflow)
 
 TEST_F(PanelStateTest, StorePreventsAllToggles)
 {
-	ActiveStore = TalkID::SmithBuy;
+	ActiveStore = TalkID::WitchRecharge;
 	ASSERT_TRUE(IsPlayerInStore());
 
 	DoInventoryKeyPress();
@@ -587,18 +587,12 @@ TEST_F(PanelStateTest, MultipleStoreTypesAllBlockPanels)
 	// Verify a selection of different TalkID values all count as "in store".
 	const TalkID stores[] = {
 		TalkID::Smith,
-		TalkID::SmithBuy,
-		TalkID::SmithSell,
-		TalkID::SmithRepair,
 		TalkID::Witch,
-		TalkID::WitchBuy,
+		TalkID::WitchRecharge,
 		TalkID::Boy,
-		TalkID::BoyBuy,
 		TalkID::Healer,
-		TalkID::HealerBuy,
 		TalkID::Storyteller,
 		TalkID::StorytellerIdentify,
-		TalkID::SmithPremiumBuy,
 		TalkID::Confirm,
 		TalkID::NoMoney,
 		TalkID::NoRoom,

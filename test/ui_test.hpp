@@ -48,7 +48,6 @@ constexpr const char UITestMissingMpqMsg[] = "MPQ assets (spawn.mpq or DIABDAT.M
  *  - A single-player game with one Warrior at character level 25 and 100 000 gold.
  *  - ControlMode pinned to KeyboardAndMouse (tests are deterministic regardless of host input).
  *  - All panels / stores / overlays closed before and after each test.
- *  - Always exercise the text-based store path.
  *  - A loopback network provider (needed by functions that send net commands).
  */
 class UITest : public ::testing::Test {
@@ -104,9 +103,6 @@ protected:
 
 		// Pin the control mode so behaviour is deterministic.
 		ControlMode = ControlTypes::KeyboardAndMouse;
-
-		// Always use the text-based store path so we can drive its state machine.
-		GetOptions().Gameplay.storeUi.SetValue(StoreUi::Text);
 
 		// Close everything that might be open.
 		CloseAllPanels();

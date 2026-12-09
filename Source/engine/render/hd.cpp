@@ -205,23 +205,20 @@ std::vector<HdImage> Images(1);                     ///< id 0: none; reserved fo
  */
 std::mutex ImagesMutex;
 std::unordered_map<std::string, uint32_t> ImageIds; ///< image file -> id (0: no image)
-/** Waits until the frame being composed on the pipeline's thread is composed (main thread; see PipelineOn). */
+/** Waits until the frame being composed on the pipeline's thread is composed (main thread; see Pipeline). */
 void WaitForCompose();
 std::unordered_map<const uint8_t *, SpriteEntry> Sprites;
 std::unordered_map<const void *, std::vector<const uint8_t *>> Owners; ///< RegisterSpriteList's owner -> its sprites with art (ForgetSprites)
 std::unordered_set<uint32_t> TileHeld;                                 ///< the pillars' images of the tileset in use, which it holds (SetTileset lets go of them)
 std::vector<uint32_t> PendingRelease;                                  ///< images nothing holds any more: Collect lets go of their pixels once nothing on screen shows them
-bool UnloadArt = true;                                                 ///< DEVILUTIONX_HD_UNLOAD=0: images are kept once loaded, as before
 uint32_t CollectEvery = 30;                                            ///< DEVILUTIONX_HD_COLLECT_EVERY: Collect looks for images to let go of every Nth present (1: each)
-bool PreloadTiles = true;                                              ///< DEVILUTIONX_HD_PRELOAD=0: load level tiles/props lazily on first draw instead of up front
-bool PreloadInBackground = true;                                       ///< DEVILUTIONX_HD_PRELOAD_ASYNC=0: the main thread's preloads (spawns) run before RegisterSprites returns, as before
 size_t PreloadThreads = 4;                                             ///< DEVILUTIONX_HD_PRELOAD_THREADS: threads loading a preload in the background (Preloader)
 /**
  * DecodeInBackground: while the game is played, art of the game world that the main thread draws and isn't loaded is loaded by the Decoder,
  * not by the draw (a frame that waited for it held the game's network turns up: the "timing out" warning); the draw shows what it has meanwhile.
  */
 std::atomic<bool> DecodeAsync { false };
-size_t DecodeThreads = 2;                     ///< DEVILUTIONX_HD_DECODE_THREADS: the Decoder's threads (0: the draw loads it, as before)
+size_t DecodeThreads = 2;                     ///< DEVILUTIONX_HD_DECODE_THREADS: the Decoder's threads (1..16)
 std::atomic<uint32_t> DecodeGeneration { 1 }; ///< changes when the Decoder's work is dropped (CancelPreloads): what it was loading then is let go of
 std::atomic<uint32_t> DecodedCount { 0 };     ///< images the Decoder loaded
 uint32_t PendingDraws = 0;                    ///< draws of the frame being drawn that showed something else while their art loads (main thread)
@@ -246,7 +243,6 @@ struct AheadFile {
 	int loH = 0;
 	const uint8_t *key = nullptr;
 };
-bool TrimHeap = true;                              ///< DEVILUTIONX_HD_TRIM=0: the C library keeps the memory images let go of (glibc's malloc_trim)
 size_t UntrimmedBytes = 0;                         ///< what images let go of since the heap was last trimmed (Collect)
 uint64_t LowMemoryBytes = uint64_t { 1536 } << 20; ///< DEVILUTIONX_HD_LOW_MEMORY_MB: below this much system memory available, Collect lets go of art (0: never)
 constexpr uint32_t LowMemoryEvery = 30;            ///< presents between looks at the system's memory
@@ -255,8 +251,7 @@ uint32_t LowMemoryEvents = 0; ///< times memory was found low (MemLog)
 /** A level is loading (SetTileset) and its game view not drawn yet (ViewClock != LevelSwitchView): Collect swaps the art (see Collect). */
 std::atomic<bool> LevelSwitch { false };
 std::atomic<uint32_t> LevelSwitchView { 0 };
-bool CropArt = true;                     ///< DEVILUTIONX_HD_CROP=0: every row of an image kept, the clear ones too (CropRows)
-bool IndexedArt = true;                  ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
+bool CropArt = true;                     ///< SetCropRowsForTest(false): every row of an image kept, the clear ones too (CropRows)
 size_t BudgetBytes = 0;                  ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
 constexpr size_t DefaultBudgetMb = 8192; ///< 8 GB (was 4 GB; with monster looks caves level 11 holds 4.16 GB)
 constexpr uint32_t IdlePresents = 600;   ///< how long an image must go undrawn before the budget lets go of it
@@ -391,8 +386,6 @@ bool LookFile(const std::string &file)
 	return file.compare(0, 9, "vlayered/") == 0;
 }
 
-/** "shading pixel" in hd.txt: every pixel graded on its own, as before the shading was reworked (see the top of hd.hpp). */
-bool PixelShading = false;
 /** PixelProvenance::shade */
 constexpr uint8_t ShadeDraw = 0;
 constexpr uint8_t ShadeLocal = 1;
@@ -421,14 +414,13 @@ std::atomic<bool> HaveTownPal { false };
 std::array<uint8_t, 768> TownRefLevel {};
 bool TownRefInDungeon = false;
 
-/**
- * DEVILUTIONX_HD_ARTMATCH (default on; "0" = off): a draw graded as a whole keeps the brightness the game's light gave the 1997 pixels
+/*
+ * ArtMatch: a draw graded as a whole keeps the brightness the game's light gave the 1997 pixels
  * relative to their unlit colours ON THE HD ART, not on the reference colours. The grade's line (dark colours reach black first) is fitted on
  * the 1997 pairs; its offset was then matched on the reference colours, so art darker or brighter than its 1997 sprite fell off with the
  * light at another rate (12-02 anim audit: HD kept 35/26% at light 4/8 where 1997 kept 24/13%; l3 art fell faster, l2 slower). Now the
  * offset (or, where no offset is dark enough, the slope) is solved on the art's own histogram so its mean is the game's ratio of its mean.
  */
-bool ArtMatch = true;
 
 /** The reference palette ``img`` is graded against now (see TownRefLevel). */
 inline const uint8_t *RefOf(const HdImage &img)
@@ -494,7 +486,6 @@ int PlaneHeight = 0;
  * Free silhouettes: under a sprite draw whose art is free, the pixels it may touch are copied here before it draws, so
  * that art which is transparent over a pixel the sprite drew can show what was behind (one layer deep).
  */
-bool FreeSilhouette = false;
 std::vector<PixelProvenance> BehindProv;
 std::vector<uint8_t> BehindIdx;
 /** Second behind layer: preserves the floor/ground behind a free-silhouette sprite (hero, monster, item) when a tree or transparent wall draws over it. */
@@ -541,7 +532,7 @@ struct PackIcon {
 };
 /**
  * By pack path; a picture DrawPackImage resampled to the size it is shown at under "<path>#<w>x<h>". Shared, so a frame still being
- * composed (DEVILUTIONX_HD_PIPELINE) keeps its pictures when ForgetPackImages lets go of them.
+ * composed (pipelining, see Present) keeps its pictures when ForgetPackImages lets go of them.
  */
 std::unordered_map<std::string, std::shared_ptr<const PackIcon>> PackIcons;
 
@@ -589,7 +580,7 @@ bool IsZoomed(const PixelProvenance &p, uint8_t index)
 /**
  * What composing a frame reads besides its PalSurface and the images: the provenance plane and what is kept behind its pixels, the game
  * view's rectangle (Stale), the effect layers, the queued icons and the draws' notes. While Present composes the frame itself, the live ones
- * (LiveSource); while the main thread already draws the next frame (DEVILUTIONX_HD_PIPELINE, see Present), copies of the frame's own.
+ * (LiveSource); while the main thread already draws the next frame (pipelining, see Present), copies of the frame's own.
  */
 struct ComposeSource {
 	PixelProvenance *plane = nullptr; ///< (PrepareRows clears its stale pixels)
@@ -873,7 +864,7 @@ void StorePixels(const SDL_Surface *argb, bool keepClear, HdImage &img)
 	img.px.clear();
 	img.idx.clear();
 	img.colours.clear();
-	if (IndexedArt) {
+	{
 		constexpr size_t Slots = 1024; // open addressing over the colours seen: 256 fill a quarter of it at most
 		std::array<uint32_t, Slots> keys;
 		std::array<int16_t, Slots> slots;
@@ -1043,14 +1034,8 @@ void StoreImg8(const Img8Image &pic, bool keepClear, HdImage &img)
 		colours[i] = keepClear || (c >> 24) != 0 ? c : 0U;
 	}
 	const size_t n = static_cast<size_t>(pic.width) * pic.height;
-	if (IndexedArt) {
-		img.colours = std::move(colours);
-		img.idx.assign(pic.indices, pic.indices + n);
-		return;
-	}
-	img.px.resize(n);
-	for (size_t i = 0; i < n; ++i)
-		img.px[i] = colours[pic.indices[i]];
+	img.colours = std::move(colours);
+	img.idx.assign(pic.indices, pic.indices + n);
 }
 
 /** Whether the folder ``folder``'s key ``key`` has the frame ``path`` ("plrgfx/warrior/wls/wlsas/0.3.png"): its render.json lists it. */
@@ -1951,7 +1936,7 @@ std::atomic<Decoder *> TheDecoder { nullptr }; ///< made at the first QueueDecod
 
 Decoder &GetDecoder()
 {
-	static Decoder decoder(std::max<size_t>(1, DecodeThreads));
+	static Decoder decoder(DecodeThreads);
 	TheDecoder = &decoder;
 	return decoder;
 }
@@ -2085,12 +2070,10 @@ bool EnsurePlane()
 		Plane.assign(static_cast<size_t>(PlanePitch) * PlaneHeight, PixelProvenance {});
 		Overlays.clear();
 		QueuedIcons.clear();
-		if (FreeSilhouette || !BehindProv.empty()) {
-			BehindProv.assign(Plane.size(), PixelProvenance {});
-			BehindIdx.assign(Plane.size(), 0);
-			Behind2Prov.assign(Plane.size(), PixelProvenance {});
-			Behind2Idx.assign(Plane.size(), 0);
-		}
+		BehindProv.assign(Plane.size(), PixelProvenance {});
+		BehindIdx.assign(Plane.size(), 0);
+		Behind2Prov.assign(Plane.size(), PixelProvenance {});
+		Behind2Idx.assign(Plane.size(), 0);
 		if (!BlendLit.empty()) BlendLit.assign(Plane.size(), 0);
 	}
 	return true;
@@ -2155,7 +2138,7 @@ bool OnMainThread()
  */
 bool DecodeLater(const HdImage &img)
 {
-	return DecodeAsync.load(std::memory_order_relaxed) && DecodeThreads != 0 && (img.world || img.file.compare(0, 3, "fx/") == 0)
+	return DecodeAsync.load(std::memory_order_relaxed) && (img.world || img.file.compare(0, 3, "fx/") == 0)
 	    && img.file.compare(0, 5, "prop/") != 0 && MainThreadId != std::thread::id {} && std::this_thread::get_id() == MainThreadId;
 }
 
@@ -2259,7 +2242,7 @@ void BeginOffThread(const Surface &out, uint32_t image, int left, int top)
 		return;
 	}
 	OffThread = { off->plane.data(), static_cast<const uint8_t *>(out.surface->pixels), static_cast<size_t>(out.surface->pitch) * out.surface->h, image,
-		static_cast<int16_t>(left), static_cast<int16_t>(top), PixelShading ? ShadePixel : ShadeDraw, ++NextSerial };
+		static_cast<int16_t>(left), static_cast<int16_t>(top), ShadeDraw, ++NextSerial };
 	OffThreadId = std::this_thread::get_id();
 	OffThreadTracking.store(true, std::memory_order_relaxed);
 }
@@ -2281,7 +2264,7 @@ void Begin(const Surface &out, uint32_t image, int left, int top, bool free = fa
 		return;
 	}
 	Saved = { TrackPlane, TrackBase, TrackBaseSize, TrackImage, TrackLeft, TrackTop, TrackFree, TrackShade, TrackBlend, TrackSerial };
-	TrackShade = PixelShading ? ShadePixel : ShadeDraw;
+	TrackShade = ShadeDraw;
 	TrackBlend = false;
 	Free.on = false;
 	Fx.fx = 0;
@@ -2309,7 +2292,7 @@ void Begin(const Surface &out, uint32_t image, int left, int top, bool free = fa
 	TrackSerial = ++NextSerial;
 	TrackBlend = true;
 	if (BlendAlphaNow != 0) BlendAlphas[TrackSerial] = BlendAlphaNow; // (BlendAlphaScope)
-	if (!free || !FreeSilhouette || image == 0 || Images[image].w == 0 || BehindProv.size() != Plane.size()) return;
+	if (!free || image == 0 || Images[image].w == 0 || BehindProv.size() != Plane.size()) return;
 	const HdImage &img = Images[image];
 	const int pad = TrackOutline != 0 ? 1 : 0;
 	const int x0 = std::max({ left - pad, out.region.x, 0 });
@@ -2518,7 +2501,7 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 	AddBytes(img, img.outlineAlpha.size() + img.outlineReach.size());
 }
 
-/** DEVILUTIONX_HD_EXTEND_CACHE=0: ExtendFootprint works every draw out anew (for comparisons). */
+/** SetExtendCacheForTest(false): ExtendFootprint works every draw out anew (for comparisons). */
 bool ExtendCacheOn = true;
 
 /** The pixel ``i`` of Free's rectangle (``w`` wide): where it is in the plane. */
@@ -2815,8 +2798,8 @@ struct ChannelGrade {
 	ChannelGrade() = default;
 
 	/**
-	 * The per-pixel grade of "shading pixel", exactly as it always was: times live / ref (rounded up, so that ref itself maps exactly to
-	 * live), or plus live - ref when ref is too dark for a ratio. That ratio's 0 meant "use the offset", so a pixel lit to black (live 0) took
+	 * The per-pixel grade (ShadePixel: recoloured panel art, colours the level animates), exactly as it always was: times live / ref
+	 * (rounded up, so that ref itself maps exactly to live), or plus live - ref when ref is too dark for a ratio. That ratio's 0 meant "use the offset", so a pixel lit to black (live 0) took
 	 * the offset -ref instead: dark monsters kept most of their art.
 	 */
 	ChannelGrade(uint8_t ref, uint8_t live)
@@ -3045,7 +3028,7 @@ struct GradeSums {
 				g.offset = std::min<int32_t>(0, g.offset + static_cast<int32_t>(std::lround((lo + hi) / 2.0)));
 			}
 		}
-		if (ArtMatch && art != 0 && oneArt && refLuma > 0) MatchOnArt(g, std::min(1.0, static_cast<double>(liveLuma) / static_cast<double>(refLuma)));
+		if (art != 0 && oneArt && refLuma > 0) MatchOnArt(g, std::min(1.0, static_cast<double>(liveLuma) / static_cast<double>(refLuma)));
 		return { g, g, g };
 	}
 
@@ -3180,7 +3163,7 @@ struct LocalSums {
 				g.offset = std::min<int32_t>(0, g.offset + static_cast<int32_t>(std::lround((lo + hi) / 2.0)));
 			}
 		}
-		if (ArtMatch && artN == n && art > 0 && refLuma > 0) {
+		if (artN == n && art > 0 && refLuma > 0) {
 			// ArtMatch, locally: the art round the pixel keeps the share of its brightness the light left the 1997 pixels (the line's offset
 			// solved on the art's mean, no clamping counted; where no offset is dark enough, the slope)
 			// (each block taken as grey at its mean channel; channels clamp at black, as the grade does)
@@ -3352,7 +3335,7 @@ bool LocalGrade(const PixelProvenance *plane, const uint8_t *idx, int pitch, int
 				if (IsCycled(q.source, shown)) continue;
 				const HdImage &qi = Images[q.image];
 				uint16_t artSum = 0xFFFF;
-				if (ArtMatch && !qi.blockSum.empty()) {
+				if (!qi.blockSum.empty()) {
 					const int sx = qx - q.left, sy = qy - q.top;
 					if (sx >= 0 && sy >= 0 && sx < qi.loW && sy < qi.loH) artSum = qi.blockSum[static_cast<size_t>(sy) * qi.loW + sx];
 				}
@@ -5008,7 +4991,7 @@ void TrimAfterUnloads(size_t freed, bool now = false)
 {
 	UntrimmedBytes += freed;
 #if defined(__GLIBC__)
-	if (!TrimHeap || (!now && UntrimmedBytes < (size_t { 256 } << 20))) return;
+	if (!now && UntrimmedBytes < (size_t { 256 } << 20)) return;
 	UntrimmedBytes = 0;
 	bool idle = false;
 	if (!Trimming.compare_exchange_strong(idle, true)) {
@@ -5060,7 +5043,6 @@ size_t LowMemoryWant(uint32_t now)
  */
 void Collect()
 {
-	if (!UnloadArt) return;
 	const uint32_t now = UseClock.load(std::memory_order_relaxed);
 	const bool switching = LevelSwitch.load(std::memory_order_relaxed);
 	const size_t lowWant = LowMemoryWant(now);
@@ -5407,10 +5389,8 @@ private:
 
 void SnapshotRows(SDL_Surface *live, int y0, int y1);
 
-/** DEVILUTIONX_HD_COMPOSE_THREADS: how many threads compose a frame (0: one per hardware thread, half of them pipelined; at most 16). */
+/** DEVILUTIONX_HD_COMPOSE_THREADS: how many threads compose a frame (0: half the hardware threads, at most 16). */
 int ComposeThreads = 0;
-/** DEVILUTIONX_HD_PIPELINE (see Snapshot). */
-bool PipelineOn = true;
 
 struct ComposePool {
 	int numThreads = 1;
@@ -5436,8 +5416,7 @@ struct ComposePool {
 		// Pipelined, the main thread draws the next frame while these compose: half the hardware's threads leave it a core of its own (with all
 		// of them, the draw took half as long again and the frame as long as without pipelining)
 		const unsigned cores = std::max(1U, std::thread::hardware_concurrency());
-		const unsigned wanted = ComposeThreads > 0 ? static_cast<unsigned>(ComposeThreads) : PipelineOn ? std::max(1U, cores / 2)
-		                                                                                                : cores;
+		const unsigned wanted = ComposeThreads > 0 ? static_cast<unsigned>(ComposeThreads) : std::max(1U, cores / 2);
 		numThreads = static_cast<int>(std::clamp(wanted, 1U, 16U));
 		sums.resize(numThreads);
 		for (int t = 1; t < numThreads; ++t) {
@@ -5606,7 +5585,7 @@ void ComposePass(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 	const int threads = pool.numThreads;
 	const int rows = (pal->h + threads - 1) / threads;
 	const bool havePlane = Src.pitch == pal->pitch && Src.height == pal->h;
-	const bool grading = havePlane && !PixelShading;
+	const bool grading = havePlane;
 	const uint16_t cycled = CycledRange.load(std::memory_order_relaxed);
 	for (int i = 0; i < 256; ++i)
 		Cycled[i] = i >= (cycled & 0xFF) && i <= (cycled >> 8);
@@ -5698,12 +5677,11 @@ void Dump(SDL_Surface *pal, int dumpStep)
 }
 
 /**
- * Pipelining (DEVILUTIONX_HD_PIPELINE, on unless "0"): with a renderer to show the frame, Present no longer composes it while the main thread
- * waits. It copies what composing reads (the PalSurface and its palette, the provenance plane and what is kept behind its pixels, the effect
+ * Pipelining: with a renderer to show the frame, Present no longer composes it while the main thread waits. It copies what composing reads (the PalSurface and its palette, the provenance plane and what is kept behind its pixels, the effect
  * layers, the icons, the draws' notes: Snapshot, ComposeSource) and hands that to a thread of its own, which composes it while the main
  * thread draws the next frame; the next Present shows it. Each frame is composed exactly as before, and shown one present later: the frame
  * takes about the longer of drawing and composing instead of both. Without a renderer (dumps only, as the tests run) frames are composed in
- * place, as before. What the main thread changes while a frame is composed is never what composing reads: images are let go of (Collect) and
+ * place. What the main thread changes while a frame is composed is never what composing reads: images are let go of (Collect) and
  * Images grows past its room only once it is done (WaitForCompose), and a draw's outline is made anew only then.
  */
 
@@ -6260,8 +6238,6 @@ void Init()
 	std::istringstream index(std::string(text.begin(), text.end()));
 	std::string line;
 	std::string layers;
-	FreeSilhouette = false;
-	PixelShading = false;
 	PackIcons.clear();
 	QueuedIcons.clear();
 	MonsterLights.clear();
@@ -6293,14 +6269,6 @@ void Init()
 		words >> kind;
 		if (kind == "scale") {
 			words >> Scale;
-		} else if (kind == "silhouette") {
-			std::string mode;
-			words >> mode;
-			FreeSilhouette = mode == "free";
-		} else if (kind == "shading") {
-			std::string mode;
-			words >> mode;
-			PixelShading = mode == "pixel";
 		} else if (kind == "minbright") {
 			std::string mode;
 			double strength = 0;
@@ -6406,17 +6374,12 @@ void Init()
 	}
 	if (MinBright > 0)
 		LogInfo("HD: minimum brightness for monsters, {} (full to light {}, none from {})", MinBright, FloorFadeFrom, FloorFadeTo);
-	if (const char *unload = std::getenv("DEVILUTIONX_HD_UNLOAD"); unload != nullptr && *unload != '\0') UnloadArt = std::atoi(unload) != 0;
 	CollectEvery = 30;
 	if (const char *every = std::getenv("DEVILUTIONX_HD_COLLECT_EVERY"); every != nullptr && *every != '\0') CollectEvery = static_cast<uint32_t>(std::max(1, std::atoi(every)));
-	PreloadTiles = true;
-	if (const char *preload = std::getenv("DEVILUTIONX_HD_PRELOAD"); preload != nullptr && *preload != '\0') PreloadTiles = std::atoi(preload) != 0;
-	PreloadInBackground = true;
-	if (const char *async = std::getenv("DEVILUTIONX_HD_PRELOAD_ASYNC"); async != nullptr && *async != '\0') PreloadInBackground = std::atoi(async) != 0;
 	PreloadThreads = std::clamp<size_t>(std::thread::hardware_concurrency() / 2, 1, 8);
 	if (const char *threads = std::getenv("DEVILUTIONX_HD_PRELOAD_THREADS"); threads != nullptr && *threads != '\0') PreloadThreads = static_cast<size_t>(std::clamp(std::atoi(threads), 1, 64));
 	DecodeThreads = 2;
-	if (const char *threads = std::getenv("DEVILUTIONX_HD_DECODE_THREADS"); threads != nullptr && *threads != '\0') DecodeThreads = static_cast<size_t>(std::clamp(std::atoi(threads), 0, 16));
+	if (const char *threads = std::getenv("DEVILUTIONX_HD_DECODE_THREADS"); threads != nullptr && *threads != '\0') DecodeThreads = static_cast<size_t>(std::clamp(std::atoi(threads), 1, 16));
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		for (HdImage &img : Images)
@@ -6425,28 +6388,9 @@ void Init()
 	LevelSwitch = false;
 	LowMemoryBytes = uint64_t { 1536 } << 20;
 	if (const char *low = std::getenv("DEVILUTIONX_HD_LOW_MEMORY_MB"); low != nullptr && *low != '\0') LowMemoryBytes = static_cast<uint64_t>(std::max(0.0, std::atof(low)) * (1 << 20));
-	TrimHeap = true;
-	if (const char *trim = std::getenv("DEVILUTIONX_HD_TRIM"); trim != nullptr && *trim != '\0') TrimHeap = std::atoi(trim) != 0;
-	CropArt = true;
-	if (const char *crop = std::getenv("DEVILUTIONX_HD_CROP"); crop != nullptr && *crop != '\0') CropArt = std::atoi(crop) != 0;
-	if (const char *indexed = std::getenv("DEVILUTIONX_HD_INDEXED"); indexed != nullptr && *indexed != '\0') IndexedArt = std::atoi(indexed) != 0;
-	ExtendCacheOn = true;
-	if (const char *cache = std::getenv("DEVILUTIONX_HD_EXTEND_CACHE"); cache != nullptr && *cache != '\0') ExtendCacheOn = std::atoi(cache) != 0;
 	if (const char *budget = std::getenv("DEVILUTIONX_HD_MEMORY_MB"); budget != nullptr && *budget != '\0') BudgetBytes = static_cast<size_t>(std::max(0.0, std::atof(budget)) * (1 << 20));
 	if (const char *log = std::getenv("DEVILUTIONX_HD_MEMLOG"); log != nullptr) MemLog = log;
-	if (const char *nrmDir = std::getenv("DEVILUTIONX_HD_NORMAL_DIR"); nrmDir != nullptr && *nrmDir != '\0')
-		NormalDir = nrmDir;
-	else
-		NormalDir.clear();
-	if (const char *dyn = std::getenv("DEVILUTIONX_HD_DYNAMIC_LIGHT"); dyn != nullptr && *dyn != '\0')
-		DynamicLightingEnv = std::atoi(dyn) != 0 ? 1 : 0;
-	else
-		DynamicLightingEnv = -1;
-	PipelineOn = true;
-	if (const char *pipeline = std::getenv("DEVILUTIONX_HD_PIPELINE"); pipeline != nullptr && *pipeline != '\0') PipelineOn = std::atoi(pipeline) != 0;
 	if (const char *threads = std::getenv("DEVILUTIONX_HD_COMPOSE_THREADS"); threads != nullptr && *threads != '\0') ComposeThreads = std::max(0, std::atoi(threads));
-	ArtMatch = true;
-	if (const char *match = std::getenv("DEVILUTIONX_HD_ARTMATCH"); match != nullptr && *match != '\0') ArtMatch = std::atoi(match) != 0;
 	Active = true;
 	{
 		// a level may have set its tileset before the pack loaded (or another pack): its props are this pack's
@@ -6460,11 +6404,9 @@ void Init()
 		ClxFreeHook = [](const uint8_t *data) { ForgetSprites(data); };
 		std::atexit([]() { ClxFreeHook = nullptr; }); // sprite data freed at exit may outlive the maps here
 	}
-	LogInfo("HD: pack {} ({} images, {} archives{}, {}x{}{})", PackDir, Manifest.size(), Archives.size(), LooseFiles ? " under its loose files" : "", Scale, FreeSilhouette ? ", free silhouettes" : "", PixelShading ? ", shaded per pixel" : "");
+	LogInfo("HD: pack {} ({} images, {} archives{}, {}x)", PackDir, Manifest.size(), Archives.size(), LooseFiles ? " under its loose files" : "", Scale);
 	LogInfo("HD: pack read in {:.0f} ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - initStart).count());
-	LogInfo("HD: images {}, idle art bounded at {} MB, {}", UnloadArt ? "let go of when unused" : "kept once loaded", BudgetBytes >> 20,
-	    IndexedArt ? "8-bit where 256 colours do" : "all in full colour");
-	LogInfo("HD: frames composed {}", PipelineOn ? "while the next is drawn (pipelined)" : "in place");
+	LogInfo("HD: idle art bounded at {} MB", BudgetBytes >> 20);
 }
 
 void Flush()
@@ -6485,7 +6427,7 @@ void RegisterAndPreload(std::string_view path, ClxSpriteListOrSheet sprites, con
 	} else {
 		RegisterSpriteList(path, 0, sprites.list(), owner);
 	}
-	if (PreloadTiles) {
+	{
 		const std::string stem = "sprite/" + NormalizePath(path);
 		if (stem.compare(0, 16, "sprite/monsters/") == 0
 		    || stem.compare(0, 15, "sprite/towners/") == 0
@@ -6801,6 +6743,16 @@ void PreloadHeroArt(HeldPiece weapon, HeldPiece shield, const std::vector<ClxSpr
 void DecodeInBackground(bool on)
 {
 	DecodeAsync = on;
+}
+
+void SetCropRowsForTest(bool on)
+{
+	CropArt = on;
+}
+
+void SetExtendCacheForTest(bool on)
+{
+	ExtendCacheOn = on;
 }
 
 DecodeUse Decoding()
@@ -7513,7 +7465,7 @@ void CancelPreloads()
  */
 void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet sprites, const std::string *swap)
 {
-	if (!PreloadTiles || !Active || ArtStems.count(stem) == 0) return;
+	if (!Active || ArtStems.count(stem) == 0) return;
 	PreloadJob job;
 	job.stem = stem;
 	job.ownSwap = swap != nullptr;
@@ -7534,7 +7486,7 @@ void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet spri
 	}
 	if (job.frames.empty()) return;
 	const bool mainThread = MainThreadId != std::thread::id {} && std::this_thread::get_id() == MainThreadId;
-	if (mainThread && PreloadInBackground) {
+	if (mainThread) {
 		GetPreloader().Add(std::move(job));
 		return;
 	}
@@ -7548,7 +7500,7 @@ void WaitForPreloads()
 
 void PreloadTileset(std::string_view name, int rows)
 {
-	if (!PreloadTiles || !Active || name.empty() || rows <= 0) return;
+	if (!Active || name.empty() || rows <= 0) return;
 	struct PreloadItem {
 		std::string file;
 		std::string palette;
@@ -7663,7 +7615,7 @@ void SetTileset(std::string_view name, int rows)
 {
 	++LevelEpoch;
 	LevelSwitchView = ViewClock.load();
-	LevelSwitch = Active && UnloadArt && !name.empty();
+	LevelSwitch = Active && !name.empty();
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		if (name != Tileset) { // the pillars of the last tileset are no longer drawn
@@ -7998,7 +7950,6 @@ void LoadAhead(const std::vector<AheadFile> &files)
 {
 	if (files.empty()) return;
 	if (OnMainThread()) {
-		if (DecodeThreads == 0) return; // (loaded as drawn)
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		for (const AheadFile &want : files) {
 			std::string palette;
@@ -8076,7 +8027,7 @@ void LoadAhead(const std::vector<AheadFile> &files)
  */
 void HeroAhead(const SpriteEntry &entry)
 {
-	if (!DecodeAsync.load(std::memory_order_relaxed) || DecodeThreads == 0 || !OnMainThread() || entry.owner == nullptr) return;
+	if (!DecodeAsync.load(std::memory_order_relaxed) || !OnMainThread() || entry.owner == nullptr) return;
 	std::vector<const HeldChoice *> &done = AheadOwners[entry.owner];
 	if (std::find(done.begin(), done.end(), HeldNow) != done.end()) return;
 	done.push_back(HeldNow);
@@ -8192,7 +8143,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		    ActiveCasterScope.footSx, ActiveCasterScope.footSy, static_cast<int16_t>(drawLeft), static_cast<int16_t>(drawTop),
 		    Images[image].hasShadow2 });
 	}
-	if (!PixelShading) {
+	{
 		// Through a TRN that isn't a light table, the art is recoloured (unless its own art shows the TRN already): graded locally, as are
 		// draws whose pixels don't share one light
 		const bool lightTable = drawTrn != nullptr && drawTrn >= LightTablesBegin && drawTrn < LightTablesEnd;
@@ -8209,7 +8160,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 			return;
 		}
 		TrackShade = shade;
-		if (TrackShade == ShadeLocal && ArtMatch && image != 0) EnsureBlockSums(Images[image]); // (local ArtMatch: before any compose of this frame)
+		if (TrackShade == ShadeLocal && image != 0) EnsureBlockSums(Images[image]); // (local ArtMatch: before any compose of this frame)
 		if (TrackShade == ShadeLocal && recoloured && out.surface == Target && TrackPlane == Plane.data() && image != 0 && TrackImage == image)
 			ChromaticLocalDraws.insert(TrackSerial);
 	}
@@ -8379,7 +8330,7 @@ std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, 
 
 OutlineScope::OutlineScope(const Surface &out, ClxSprite clx, bool enabled, uint8_t color, bool skipShadow, const uint8_t *drawTrn)
 {
-	if (!enabled || !Active || !FreeSilhouette || out.surface != Target || !EnsurePlane() || BehindProv.size() != Plane.size())
+	if (!enabled || !Active || out.surface != Target || !EnsurePlane() || BehindProv.size() != Plane.size())
 		return;
 	bool hasArt = false;
 	{
@@ -8475,7 +8426,7 @@ PillarScope::PillarScope(const Surface &out, Point bottomLeft, uint16_t pillar, 
 		if (image != 0 && !EnsureResident(image)) image = 0; // (loading: the 1997 pillar meanwhile)
 	}
 	Begin(out, image, out.region.x + bottomLeft.x, out.region.y + bottomLeft.y - rows * 32 + 1);
-	if (!PixelShading) TrackShade = ShadeLevel; // lit per piece or per pixel: dun_render marks each pixel's light level
+	TrackShade = ShadeLevel; // lit per piece or per pixel: dun_render marks each pixel's light level
 }
 
 PillarScope::~PillarScope()
@@ -8642,7 +8593,7 @@ void DrawProp(const Surface &out, const Prop &prop, Point pillarTopLeft, const u
 		if (blend != nullptr && BlendLit.size() != Plane.size()) BlendLit.assign(Plane.size(), 0);
 	}
 	const uint32_t serial = tracked ? ++NextSerial : 0;
-	const uint8_t shade = PixelShading ? ShadePixel : ShadeLevel;
+	const uint8_t shade = ShadeLevel;
 	auto *pixels = static_cast<uint8_t *>(out.surface->pixels);
 	const int pitch = out.surface->pitch;
 	for (int y = y0; y < y1; ++y) {
@@ -8729,7 +8680,7 @@ FloorOnlyScope::~FloorOnlyScope()
 		}
 	}
 	const uint8_t light = LightLevelOf(tbl_);
-	const uint8_t shade = PixelShading ? ShadePixel : ShadeLevel;
+	const uint8_t shade = ShadeLevel;
 	// the diamond's pixels the pillar's own pieces left undrawn, from its art (left to right within the region: x0_.., the region of out_)
 	const int rx0 = std::max(out_.region.x, 0), ry0 = std::max(out_.region.y, 0);
 	const int rx1 = std::min(out_.region.x + out_.region.w, out_.surface->w), ry1 = std::min(out_.region.y + out_.region.h, out_.surface->h);
@@ -9029,8 +8980,7 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		Collect();
 	}
 	CollectMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - collectStart).count();
-	const bool dynamicLightingThisFrame = DynamicLightingEnabled() && ViewTransformValid && !PendingLights.empty();
-	const bool pipelined = PipelineOn && renderer != nullptr && !dynamicLightingThisFrame;
+	const bool pipelined = renderer != nullptr;
 	const int w = palSurface->w * Scale;
 	const int h = palSurface->h * Scale;
 	bool directLocked = false;
@@ -9070,7 +9020,7 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		if (perf::On) perf::Add(perf::Upload, lockStart);
 	}
 	if (pipelined) {
-		// Hand this frame to the pipeline's thread (see PipelineOn) and show the one it composed meanwhile
+		// Hand this frame to the pipeline's thread (see Pipeline) and show the one it composed meanwhile
 		Pipeline &pipe = GetPipeline();
 		Snapshot &snap = pipe.snap;
 		{
@@ -9092,30 +9042,18 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 			SDL_RenderCopy(renderer, pipe.lastShown, nullptr, nullptr);
 		}
 	} else {
+		// without a renderer (tests, dumps): composed in place
 		const auto composeStart = std::chrono::steady_clock::now();
 		Src = LiveSource();
-		Compose(palSurface, directLocked ? lockedBuf : nullptr, directLocked ? lockedStride : 0);
+		Compose(palSurface, nullptr, 0);
 		QueuedIcons.clear();
 		ComposeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart).count();
-		if (!directLocked) {
+		{
 			const perf::Timer timer(perf::Dump);
 			Dump(palSurface, dumpStep);
 		}
 		++PresentCount;
 		++UseClock;
-		if (renderer != nullptr) {
-			const auto unlockStart = std::chrono::steady_clock::now();
-			{
-				const perf::Timer timer(perf::Upload);
-				if (directLocked)
-					SDL_UnlockTexture(curTex);
-				else
-					SDL_UpdateTexture(curTex, nullptr, Frame.data(), w * 4);
-			}
-			const perf::Timer timer(perf::Copy);
-			SDL_RenderCopy(renderer, curTex, nullptr, nullptr);
-			UnlockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - unlockStart).count();
-		}
 	}
 	{
 		// (the level's first game views: how many drew without some of their art, see LoadAhead and EnsureResident)
@@ -9338,6 +9276,8 @@ PackIconPixels ResamplePackPicture(const PackIconPixels & /*src*/, int /*dstW*/,
 bool Present(SDL_Renderer * /*renderer*/, SDL_Surface * /*palSurface*/, int /*dumpStep*/) { return false; }
 void PreloadHeroArt(HeldPiece /*weapon*/, HeldPiece /*shield*/, const std::vector<ClxSpriteSheet> & /*sheets*/) { }
 void DecodeInBackground(bool /*on*/) { }
+void SetCropRowsForTest(bool /*on*/) { }
+void SetExtendCacheForTest(bool /*on*/) { }
 DecodeUse Decoding() { return {}; }
 void PerfEndFrame() { }
 void Flush() { }
