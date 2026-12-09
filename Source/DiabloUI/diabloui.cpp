@@ -107,6 +107,7 @@ bool (*gfnListYesNo)();
 std::vector<UiItemBase *> gUiItems;
 UiList *gUiList = nullptr;
 bool UiItemsWraps;
+bool UiListHorizontal = false;
 
 std::optional<TextInputState> UiTextInputState;
 bool allowEmptyTextInput = false;
@@ -205,6 +206,7 @@ void UiInitList(void (*fnFocus)(size_t value), void (*fnSelect)(size_t value), v
 	for (const auto &item : items)
 		gUiItems.push_back(item.get());
 	UiItemsWraps = itemsWraps;
+	UiListHorizontal = false;
 	listOffset = 0;
 	if (fnFocus != nullptr)
 		fnFocus(selectedItem);
@@ -274,6 +276,7 @@ void UiInitList_clear()
 	gUiList = nullptr;
 	gUiItems.clear();
 	UiItemsWraps = false;
+	UiListHorizontal = false;
 }
 
 void UiPlayMoveSound()
@@ -388,6 +391,16 @@ bool HandleMenuAction(MenuAction menuAction)
 		UiFocusUp();
 		return true;
 	case MenuAction_DOWN:
+		UiFocusDown();
+		return true;
+	case MenuAction_LEFT:
+		if (!UiListHorizontal)
+			return false;
+		UiFocusUp();
+		return true;
+	case MenuAction_RIGHT:
+		if (!UiListHorizontal)
+			return false;
 		UiFocusDown();
 		return true;
 	case MenuAction_PAGE_UP:
@@ -613,6 +626,18 @@ void UiFocusNavigationYesNo()
 
 	if (gfnListYesNo())
 		UiPlaySelectSound();
+}
+
+void UiSetListHorizontal(bool horizontal)
+{
+	UiListHorizontal = horizontal;
+}
+
+void UiFocusListItem(std::size_t index)
+{
+	if (gUiList == nullptr || index > SelectedItemMax)
+		return;
+	UiFocus(index, false, true);
 }
 
 namespace {

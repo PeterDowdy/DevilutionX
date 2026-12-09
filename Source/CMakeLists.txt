@@ -52,6 +52,7 @@ set(libdevilutionx_SRCS
   DiabloUI/diabloui.cpp
   DiabloUI/dialogs.cpp
   DiabloUI/hero/selhero.cpp
+  DiabloUI/hero/hero_panels.cpp
   DiabloUI/mainmenu.cpp
   DiabloUI/multi/selconn.cpp
   DiabloUI/multi/selgame.cpp

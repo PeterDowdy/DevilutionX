@@ -112,6 +112,12 @@ void UiAddLogo(std::vector<std::unique_ptr<UiItemBase>> *vecDialog, int y = GetU
 void UiFocusNavigationSelect();
 void UiFocusNavigationEsc();
 void UiFocusNavigationYesNo();
+/** Left/right move the list's focus too (up/down still do): a row of items, such as the hero select panels. Reset by UiInitList. */
+void UiSetListHorizontal(bool horizontal);
+/** Moves the list's focus to ``index`` as the arrow keys do (sound, focus callback); a hovered panel. */
+void UiFocusListItem(std::size_t index);
+/** The spinning pentagrams either side of ``rect``, as on a focused list item. */
+void DrawSelector(const SDL_Rect &rect);
 
 void UiInitList(void (*fnFocus)(size_t value), void (*fnSelect)(size_t value), void (*fnEsc)(), const std::vector<std::unique_ptr<UiItemBase>> &items, bool wraps = false, void (*fnFullscreen)() = nullptr, bool (*fnYesNo)() = nullptr, size_t selectedItem = 0);
 void UiRenderListItems();
