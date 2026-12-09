@@ -768,7 +768,6 @@ GraphicsOptions::GraphicsOptions()
               { FrameRateControl::CPUSleep, N_("Limit FPS") },
           })
     , brightness("Brightness Correction", OptionEntryFlags::Invisible, "Brightness Correction", "Brightness correction level.", 0)
-    , dynamicLighting("Dynamic Lighting", OptionEntryFlags::None, N_("Dynamic Lighting"), N_("2.5D normal-mapped colored lighting and dynamic shadows for HD art."), true)
     , showFPS("Show FPS", OptionEntryFlags::None, N_("Show FPS"), N_("Displays the FPS in the upper left corner of the screen."), false)
 {
 }
@@ -791,7 +790,6 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 		&frameRateControl,
 		&brightness,
 		&showFPS,
-		&dynamicLighting,
 	};
 	// clang-format on
 }

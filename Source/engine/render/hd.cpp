@@ -172,9 +172,8 @@ struct NamedTrn {
 };
 
 bool Active = false;
-std::string PackDir;                              ///< DEVILUTIONX_HD_PACK: a folder, or one archive (OpenPack)
-std::atomic<bool> DynamicLightingOption { true }; ///< Graphics option "Dynamic Lighting"
-bool LooseFiles = true;                           ///< the pack is a folder: its loose files are read, and win over its archives
+std::string PackDir;    ///< DEVILUTIONX_HD_PACK: a folder, or one archive (OpenPack)
+bool LooseFiles = true; ///< the pack is a folder: its loose files are read, and win over its archives
 /** The pack's archives (*.hdpk in its folder, in name order, or the one it is): a later one's entries replace an earlier one's. */
 std::vector<std::unique_ptr<Archive>> Archives;
 std::string ArchivesOf; ///< the pack the archives were opened for (OpenPack keeps them while they are unchanged)
@@ -1230,11 +1229,10 @@ struct LoadTimer {
 	}
 };
 
-/** Loads an optional companion normal+roughness PNG from ``normal/<file>`` into compact 3-byte/px ``img.normalRgb`` (only when Dynamic Lighting is enabled). */
+/** Loads an optional companion normal+roughness PNG from ``normal/<file>`` into compact 3-byte/px ``img.normalRgb``. */
 void LoadNormalMap(const std::string &file, HdImage &img)
 {
 	img.normalRgb.clear();
-	if (!DynamicLightingOption.load(std::memory_order_relaxed)) return;
 	if (img.w <= 0 || img.h <= 0 || img.storedRows <= 0) return;
 	if (file.compare(0, 3, "fx/") == 0) return;
 	const bool eligible = file.compare(0, 5, "tile/") == 0 || file.compare(0, 5, "prop/") == 0
@@ -3970,11 +3968,6 @@ int ShadowH = 0;
 bool DynamicLightingActive = false;
 float FrameFadeFactor = 1.0f;
 
-bool DynamicLightingEnabled()
-{
-	return DynamicLightingOption.load(std::memory_order_relaxed);
-}
-
 bool IsTileSolidAt(const uint8_t *solidGrid, int width, int height, int tx, int ty)
 {
 	if (solidGrid == nullptr || tx < 0 || ty < 0 || tx >= width || ty >= height) return true;
@@ -4396,7 +4389,7 @@ void PrepareDynamicLighting(SDL_Surface *pal)
 
 	if (Src.dynLight == nullptr) return;
 	const DynamicLightSnapshot &dl = *Src.dynLight;
-	if (!DynamicLightingEnabled() || !dl.viewTransformValid || dl.viewIsTown || dl.lights.empty())
+	if (!dl.viewTransformValid || dl.viewIsTown || dl.lights.empty())
 		return;
 
 	if (dl.occlusionGeneration != StaticVisCacheGen) {
@@ -8875,16 +8868,6 @@ FloorOnlyScope::~FloorOnlyScope()
 	}
 }
 
-void SetDynamicLighting(bool enabled)
-{
-	DynamicLightingOption.store(enabled, std::memory_order_relaxed);
-}
-
-bool GetDynamicLighting()
-{
-	return DynamicLightingEnabled();
-}
-
 void SetViewTransform(Point firstTile, Displacement offset, bool isTown, uint32_t frameTick)
 {
 	LiveDynLight.camTx = static_cast<float>(firstTile.x) + 0.5f;
@@ -8937,7 +8920,7 @@ void SetDynamicLights(const DynamicLight *lights, size_t count)
 
 ShadowCasterScope::ShadowCasterScope(float footWx, float footWy, int footSx, int footSy)
 {
-	if (!DynamicLightingEnabled() || !Active || LiveDynLight.viewIsTown) return;
+	if (!Active || LiveDynLight.viewIsTown) return;
 	active_ = true;
 	ActiveCasterScope = { true, footWx, footWy, static_cast<int16_t>(footSx), static_cast<int16_t>(footSy) };
 }
@@ -9410,8 +9393,6 @@ FloorOnlyScope::FloorOnlyScope(const Surface &out, Point /*bottomLeft*/, const u
 }
 FloorOnlyScope::~FloorOnlyScope() = default;
 bool InFloorDiamond(int /*x*/, int /*k*/) { return false; }
-void SetDynamicLighting(bool /*enabled*/) { }
-bool GetDynamicLighting() { return false; }
 void SetViewTransform(Point /*firstTile*/, Displacement /*offset*/, bool /*isTown*/, uint32_t /*frameTick*/) { }
 void SetOcclusionGrid(const uint8_t * /*solidGrid*/, int /*width*/, int /*height*/) { }
 void SetDungeonLightGrid(const uint8_t * /*dLightGrid*/, int /*width*/, int /*height*/) { }

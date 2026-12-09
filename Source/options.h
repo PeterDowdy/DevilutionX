@@ -536,8 +536,6 @@ struct GraphicsOptions : OptionCategoryBase {
 	OptionEntryEnum<FrameRateControl> frameRateControl;
 	/** @brief Brightness level. */
 	OptionEntryInt<int> brightness;
-	/** @brief 2.5D normal-mapped colored lighting and dynamic shadows for HD art. */
-	OptionEntryBoolean dynamicLighting;
 	/**
 	 * @brief The HD pack to load (diablo.ini "HD Pack", not in the settings menu): a folder or an .hdpk archive, absolute or relative to the
 	 * config folder; empty: none. DEVILUTIONX_HD_PACK, when set, wins over it.

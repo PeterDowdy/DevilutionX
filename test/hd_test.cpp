@@ -5516,7 +5516,6 @@ TEST(HdTest, CroppedArtRendersCleanlyUnderDynamicLight)
 	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
 	hd::Init();
 	ASSERT_TRUE(hd::Enabled());
-	hd::SetDynamicLighting(true);
 
 	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 48, 32, 8, SDL_PIXELFORMAT_INDEX8);
 	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);

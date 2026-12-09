@@ -933,10 +933,6 @@ struct DynamicLight {
 	uint32_t id = 0; ///< Stable key for Tier 2 static caching and deterministic flicker
 };
 
-/** Enables or disables 2.5D normal-mapped dynamic lighting + Tier 1/2 shadows (unless overridden by DEVILUTIONX_HD_DYNAMIC_LIGHT). */
-void SetDynamicLighting(bool enabled);
-bool GetDynamicLighting();
-
 /** Records the current frame's isometric camera mapping (DrawGame): ``firstTile`` at screen ``offset``, ``isTown`` disables dungeon shading. */
 void SetViewTransform(Point firstTile, Displacement offset, bool isTown, uint32_t frameTick);
 

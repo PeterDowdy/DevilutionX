@@ -1459,10 +1459,9 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 {
 	static uint32_t frameTick = 0;
 	++frameTick;
-	hd::SetDynamicLighting(*GetOptions().Graphics.dynamicLighting);
 	const bool isTown = leveltype == DTYPE_TOWN;
 	hd::SetViewTransform(firstTile, offset, isTown, frameTick);
-	if (!hd::Enabled() || !hd::GetDynamicLighting() || isTown) {
+	if (!hd::Enabled() || isTown) {
 		hd::SetDynamicLights(nullptr, 0);
 		return;
 	}
