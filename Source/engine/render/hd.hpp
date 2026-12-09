@@ -130,6 +130,21 @@
  *                                             colours or fewer); its effect layer and reference palette are the set frame's. Looked for after
  *                                             pair and held art, per hand the first key that has a layer for the frame: the unique's own, its
  *                                             picture's, the set's generic item; a frame no hand has a layer for is the set's frame as it is.
+ *   look <family> <slot> <key>[:<weight>] ... (lines of hd.txt)   monster looks: every monster of a family ("monsters/skelsd") that is not a
+ *                                             unique is drawn as its BODY with a layer per slot ("weapon", "shield", "helmet"; one line per slot,
+ *                                             in the order the layers go on), each slot's key picked by weight from a hash of the monster's
+ *                                             item seed (MonsterLook: no random number is drawn, so every client and every replay sees the
+ *                                             same; the first key is the 1997 look, "-" no layer; weight 1 when not given). The art, beside the
+ *                                             type's own (which uniques and any frame without a body keep drawing):
+ *   sprite/<mpq path>[@<swap>]%body/<group>.<frame>.png        the body (no gear), the type's swap's as its art is (a type without a swap
+ *                                             of its own: the plain path's, graded through its TRN as the plain art is)
+ *   sprite/<mpq path>[@<swap>]%<slot>.<key>/<group>.<frame>.png  a slot's layer: rendered over the body in that pose with the body held out,
+ *                                             as hero layers are ("hdbox", "hdlayer" "<slot> <order>"); the swap's own first, else the plain
+ *                                             path's (one layer for every swap that shares the body's mesh). A frame without it: no layer.
+ *                                             The composed frame ("vlayered/<key>.<key>.../<mpq path>[@<swap>]/<group>.<frame>.png", no file
+ *                                             of its own) is made as hero layers are (ComposeLayers), ahead of the level's first frame for the
+ *                                             looks of the monsters on it (PreloadLooks), else when first drawn; a baked shadow's pixel lands
+ *                                             only where nothing is yet (it stays the shadow's under every layer).
  *
  * Hero art (SetHeroArt, the "Hero Art" option): which of these a hero is drawn with. Original: no HD art for heroes at all (the 1997
  * sprites; the rest of the pack as before). Scaled up: the weapon set's art ("sprite/plrgfx/..."; with layers, composed with the set's
@@ -653,6 +668,63 @@ HeldUse Held();
  */
 void SetHeroArt(HeroArt level);
 HeroArt GetHeroArt();
+
+/**
+ * Monster looks ("look" lines of hd.txt, see the top of this file). While it lives, the monster sprites drawn are those of the look the
+ * item seed ``seed`` picks (each slot's key: LookPick of LookHash(seed, slot)); ``fixed`` (a unique) draws the type's own art as before.
+ * The corpse form: the look noted for the corpse on that square of the level (NoteCorpseLook), else one picked from the square itself (a
+ * corpse of a game loaded again: its weapon may change; nothing of it is saved). Main thread.
+ */
+class MonsterLook {
+public:
+	MonsterLook(uint32_t seed, bool fixed);
+	MonsterLook(Point corpseTile, bool fixed);
+	~MonsterLook();
+	MonsterLook(const MonsterLook &) = delete;
+	MonsterLook &operator=(const MonsterLook &) = delete;
+
+private:
+	bool active_ = false;
+	bool prevOn_ = false;
+	uint32_t prevSeed_ = 0;
+};
+
+/** The hash a look is picked by: the item seed ``seed`` and the slot's index, mixed (no random number is drawn). */
+uint32_t LookHash(uint32_t seed, uint32_t slot);
+/** The index of the key that ``hash`` picks from keys of the weights ``weights`` (each key's share: its weight over their sum). */
+size_t LookPick(uint32_t hash, const std::vector<uint32_t> &weights);
+/** The keys of the look of ``seed`` for the family ``family`` ("monsters/skelsd"), one per slot joined by "."; empty without a table. */
+std::string LookOf(std::string_view family, uint32_t seed);
+/** Whether the pack has any look table. */
+bool HasLooks();
+
+/**
+ * Composes ahead the frames of ``sprites`` (a monster type's animation, registered) for the looks of the item seeds ``seeds`` (its monsters
+ * on the level that are not uniques): their first draw then finds them made. Right away on its own threads (the level loader), or with
+ * ``background`` on a thread of its own (a monster spawned during play: until it is done, a first draw composes what it needs itself).
+ */
+void PreloadLooks(ClxSpriteListOrSheet sprites, const std::vector<uint32_t> &seeds, bool background = false);
+/** The same for one frame: a corpse's, of the look of the corpse on ``tile`` (see MonsterLook). */
+void PreloadLook(ClxSprite sprite, Point tile);
+/**
+ * The level now loaded (``level``: its number, a set level's 1000 + its number): corpses are noted per level (kept while the game runs,
+ * so a level visited again keeps its corpses' looks; ``newGame`` forgets them all). Frames composed ahead and never drawn are let go of.
+ */
+void SetLookLevel(int level, bool newGame);
+/** A monster of the item seed ``seed`` (``fixed``: a unique) left its corpse on ``tile`` of the level now loaded. */
+void NoteCorpseLook(Point tile, uint32_t seed, bool fixed);
+
+/** What looks did so far (tests, MEMLOG). */
+struct LookUse {
+	uint32_t families = 0; ///< families with a look table
+	uint32_t ahead = 0;    ///< frames composed ahead (PreloadLooks)
+	uint32_t onDraw = 0;   ///< frames composed when first drawn (none composed ahead), or loaded again
+	uint32_t taken = 0;    ///< frames composed ahead that a draw then took
+	uint32_t waiting = 0;  ///< frames composed ahead, not drawn yet
+	size_t waitingBytes = 0;
+	uint32_t corpses = 0; ///< corpses noted on the level now loaded
+};
+LookUse Looks();
 
 /** The 8-bit surface the game renders into (the one to track). */
 void SetTarget(SDL_Surface *palSurface);

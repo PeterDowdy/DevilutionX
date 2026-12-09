@@ -5629,6 +5629,309 @@ TEST(HdTest, APreloadTakesTheEffectLayersOfItsFramesToo)
 	EXPECT_TRUE(hd::Loaded("fx/objects/pfx/a/0.0.png")) << "its frame's effect layer";
 	EXPECT_FALSE(hd::Loaded("fx/objects/pfxb/a/0.0.png")) << "another file's";
 	hd::ForgetSprites(sprite.data());
+}
+
+// --- Monster looks ("look" lines of hd.txt, hd::MonsterLook) -----------------------------------------------------------------------------
+
+constexpr SDL_Color TypeArt = { 120, 120, 60, 255 };
+constexpr SDL_Color SwordLayer = { 60, 120, 60, 255 };
+constexpr SDL_Color AxeLayer = { 200, 200, 60, 255 };
+constexpr SDL_Color RoundLayer = { 60, 60, 120, 255 };
+constexpr SDL_Color SwapSword = { 30, 140, 140, 255 };
+constexpr SDL_Color SwapBody = { 140, 40, 100, 255 };
+
+/** A look piece, 8 x 8 HD pixels (a 4 x 4 sprite at scale 2): each original column (2 HD pixels) its 0xAARRGGBB (0: clear). */
+void WriteLookPiece(const fs::path &pack, const std::string &file, const std::array<uint32_t, 4> &cols, std::ofstream &index)
+{
+	fs::create_directories((pack / file).parent_path());
+	SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 8, 32, SDL_PIXELFORMAT_ARGB8888);
+	for (int y = 0; y < 8; ++y)
+		for (int x = 0; x < 8; ++x)
+			static_cast<uint32_t *>(s->pixels)[y * (s->pitch / 4) + x] = cols[x / 2];
+	IMG_SavePNG(s, (pack / file).string().c_str());
+	SDL_FreeSurface(s);
+	index << "image " << file << " palettes/test.pal\n";
+}
+
+uint32_t Argb(SDL_Color c)
+{
+	return 0xFF000000U | (static_cast<uint32_t>(c.r) << 16) | (static_cast<uint32_t>(c.g) << 8) | c.b;
+}
+
+/**
+ * A pack of a monster family ``family`` ("monsters/<family>") with looks: the type's art of its file "a" (TypeArt), its body (BodyArt, the
+ * third column clear), a weapon layer "sword" (SwordLayer, first column; a marked shadow pixel in the second and third) and "axe" (AxeLayer),
+ * and a shield layer "round" (RoundLayer, last column). ``looks``: write the "look" lines (weapon sword axe, shield - round).
+ */
+fs::path LookPack(const std::string &family, bool looks)
+{
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_look_" + family);
+	fs::remove_all(pack);
+	fs::create_directories(pack / "dump");
+	fs::create_directories(pack / "palettes");
+	{
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : Palette())
+			pal << c.r << c.g << c.b;
+	}
+	std::ofstream index(pack / "hd.txt");
+	index << "scale 2\nsilhouette free\n";
+	if (looks) index << "look monsters/" << family << " weapon sword axe\nlook monsters/" << family << " shield -:1 round:1\n";
+	const std::string stem = "sprite/monsters/" + family + "/a";
+	const uint32_t mark = static_cast<uint32_t>(hd::ShadowMarkAlpha) << 24;
+	WriteLookPiece(pack, stem + "/0.0.png", { Argb(TypeArt), Argb(TypeArt), Argb(TypeArt), Argb(TypeArt) }, index);
+	WriteLookPiece(pack, stem + "%body/0.0.png", { Argb(BodyArt), Argb(BodyArt), 0, Argb(BodyArt) }, index);
+	WriteLookPiece(pack, stem + "%weapon.sword/0.0.png", { Argb(SwordLayer), mark, mark, 0 }, index);
+	WriteLookPiece(pack, stem + "%weapon.axe/0.0.png", { Argb(AxeLayer), 0, 0, 0 }, index);
+	WriteLookPiece(pack, stem + "%shield.round/0.0.png", { 0, 0, 0, Argb(RoundLayer) }, index);
+	return pack;
+}
+
+/** A seed whose look of ``family`` is ``keys`` (searched from 1). */
+uint32_t SeedFor(const std::string &family, const std::string &keys)
+{
+	for (uint32_t seed = 1; seed < 100000; ++seed)
+		if (hd::LookOf("monsters/" + family, seed) == keys) return seed;
+	ADD_FAILURE() << "no seed for " << keys;
+	return 0;
+}
+
+/** Draws the monster frame of ``family`` once per scope (one every 8 original pixels from x 4) and returns the HD frame. */
+SDL_Surface *DrawMonsterLooks(const fs::path &pack, const std::string &family, std::vector<uint8_t> &sprite,
+    const std::vector<std::function<std::optional<hd::MonsterLook>()>> &scopes, const std::function<void()> &before = {})
+{
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", (pack / "dump").string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	EXPECT_TRUE(hd::Enabled());
+	const std::array<SDL_Color, 256> colors = Palette();
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 8 * static_cast<int>(scopes.size()) + 4, 8, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	hd::NewScene();
+	const Surface out(pal);
+	sprite = Sprite();
+	hd::RegisterSpriteList("Monsters\\" + family + "\\A.CL2", 0, ClxSpriteList { sprite.data() });
+	if (before) before();
+	for (size_t i = 0; i < scopes.size(); ++i) {
+		const std::optional<hd::MonsterLook> look = scopes[i]();
+		ClxDraw(out, { 4 + 8 * static_cast<int>(i), 3 }, ClxSpriteList { sprite.data() }[0]);
+	}
+	hd::Present(nullptr, pal);
+	SDL_FreeSurface(pal);
+	return LoadFrame(pack / "dump");
+}
+
+TEST(HdTest, LookPicksAreAPureFunctionOfTheItemSeed)
+{
+	// the same seed and slot: the same hash, on every client and every run (pinned: a change here changes every monster's look)
+	EXPECT_EQ(hd::LookHash(0, 0), hd::LookHash(0, 0));
+	EXPECT_NE(hd::LookHash(12345, 0), hd::LookHash(12345, 1)) << "each slot its own pick";
+	EXPECT_EQ(hd::LookHash(0x12345678U, 0), 0xEBF611E1U);
+	EXPECT_EQ(hd::LookHash(0x12345678U, 2), 0x296393D3U);
+	const std::vector<uint32_t> weights { 2, 1, 1 };
+	EXPECT_EQ(hd::LookPick(0, weights), 0U);
+	EXPECT_EQ(hd::LookPick(1, weights), 0U);
+	EXPECT_EQ(hd::LookPick(2, weights), 1U);
+	EXPECT_EQ(hd::LookPick(3, weights), 2U);
+	EXPECT_EQ(hd::LookPick(4, weights), 0U);
+	EXPECT_EQ(hd::LookPick(7, { 0, 0 }), 0U) << "no weight: the first";
+	// weights 2:1:1 over many seeds: the first (the 1997 look) about half, the others a quarter each; slots independent
+	std::array<int, 3> counts {};
+	int allFirst = 0;
+	constexpr int N = 40000;
+	for (uint32_t seed = 0; seed < N; ++seed) {
+		++counts[hd::LookPick(hd::LookHash(seed * 2654435761U, 0), weights)];
+		bool first = true;
+		for (uint32_t slot = 0; slot < 3; ++slot)
+			first = first && hd::LookPick(hd::LookHash(seed * 2654435761U, slot), weights) == 0;
+		allFirst += first ? 1 : 0;
+	}
+	EXPECT_NEAR(counts[0] / double(N), 0.5, 0.015);
+	EXPECT_NEAR(counts[1] / double(N), 0.25, 0.015);
+	EXPECT_NEAR(counts[2] / double(N), 0.25, 0.015);
+	EXPECT_NEAR(allFirst / double(N), 0.125, 0.01) << "every slot the 1997 look: 1/8";
+}
+
+TEST(HdTest, MonstersDrawTheLookTheirItemSeedPicks)
+{
+	const fs::path pack = LookPack("looka", true);
+	std::vector<uint8_t> sprite;
+	SDL_Surface *argb = nullptr;
+	uint32_t swordBare = 0, axeRound = 0, swordRound = 0;
+	argb = DrawMonsterLooks(pack, "looka", sprite,
+	    {
+	        []() { return std::optional<hd::MonsterLook> {}; },                                    // 0: no look scope
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, swordBare, false }; },  // 1
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, axeRound, false }; },   // 2
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, swordRound, false }; }, // 3
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, axeRound, true }; },    // 4: a unique
+	    },
+	    [&]() {
+		    EXPECT_TRUE(hd::HasLooks());
+		    swordBare = SeedFor("looka", "sword.-");
+		    axeRound = SeedFor("looka", "axe.round");
+		    swordRound = SeedFor("looka", "sword.round");
+	    });
+	ASSERT_NE(argb, nullptr);
+	EXPECT_EQ(hd::Looks().families, 1U);
+	// monster i: HD x 8 + 16 i + 2 col, y 6
+	const auto expect = [&](int m, int col, SDL_Color c, const char *what) { ExpectColor(At(argb, 8 + 16 * m + 2 * col, 6), c.r, c.g, c.b, what); };
+	expect(0, 0, TypeArt, "no look: the type's art");
+	expect(1, 0, SwordLayer, "the sword's layer");
+	expect(1, 1, BodyArt, "a marked shadow pixel stays under the body");
+	ExpectColor(At(argb, 8 + 16 * 1 + 4, 6), 0, 0, 0, "a marked shadow pixel where nothing is: the shadow (black)");
+	expect(1, 3, BodyArt, "no shield: the body");
+	expect(2, 0, AxeLayer, "the axe's layer");
+	expect(2, 3, RoundLayer, "the round shield's layer");
+	expect(3, 0, SwordLayer, "the sword");
+	expect(3, 3, RoundLayer, "with the round shield");
+	expect(4, 0, TypeArt, "a unique: the type's art");
+	expect(4, 3, TypeArt, "a unique: the type's art, right");
+	EXPECT_GE(hd::Looks().onDraw, 3U) << "composed when first drawn (nothing ahead)";
+	SDL_FreeSurface(argb);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, ALooksBodyIsItsSwapsAndItsLayerTheSwapsOwnElseThePlainOne)
+{
+	const fs::path pack = LookPack("lookswap", true);
+	{
+		std::ofstream index(pack / "hd.txt", std::ios::app);
+		const std::string stem = "sprite/monsters/lookswap/a";
+		WriteLookPiece(pack, stem + "@sw/0.0.png", { Argb(TypeArt), Argb(TypeArt), Argb(TypeArt), Argb(TypeArt) }, index);
+		WriteLookPiece(pack, stem + "@sw%body/0.0.png", { Argb(SwapBody), Argb(SwapBody), Argb(SwapBody), Argb(SwapBody) }, index);
+		WriteLookPiece(pack, stem + "@sw%weapon.sword/0.0.png", { Argb(SwapSword), 0, 0, 0 }, index); // the swap's own sword; its axe: the plain one
+	}
+	std::array<uint8_t, 256> typeTrn;
+	for (int i = 0; i < 256; ++i)
+		typeTrn[i] = static_cast<uint8_t>(i);
+	typeTrn[Own] = Swapped;
+	std::vector<uint8_t> sprite;
+	uint32_t sword = 0, axe = 0;
+	SDL_Surface *argb = DrawMonsterLooks(pack, "lookswap", sprite,
+	    {
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, sword, false }; },
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, axe, false }; },
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, axe, true }; },
+	    },
+	    [&]() {
+		    sword = SeedFor("lookswap", "sword.-");
+		    axe = SeedFor("lookswap", "axe.round");
+		    const hd::NamedRecolour swap("Monsters\\lookswap\\SW"); // as InitMonsterTRN applies a type's TRN
+		    ClxApplyTrans(ClxSpriteList { sprite.data() }, typeTrn.data());
+	    });
+	ASSERT_NE(argb, nullptr);
+	const auto expect = [&](int m, int col, SDL_Color c, const char *what) { ExpectColor(At(argb, 8 + 16 * m + 2 * col, 6), c.r, c.g, c.b, what); };
+	expect(0, 0, SwapSword, "the swap's own layer");
+	expect(0, 2, SwapBody, "the swap's body");
+	expect(1, 0, AxeLayer, "no layer of the swap's own: the plain path's");
+	expect(1, 3, RoundLayer, "the plain path's shield");
+	expect(2, 1, TypeArt, "a unique: its type's swap art");
+	SDL_FreeSurface(argb);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, WithoutLookLinesMonstersDrawAsBefore)
+{
+	const fs::path pack = LookPack("lookoff", false);
+	std::vector<uint8_t> sprite;
+	SDL_Surface *argb = DrawMonsterLooks(pack, "lookoff", sprite,
+	    {
+	        []() { return std::optional<hd::MonsterLook> { std::in_place, 7U, false }; },
+	        []() { return std::optional<hd::MonsterLook> {}; },
+	    },
+	    [&]() {
+		    EXPECT_FALSE(hd::HasLooks());
+		    EXPECT_EQ(hd::LookOf("monsters/lookoff", 7), "");
+		    hd::PreloadLooks(ClxSpriteListOrSheet { sprite.data(), 0 }, { 1, 2, 3 }); // (nothing to do)
+	    });
+	ASSERT_NE(argb, nullptr);
+	EXPECT_EQ(hd::Looks().families, 0U);
+	EXPECT_EQ(hd::Looks().waiting, 0U);
+	for (int m = 0; m < 2; ++m)
+		for (int col = 0; col < 4; ++col)
+			ExpectColor(At(argb, 8 + 16 * m + 2 * col, 6), TypeArt.r, TypeArt.g, TypeArt.b, "no look lines: the type's art");
+	SDL_FreeSurface(argb);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, ACorpseKeepsTheLookOfItsMonsterOnItsLevel)
+{
+	const fs::path pack = LookPack("lookdead", true);
+	std::vector<uint8_t> sprite;
+	uint32_t axe = 0;
+	std::string unnoted;
+	SDL_Surface *argb = DrawMonsterLooks(pack, "lookdead", sprite,
+	    {
+	        []() { return std::optional<hd::MonsterLook> { std::in_place, Point { 5, 6 }, false }; },  // 0: noted
+	        []() { return std::optional<hd::MonsterLook> { std::in_place, Point { 7, 8 }, false }; },  // 1: noted a unique
+	        []() { return std::optional<hd::MonsterLook> { std::in_place, Point { 9, 10 }, false }; }, // 2: not noted: picked from the square
+	        []() { return std::optional<hd::MonsterLook> { std::in_place, Point { 5, 6 }, true }; },   // 3: a unique's corpse (its TRN)
+	    },
+	    [&]() {
+		    axe = SeedFor("lookdead", "axe.round");
+		    hd::SetLookLevel(3, true);
+		    hd::NoteCorpseLook({ 5, 6 }, axe, false);
+		    hd::NoteCorpseLook({ 7, 8 }, axe, true);
+		    EXPECT_EQ(hd::Looks().corpses, 2U);
+		    hd::SetLookLevel(4, false); // another level: its own corpses
+		    EXPECT_EQ(hd::Looks().corpses, 0U);
+		    hd::NoteCorpseLook({ 5, 6 }, SeedFor("lookdead", "sword.-"), false);
+		    hd::SetLookLevel(3, false); // back: the corpses noted there are still there
+		    EXPECT_EQ(hd::Looks().corpses, 2U);
+		    unnoted = hd::LookOf("monsters/lookdead", hd::LookHash(9U | (10U << 16), 0xC0FFEEU ^ 3U));
+	    });
+	ASSERT_NE(argb, nullptr);
+	const auto expect = [&](int m, int col, SDL_Color c, const char *what) { ExpectColor(At(argb, 8 + 16 * m + 2 * col, 6), c.r, c.g, c.b, what); };
+	expect(0, 0, AxeLayer, "the corpse's monster's look");
+	expect(0, 3, RoundLayer, "the corpse's monster's look, right");
+	expect(1, 0, TypeArt, "a unique's corpse: the type's art");
+	const SDL_Color weapon = unnoted.compare(0, 3, "axe") == 0 ? AxeLayer : SwordLayer;
+	expect(2, 0, weapon, "a corpse not noted (a game loaded again): a look picked from its square");
+	expect(3, 0, TypeArt, "a unique's corpse (drawn through its TRN): the type's art");
+	hd::SetLookLevel(3, true); // a new game: every corpse forgotten
+	EXPECT_EQ(hd::Looks().corpses, 0U);
+	SDL_FreeSurface(argb);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, TheLooksOfTheLevelAreComposedAheadAndTakenByTheirFirstDraw)
+{
+	const fs::path pack = LookPack("lookahead", true);
+	std::vector<uint8_t> sprite;
+	uint32_t a = 0, b = 0;
+	hd::LookUse before {}, afterPreload {};
+	SDL_Surface *argb = DrawMonsterLooks(pack, "lookahead", sprite,
+	    {
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, a, false }; },
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, b, false }; },
+	    },
+	    [&]() {
+		    a = SeedFor("lookahead", "axe.round");
+		    b = SeedFor("lookahead", "sword.-");
+		    hd::SetLookLevel(1, true);
+		    before = hd::Looks();
+		    hd::PreloadLooks(ClxSpriteListOrSheet { sprite.data(), 0 }, { a, b, a, 12345U }); // (12345: a monster not drawn)
+		    afterPreload = hd::Looks();
+	    });
+	ASSERT_NE(argb, nullptr);
+	const std::string third = hd::LookOf("monsters/lookahead", 12345U);
+	const uint32_t distinct = third == "axe.round" || third == "sword.-" ? 2U : 3U;
+	EXPECT_EQ(afterPreload.ahead - before.ahead, distinct) << "each distinct look of the frame composed once";
+	EXPECT_EQ(afterPreload.waiting, distinct);
+	EXPECT_GT(afterPreload.waitingBytes, 0U);
+	const hd::LookUse drawn = hd::Looks();
+	EXPECT_EQ(drawn.taken - afterPreload.taken, 2U) << "the drawn looks took what was composed ahead";
+	EXPECT_EQ(drawn.onDraw, afterPreload.onDraw) << "nothing composed by a draw";
+	ExpectColor(At(argb, 8, 6), AxeLayer.r, AxeLayer.g, AxeLayer.b, "composed ahead: the axe");
+	ExpectColor(At(argb, 8 + 6, 6), RoundLayer.r, RoundLayer.g, RoundLayer.b, "composed ahead: the round shield");
+	ExpectColor(At(argb, 8 + 16, 6), SwordLayer.r, SwordLayer.g, SwordLayer.b, "composed ahead: the sword");
+	hd::SetLookLevel(2, false); // the next level: what was made ahead and never drawn is let go of
+	EXPECT_EQ(hd::Looks().waiting, 0U);
+	SDL_FreeSurface(argb);
 	fs::remove_all(pack);
 }
 

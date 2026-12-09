@@ -33,6 +33,7 @@
 #include "dead.h"
 #include "engine/backbuffer_state.hpp"
 #include "engine/random.hpp"
+#include "engine/render/hd.hpp"
 #include "engine/world_tile.hpp"
 #include "gamemenu.h"
 #include "interfac.h"
@@ -942,6 +943,7 @@ void DeltaLoadMonsters(const DLevel &deltaLevel)
 			} else {
 				AddCorpse(monster.position.tile, monster.type().corpseId, monster.direction);
 			}
+			hd::NoteCorpseLook(monster.position.tile, monster.rndItemSeed, monster.isUnique()); // (its HD look: not saved)
 		}
 		monster.isInvalid = true;
 		M_UpdateRelations(monster);

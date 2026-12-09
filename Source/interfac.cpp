@@ -42,6 +42,7 @@
 #include "levels/town_data.h"
 #include "levels/trigs.h"
 #include "loadsave.h"
+#include "monster.h"
 #include "multi.h"
 #include "pfile.h"
 #include "plrmsg.h"
@@ -543,6 +544,8 @@ void DoLoad(interface_mode uMsg, uint8_t destinationTownId)
 #endif
 		return;
 	}
+
+	PreloadHdMonsterLooks(); // (the level's monsters and corpses are all there now)
 
 	SDL_Event event;
 	CustomEventToSdlEvent(event, WM_DONE);

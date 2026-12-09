@@ -1567,6 +1567,7 @@ void MonsterDeath(Monster &monster)
 			AddCorpse(monster.position.tile, monster.corpseId, monster.direction);
 		else
 			AddCorpse(monster.position.tile, monster.type().corpseId, monster.direction);
+		hd::NoteCorpseLook(monster.position.tile, monster.rndItemSeed, monster.isUnique()); // (its HD look: not saved)
 		if (!monster.isUnique() && monster.lightId != NO_LIGHT) { // a type light (HD pack) goes out with the corpse
 			AddUnLight(monster.lightId);
 			monster.lightId = NO_LIGHT;
@@ -3953,6 +3954,10 @@ void InitializeSpawnedMonster(Point position, Direction dir, size_t typeIndex, s
 	monster.occupyTile(position, false);
 	InitMonster(monster, dir, typeIndex, position);
 	AddTypeLight(monster);
+	if (hd::HasLooks() && !monster.isUnique()) { // its HD look composed ahead, in the background (the level's others were at its load)
+		for (const AnimStruct &anim : monster.type().anims)
+			if (anim.sprites) hd::PreloadLooks(*anim.sprites, { monster.rndItemSeed }, /*background=*/true);
+	}
 
 	if (monster.type().type == MT_GOLEM) {
 		InitGolem(monster, golemOwnerPlayerId, golemSpellLevel);
@@ -3961,6 +3966,36 @@ void InitializeSpawnedMonster(Point position, Direction dir, size_t typeIndex, s
 		StartSpecialStand(monster, dir);
 	} else {
 		M_StartStand(monster, dir);
+	}
+}
+
+void PreloadHdMonsterLooks()
+{
+	if (!hd::HasLooks()) return;
+	std::vector<std::vector<uint32_t>> seeds(LevelMonsterTypeCount);
+	for (size_t i = 0; i < ActiveMonsterCount; i++) {
+		const Monster &monster = Monsters[ActiveMonsters[i]];
+		if (monster.isUnique() || monster.levelType >= LevelMonsterTypeCount) continue;
+		seeds[monster.levelType].push_back(monster.rndItemSeed);
+	}
+	// standing and walking before the level starts (what shows first), the rest in the background while it plays
+	for (size_t t = 0; t < LevelMonsterTypeCount; t++) {
+		if (seeds[t].empty()) continue;
+		for (const MonsterGraphic graphic : { MonsterGraphic::Stand, MonsterGraphic::Walk, MonsterGraphic::Attack, MonsterGraphic::GotHit, MonsterGraphic::Death, MonsterGraphic::Special }) {
+			const AnimStruct &anim = LevelMonsterTypes[t].getAnimData(graphic);
+			if (anim.sprites) hd::PreloadLooks(*anim.sprites, seeds[t], /*background=*/graphic != MonsterGraphic::Stand && graphic != MonsterGraphic::Walk);
+		}
+	}
+	for (int x = 0; x < MAXDUNX; x++) {
+		for (int y = 0; y < MAXDUNY; y++) {
+			const int8_t bDead = dCorpse[x][y];
+			if (bDead == 0) continue;
+			const Corpse &corpse = Corpses[(bDead & 0x1F) - 1];
+			if (corpse.translationPaletteIndex != 0 || !corpse.sprites) continue;
+			const ClxSpriteList list = corpse.spritesForDirection(static_cast<Direction>((bDead >> 5) & 7));
+			if (corpse.frame < 0 || static_cast<uint32_t>(corpse.frame) >= list.numSprites()) continue;
+			hd::PreloadLook(list[corpse.frame], { x, y });
+		}
 	}
 }
 
