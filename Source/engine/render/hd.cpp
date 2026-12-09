@@ -323,9 +323,9 @@ struct HeroArtFolder {
 HeroArtFolder HeldFolder { "held/", {}, {}, {}, 0 };    ///< DEVILUTIONX_HD_HELD
 HeroArtFolder PairFolder { "pairs/", {}, {}, {}, 0 };   ///< DEVILUTIONX_HD_PAIRS
 HeroArtFolder LayerFolder { "layers/", {}, {}, {}, 0 }; ///< DEVILUTIONX_HD_LAYERS: item layers composed over the hero's body ("layers <dir>")
-std::string HeldPalette;                              ///< the reference palette of held art whose weapon set's frame the pack lacks: that of the pack's hero art
-uint32_t HeldGeneration = 1;                          ///< changes whenever a pack is loaded
-size_t HeldImageCount = 0;                            ///< images of held art: not in the manifest, so Images is kept that much larger than the manifest (ImageId)
+std::string HeldPalette;                                ///< the reference palette of held art whose weapon set's frame the pack lacks: that of the pack's hero art
+uint32_t HeldGeneration = 1;                            ///< changes whenever a pack is loaded
+size_t HeldImageCount = 0;                              ///< images of held art: not in the manifest, so Images is kept that much larger than the manifest (ImageId)
 /** What one hero holds: the folders its art may be in, most specific first ("pairs/c057+c083", "held/c057~doombringer", "held/c057"). */
 struct HeldChoice {
 	std::vector<std::string> folders;
