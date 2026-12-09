@@ -960,16 +960,16 @@ constexpr uint8_t LightFlagStatic = 1 << 3;       ///< Static world light (cache
 
 /** One dynamic colored light source in Diablo world tile coordinates (tx, ty, z). */
 struct DynamicLight {
-	float wx = 0.0f;        ///< World X in tile units (sub-tile accurate)
-	float wy = 0.0f;        ///< World Y in tile units (sub-tile accurate)
-	float wz = 1.0f;        ///< Height in tile units (+Z up)
-	float radius = 5.0f;    ///< Falloff radius in tile units
-	float r = 1.0f;         ///< Linear RGB tint
+	float wx = 0.0f;     ///< World X in tile units (sub-tile accurate)
+	float wy = 0.0f;     ///< World Y in tile units (sub-tile accurate)
+	float wz = 1.0f;     ///< Height in tile units (+Z up)
+	float radius = 5.0f; ///< Falloff radius in tile units
+	float r = 1.0f;      ///< Linear RGB tint
 	float g = 1.0f;
 	float b = 1.0f;
 	float intensity = 1.0f; ///< Peak brightness multiplier
 	uint8_t flags = LightFlagWallShadow | LightFlagSpriteShadow;
-	uint32_t id = 0;        ///< Stable key for Tier 2 static caching and deterministic flicker
+	uint32_t id = 0; ///< Stable key for Tier 2 static caching and deterministic flicker
 };
 
 /** Enables or disables 2.5D normal-mapped dynamic lighting + Tier 1/2 shadows (unless overridden by DEVILUTIONX_HD_DYNAMIC_LIGHT). */

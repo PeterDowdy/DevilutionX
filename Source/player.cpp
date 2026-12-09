@@ -23,6 +23,7 @@
 #include "debug.h"
 #endif
 #include "engine/backbuffer_state.hpp"
+#include "engine/demomode.h"
 #include "engine/load_cl2.hpp"
 #include "engine/load_file.hpp"
 #include "engine/points_in_rectangle_range.hpp"
@@ -2668,10 +2669,12 @@ void StartPlrBlock(Player &player, Direction dir)
 
 	PlaySfxLoc(SfxID::ItemSword, player.position.tile);
 
-	if (player.blockAnimCooldown > 0) {
-		return;
+	if (!demo::IsRunning()) {
+		if (player.blockAnimCooldown > 0) {
+			return;
+		}
+		player.blockAnimCooldown = BlockAnimCooldownTicks;
 	}
-	player.blockAnimCooldown = BlockAnimCooldownTicks;
 
 	int8_t skippedAnimationFrames = 0;
 	if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastBlock)) {
@@ -2716,10 +2719,12 @@ void StartPlrHit(Player &player, int dam, bool forcehit)
 		return;
 	}
 
-	if (player.hitAnimCooldown > 0) {
-		return;
+	if (!demo::IsRunning()) {
+		if (player.hitAnimCooldown > 0) {
+			return;
+		}
+		player.hitAnimCooldown = HitAnimCooldownTicks;
 	}
-	player.hitAnimCooldown = HitAnimCooldownTicks;
 
 	const Direction pd = player._pdir;
 

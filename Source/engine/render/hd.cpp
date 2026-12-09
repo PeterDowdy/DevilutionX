@@ -176,7 +176,7 @@ std::string PackDir;                              ///< DEVILUTIONX_HD_PACK: a fo
 std::string NormalDir;                            ///< DEVILUTIONX_HD_NORMAL_DIR: optional external companion normal/ directory override
 std::atomic<bool> DynamicLightingOption { true }; ///< Graphics option "Dynamic Lighting"
 int DynamicLightingEnv = -1;                      ///< DEVILUTIONX_HD_DYNAMIC_LIGHT override (-1 = unset, 0 = off, 1 = on)
-bool LooseFiles = true; ///< the pack is a folder: its loose files are read, and win over its archives
+bool LooseFiles = true;                           ///< the pack is a folder: its loose files are read, and win over its archives
 /** The pack's archives (*.hdpk in its folder, in name order, or the one it is): a later one's entries replace an earlier one's. */
 std::vector<std::unique_ptr<Archive>> Archives;
 std::string ArchivesOf; ///< the pack the archives were opened for (OpenPack keeps them while they are unchanged)
@@ -4640,7 +4640,9 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		const uint32_t *row = inArt && !indexed ? &img.px[rowAt] : nullptr;
 		const uint8_t *indices = inArt && indexed ? &img.idx[rowAt] : nullptr;
 		const uint8_t *nrmRow = inArt && hasNormal ? &img.normalRgba[rowAt * 4] : nullptr;
-		const int ov = outlined ? (sy < 0 ? j : sy >= img.loH ? img.h + n + j : n + v) : 0;
+		const int ov = outlined ? (sy < 0 ? j : sy >= img.loH ? img.h + n + j
+		                                                      : n + v)
+		                        : 0;
 		const uint8_t *outRow = outlined ? &img.outlineAlpha[static_cast<size_t>(ov) * ow] : nullptr;
 		uint32_t *out = dst + static_cast<size_t>(j) * outW;
 		const int sy2 = static_cast<int>((static_cast<float>(y) + (static_cast<float>(j) + 0.5f) * invN) * ShadowScale);
@@ -4735,7 +4737,8 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 					bb = uPx & 0xFF;
 				}
 				if (outlined) {
-					const int ou = sx < 0 ? i : sx >= img.loW ? img.w + n + i : n + us[i];
+					const int ou = sx < 0 ? i : sx >= img.loW ? img.w + n + i
+					                                          : n + us[i];
 					const uint32_t outA = outRow[ou];
 					const uint32_t fgA = isShadow ? 0 : a;
 					const uint32_t outW2 = Div255Round((255 - fgA) * outA);
