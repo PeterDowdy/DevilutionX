@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <sol/sol.hpp>
 
 #ifdef USE_SDL3
 #include <SDL3/SDL.h>
@@ -161,6 +162,44 @@ TEST_F(CustomTowns, NpcCanBeMovedOrRemoved)
 	EXPECT_EQ(placed[0].position, Point(60, 60));
 	// another town is untouched
 	EXPECT_EQ(PlaceTownerEntries(entries, TavernId).size(), 2U);
+}
+
+TEST_F(CustomTowns, NpcAnimationOverride)
+{
+	LoadTownerData();
+	TownConfig tavern = MakeTavern();
+	TownNpc ogden;
+	ogden.role = "tavern";
+	ogden.position = { 31, 34 };
+	ogden.animPath = "towners\\twnf\\twnflean";
+	ogden.animFrames = 16;
+	ogden.animDelay = 3;
+	ogden.animOrder = std::vector<uint8_t> { 0, 1, 2, 1 };
+	ogden.drawAfter = Point { 31, 35 };
+	TownNpc pepin;
+	pepin.role = "healer";
+	pepin.position = { 36, 36 };
+	tavern.npcs = { ogden, pepin };
+
+	const std::vector<TownerDataEntry> entries = ResolveTownerEntries(&tavern);
+	ASSERT_EQ(entries.size(), 2U);
+	EXPECT_EQ(entries[0].animPath, "towners\\twnf\\twnflean");
+	EXPECT_EQ(entries[0].animFrames, 16);
+	EXPECT_EQ(entries[0].animDelay, 3);
+	EXPECT_EQ(entries[0].animOrder, (std::vector<uint8_t> { 0, 1, 2, 1 }));
+	EXPECT_EQ(entries[0].drawAfter, std::optional<Point>(Point(31, 35)));
+	EXPECT_EQ(entries[0].animWidth, 96);
+	// without overrides: Tristram's sprite, frame order and drawing
+	EXPECT_EQ(entries[1].animPath, "towners\\healer\\healer");
+	EXPECT_FALSE(entries[1].animOrder.empty());
+	EXPECT_FALSE(entries[1].drawAfter.has_value());
+
+	// a new sprite without an order plays its frames in order (the base order belongs to the stock sprite)
+	tavern.npcs[0].animOrder = std::nullopt;
+	EXPECT_TRUE(ResolveTownerEntries(&tavern)[0].animOrder.empty());
+	// Tristram's own NPCs are never drawn with another square
+	for (const TownerDataEntry &e : ResolveTownerEntries(nullptr))
+		EXPECT_FALSE(e.drawAfter.has_value());
 }
 
 TEST_F(CustomTowns, PlayersInDifferentTownsAreOnDifferentLevels)
@@ -494,6 +533,96 @@ TEST_F(RisingSunRoom, TwoLongTablesWithATwoSquareAisle)
 		EXPECT_TRUE(Floor({ 35, y })) << "aisle at y " << y;
 		EXPECT_TRUE(Floor({ 36, y })) << "aisle at y " << y;
 	}
+}
+
+/** The sprite Ogden leans on the bar with (init.lua npcs anim): a CEL of 16 frames, each a whole 96 x 96 frame. */
+TEST_F(RisingSunRoom, OgdenLeanSpriteIsAWholeCel)
+{
+	std::ifstream in(DEVILUTIONX_RISINGSUN_DIR "/towners/twnf/twnflean.cel", std::ios::binary);
+	const std::vector<uint8_t> cel((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	ASSERT_GE(cel.size(), 8U);
+	auto le32 = [&](size_t at) { return static_cast<uint32_t>(cel[at] | (cel[at + 1] << 8) | (cel[at + 2] << 16) | (cel[at + 3] << 24)); };
+	const uint32_t frames = le32(0);
+	ASSERT_EQ(frames, 16U);
+	ASSERT_EQ(le32(4 * (frames + 1)), cel.size());
+	for (uint32_t f = 0; f < frames; f++) {
+		size_t at = le32(4 * (f + 1));
+		const size_t end = le32(4 * (f + 2));
+		ASSERT_EQ(cel[at] | (cel[at + 1] << 8), 10) << "frame header, frame " << f;
+		at += 10;
+		int rows = 0;
+		while (at < end) {
+			for (int left = 96; left > 0;) {
+				ASSERT_LT(at, end) << "frame " << f;
+				const uint8_t v = cel[at++];
+				const int width = v >= 0x80 ? 256 - v : v;
+				if (v < 0x80)
+					at += v;
+				left -= width;
+				ASSERT_GE(left, 0) << "a run crosses a row end, frame " << f;
+			}
+			rows++;
+		}
+		EXPECT_EQ(rows, 96) << "frame " << f;
+	}
+}
+
+/** init.lua as the game runs it: Ogden leans in the tavern (his own sprite, drawn with the bar's end), Tristram is not changed. */
+TEST(RisingSunMod, OgdenLeansInTheTavernOnly)
+{
+	LoadCoreArchives();
+	LuaInitialize();
+	GetTownRegistry().ResetModTowns();
+	InitializeTristram();
+	LoadTownerData();
+	const std::vector<TownerDataEntry> tristramBefore = ResolveTownerEntries(&GetTownRegistry().GetTown(TristramTownId));
+
+	std::ifstream in(DEVILUTIONX_RISINGSUN_DIR "/lua/mods/risingsun/init.lua", std::ios::binary);
+	const std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	ASSERT_FALSE(src.empty());
+	SafeCallResult(GetLuaState().safe_script(src, CreateLuaSandbox()), /*optional=*/false);
+
+	const TownConfig &tavern = GetTownRegistry().GetTown(TavernId);
+	ASSERT_EQ(tavern.npcs.size(), 1U);
+	const TownNpc &npc = tavern.npcs[0];
+	EXPECT_EQ(npc.role, "tavern");
+	EXPECT_EQ(npc.position, Point(31, 34));
+	EXPECT_EQ(npc.animPath, std::optional<std::string>("towners\\twnf\\twnflean"));
+	EXPECT_EQ(npc.animFrames, std::optional<uint8_t>(16));
+	EXPECT_EQ(npc.animDelay, std::optional<int16_t>(3));
+	ASSERT_TRUE(npc.animOrder.has_value());
+	EXPECT_EQ(npc.animOrder->size(), 32U);
+	for (const uint8_t f : *npc.animOrder)
+		EXPECT_LT(f, 16);
+	EXPECT_EQ(npc.animOrder->front(), 0);
+	EXPECT_EQ(npc.animOrder->back(), 15);
+	EXPECT_EQ(npc.drawAfter, std::optional<Point>(Point(31, 35)));
+
+	const std::vector<TownerDataEntry> inside = ResolveTownerEntries(&tavern);
+	ASSERT_EQ(inside.size(), 1U);
+	EXPECT_EQ(inside[0].type, TOWN_TAVERN);
+	EXPECT_EQ(inside[0].animPath, "towners\\twnf\\twnflean");
+	EXPECT_EQ(inside[0].animFrames, 16);
+	EXPECT_EQ(inside[0].animDelay, 3);
+	EXPECT_EQ(inside[0].animOrder, *npc.animOrder);
+	EXPECT_EQ(inside[0].drawAfter, std::optional<Point>(Point(31, 35)));
+
+	// Tristram: the same entries as before the mod (Ogden only moved out, by removeNpc), none drawn with another square
+	const std::vector<TownerDataEntry> tristram = ResolveTownerEntries(&GetTownRegistry().GetTown(TristramTownId));
+	ASSERT_EQ(tristram.size(), tristramBefore.size());
+	for (size_t i = 0; i < tristram.size(); i++) {
+		EXPECT_EQ(tristram[i].animPath, tristramBefore[i].animPath);
+		EXPECT_EQ(tristram[i].animOrder, tristramBefore[i].animOrder);
+		EXPECT_FALSE(tristram[i].drawAfter.has_value());
+	}
+	for (const TownerDataEntry &e : tristram) {
+		if (e.type == TOWN_TAVERN)
+			EXPECT_EQ(e.animPath, "towners\\twnf\\twnfn");
+	}
+
+	GetTownRegistry().ResetModTowns();
+	InitializeTristram();
+	LuaShutdown();
 }
 #endif
 

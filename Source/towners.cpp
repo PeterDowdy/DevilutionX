@@ -102,6 +102,7 @@ void InitTownerInfo(Towner &towner, const TownerData &townerData, const TownerDa
 	towner.name = _(entry.name.c_str());
 	towner.shortName = entry.shortName.empty() ? towner.name : _(entry.shortName.c_str());
 	towner.position = entry.position;
+	towner.drawAfter = entry.drawAfter.value_or(entry.position);
 	towner.talk = townerData.talk;
 
 	if (townerData.init != nullptr) {
@@ -739,6 +740,15 @@ size_t GetNumTowners()
 	return Towners.size();
 }
 
+bool IsTownerDrawSquare(Point tile)
+{
+	for (const Towner &towner : Towners) {
+		if (towner.drawAfter == tile && towner.drawAfter != towner.position)
+			return true;
+	}
+	return false;
+}
+
 bool IsTownerPresent(_talker_id npc)
 {
 	switch (npc) {
@@ -880,6 +890,9 @@ std::vector<TownerDataEntry> ResolveTownerEntries(const TownConfig *config)
 			entry.animFrames = *npc.animFrames;
 		if (npc.animDelay.has_value())
 			entry.animDelay = *npc.animDelay;
+		if (npc.animOrder.has_value())
+			entry.animOrder = *npc.animOrder;
+		entry.drawAfter = npc.drawAfter;
 		if (npc.gossip.has_value()) {
 			entry.gossipTexts.clear();
 			for (const std::string &speechName : *npc.gossip) {

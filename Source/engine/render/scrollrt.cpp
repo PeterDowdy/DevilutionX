@@ -810,7 +810,7 @@ void DrawItem(const Surface &out, int8_t itemIndex, Point targetBufferPosition, 
  * @param tilePosition dPiece coordinates
  * @param targetBufferPosition Output buffer coordinates
  */
-void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightTableIndex)
+void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightTableIndex, bool townerDrawnLater = false)
 {
 	int mi = dMonster[tilePosition.x][tilePosition.y];
 
@@ -818,6 +818,8 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 
 	if (leveltype == DTYPE_TOWN) {
 		auto &towner = Towners[mi];
+		if ((towner.drawAfter != towner.position) != townerDrawnLater)
+			return; // drawn with its later square instead (Towner::drawAfter, DrawDungeon)
 		const Point position = targetBufferPosition + towner.getRenderingOffset();
 		const ClxSprite sprite = towner.currentSprite();
 		const bool wantOutline = mi == pcursmonst;
@@ -984,6 +986,17 @@ void DrawDungeon(const Surface &out, const Lightmap &lightmap, Point tilePositio
 		}
 	}
 
+	if (leveltype == DTYPE_TOWN) {
+		// A custom town's NPC drawn with this later square (TownNpc::drawAfter: arms on a counter), at its own place on screen
+		for (const Towner &towner : Towners) {
+			if (towner.drawAfter != tilePosition || towner.drawAfter == towner.position)
+				continue;
+			const Displacement d = towner.position - towner.drawAfter;
+			const Displacement screen { (d.deltaX - d.deltaY) * TILE_WIDTH / 2, (d.deltaX + d.deltaY) * TILE_HEIGHT / 2 };
+			DrawMonsterHelper(out, towner.position, targetBufferPosition + screen, lightTableIndex, /*townerDrawnLater=*/true);
+		}
+	}
+
 	DrawMissile(out, tilePosition, targetBufferPosition, false, lightTableIndex);
 
 	if (object != nullptr && !object->_oPreFlag) {
@@ -1094,7 +1107,9 @@ void DrawTileContent(const Surface &out, const Lightmap &lightmap, Point tilePos
 #ifdef _DEBUG
 				DebugCoordsMap[tilePosition.x + (tilePosition.y * MAXDUNX)] = targetBufferPosition;
 #endif
-				if (tilePosition.x + 1 < MAXDUNX && tilePosition.y - 1 >= 0 && targetBufferPosition.x + TILE_WIDTH <= gnScreenWidth) {
+				// (not on a square an NPC draws with: the square east of it must not be drawn before the NPC, who stands behind it)
+				if (tilePosition.x + 1 < MAXDUNX && tilePosition.y - 1 >= 0 && targetBufferPosition.x + TILE_WIDTH <= gnScreenWidth
+				    && (leveltype != DTYPE_TOWN || !IsTownerDrawSquare(tilePosition))) {
 					// Render objects behind walls first to prevent sprites, that are moving
 					// between tiles, from poking through the walls as they exceed the tile bounds.
 					// A proper fix for this would probably be to layout the scene and render by

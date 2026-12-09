@@ -52,7 +52,13 @@ towns.register({
   },
   portals = { { x = 33, y = 39 }, { x = 34, y = 39 }, { x = 37, y = 39 }, { x = 38, y = 39 } },
   npcs = {
-    { role = "tavern", x = 31, y = 34 },
+    -- Ogden leans on the end of his bar (towners\twnf\twnflean.cel, in this mod: 16 frames, 96 wide like his stock twnfn), wiping
+    -- it with a rag (frames 0-7, one wipe) and now and then glancing up at whoever is at the bar (frames 8-15). He is drawn with
+    -- the bar's end square (31, 35), so his forearms lie over its counter; his sprite leaves out what the counter's front hides.
+    -- Tristram keeps his stock animation.
+    { role = "tavern", x = 31, y = 34, anim = "towners\\twnf\\twnflean", frames = 16, delay = 3,
+      order = { 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 },
+      drawAfter = { x = 31, y = 35 } },
   },
 })
 

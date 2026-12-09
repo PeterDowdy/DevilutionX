@@ -99,6 +99,8 @@ struct Towner {
 
 	/** Tile position of NPC */
 	Point position;
+	/** The square whose drawing draws this NPC (TownNpc::drawAfter); `position` for every NPC but a custom town's. */
+	Point drawAfter;
 	/** Randomly chosen topic for discussion (picked when loading into town) */
 	_speech_id gossip;
 	uint16_t _tAnimWidth;
@@ -138,6 +140,9 @@ size_t GetNumTownerTypes();
 size_t GetNumTowners();
 
 bool IsTownerPresent(_talker_id npc);
+
+/** @brief Does a towner draw with this square instead of its own (Towner::drawAfter)? False everywhere in Tristram. */
+bool IsTownerDrawSquare(Point tile);
 /**
  * @brief Maps from a _talker_id value to a pointer to the Towner object, if they have been initialised
  * @param type enum constant identifying the towner
