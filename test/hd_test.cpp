@@ -5763,11 +5763,11 @@ TEST(HdTest, MonstersDrawTheLookTheirItemSeedPicks)
 	uint32_t swordBare = 0, axeRound = 0, swordRound = 0;
 	argb = DrawMonsterLooks(pack, "looka", sprite,
 	    {
-	        []() { return std::optional<hd::MonsterLook> {}; },                                                                    // 0: no look scope
-	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, swordBare, false }; },                                  // 1
-	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, axeRound, false }; },                                   // 2
-	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, swordRound, false }; },                                 // 3
-	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, axeRound, true }; },                                    // 4: a unique
+	        []() { return std::optional<hd::MonsterLook> {}; },                                    // 0: no look scope
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, swordBare, false }; },  // 1
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, axeRound, false }; },   // 2
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, swordRound, false }; }, // 3
+	        [&]() { return std::optional<hd::MonsterLook> { std::in_place, axeRound, true }; },    // 4: a unique
 	    },
 	    [&]() {
 		    EXPECT_TRUE(hd::HasLooks());

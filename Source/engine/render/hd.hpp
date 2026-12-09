@@ -716,13 +716,13 @@ void NoteCorpseLook(Point tile, uint32_t seed, bool fixed);
 
 /** What looks did so far (tests, MEMLOG). */
 struct LookUse {
-	uint32_t families = 0;  ///< families with a look table
-	uint32_t ahead = 0;     ///< frames composed ahead (PreloadLooks)
-	uint32_t onDraw = 0;    ///< frames composed when first drawn (none composed ahead), or loaded again
-	uint32_t taken = 0;     ///< frames composed ahead that a draw then took
-	uint32_t waiting = 0;   ///< frames composed ahead, not drawn yet
+	uint32_t families = 0; ///< families with a look table
+	uint32_t ahead = 0;    ///< frames composed ahead (PreloadLooks)
+	uint32_t onDraw = 0;   ///< frames composed when first drawn (none composed ahead), or loaded again
+	uint32_t taken = 0;    ///< frames composed ahead that a draw then took
+	uint32_t waiting = 0;  ///< frames composed ahead, not drawn yet
 	size_t waitingBytes = 0;
-	uint32_t corpses = 0;   ///< corpses noted on the level now loaded
+	uint32_t corpses = 0; ///< corpses noted on the level now loaded
 };
 LookUse Looks();
 
