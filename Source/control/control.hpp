@@ -46,7 +46,7 @@ extern int SpellbookTab;
 
 extern UiFlags InfoColor;
 
-extern StringOrView InfoString;
+extern DVL_API_FOR_TEST StringOrView InfoString;
 extern StringOrView FloatingInfoString;
 
 extern Rectangle MainPanelButtonRect[8];

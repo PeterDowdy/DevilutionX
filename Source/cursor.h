@@ -24,7 +24,7 @@ extern Object *ObjectUnderCursor;
 
 struct Player; // Defined in player.h
 extern const Player *PlayerUnderCursor;
-extern Point cursPosition;
+extern DVL_API_FOR_TEST Point cursPosition;
 extern DVL_API_FOR_TEST int pcurs;
 
 void InitCursor();

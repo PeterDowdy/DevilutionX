@@ -8,6 +8,7 @@
 #include "engine/point.hpp"
 #include "interfac.h"
 #include "levels/gendung.h"
+#include "utils/attributes.h"
 
 namespace devilution {
 
@@ -20,9 +21,9 @@ struct TriggerStruct {
 	int _tlvl;
 };
 
-extern bool trigflag;
-extern int numtrigs;
-extern TriggerStruct trigs[MAXTRIGGERS];
+extern DVL_API_FOR_TEST bool trigflag;
+extern DVL_API_FOR_TEST int numtrigs;
+extern DVL_API_FOR_TEST TriggerStruct trigs[MAXTRIGGERS];
 extern int TWarpFrom;
 
 void InitNoTriggers();
