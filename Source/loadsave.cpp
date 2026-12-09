@@ -1031,7 +1031,7 @@ void LoadLighting(LoadHelper *file, Light *pLight)
 	pLight->oldRadius = file->NextLE<int32_t>();
 	pLight->position.offset.deltaX = file->NextLE<int32_t>();
 	pLight->position.offset.deltaY = file->NextLE<int32_t>();
-	file->Skip<uint32_t>(); // _lflags
+	file->Skip<uint32_t>();        // _lflags
 	pLight->intensity = LightsMax; // a dungeon's lights; a town's are placed again when it loads (InitTownLighting)
 	pLight->fixture = false;
 }

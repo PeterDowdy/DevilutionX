@@ -390,10 +390,10 @@ TEST(HdTest, ASeeThroughBoxDarkensTheHdPictureNotThe1997One)
 	SDL_Surface *frame = DrawFreeScenario("tint", true, 60, &pal, [&under](SDL_Surface *s) {
 		under = { static_cast<uint8_t *>(s->pixels)[5 * s->pitch + 9], static_cast<uint8_t *>(s->pixels)[5 * s->pitch + 18] };
 		const Surface out(s);
-		DrawHalfTransparentRectTo(out, 8, 4, 4, 4);           // over the first sprite, once
+		DrawHalfTransparentRectTo(out, 8, 4, 4, 4); // over the first sprite, once
 		for (int i = 0; i < 3; ++i)
-			DrawHalfTransparentRectTo(out, 16, 4, 4, 4);       // over the second, three times (the info boxes)
-		DrawHalfTransparentRectTo(out, 24, 4, 2, 2, Unique); // a box of a colour (the party panel's red) over nothing drawn in HD
+			DrawHalfTransparentRectTo(out, 16, 4, 4, 4);            // over the second, three times (the info boxes)
+		DrawHalfTransparentRectTo(out, 24, 4, 2, 2, Unique);        // a box of a colour (the party panel's red) over nothing drawn in HD
 		static_cast<uint8_t *>(s->pixels)[7 * s->pitch + 11] = Own; // a draw without HD over the box (its text)
 	});
 	ASSERT_NE(frame, nullptr);
