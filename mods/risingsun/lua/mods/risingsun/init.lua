@@ -27,6 +27,8 @@ towns.setAssets(0, {
 })
 -- the old two-storey inn goes (its squares become yard), the new building stands from 48, 50 to 56, 65
 towns.addSector(0, { path = "levels\\risingsun\\tavern_town.dun", x = 44, y = 46 })
+-- the automap: the new building's outline in place of the old inn's (DevilutionX's own Tristram automap, redrawn there)
+towns.setAutomap(0, { path = "levels\\risingsun\\automap.dun", x = 0, y = 0 })
 
 towns.addInterior(0, {
   name = "The Rising Sun",

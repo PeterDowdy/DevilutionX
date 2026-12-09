@@ -1082,6 +1082,12 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 		EXPECT_EQ(TownInteriorAt(qp.position), 0);
 	}
 
+	// the automap: the hall's outline (cells 21..24 x 21..28: squares x = 2 c + 8, y = 2 r + 8) where the old inn's was
+	EXPECT_EQ(dungeon[21][21], 5) << "the hall's back-left corner";
+	EXPECT_EQ(dungeon[24][28], 12) << "the front-right corner";
+	EXPECT_EQ(dungeon[22][24], 8) << "inside";
+	EXPECT_EQ(dungeon[19][23], 7) << "the old inn's corner is open ground";
+
 	// a game saved on a square the tavern made solid (a table: open ground in the 1997 Tristram) loads on the nearest free square
 	dPlayer[MyPlayer->position.tile.x][MyPlayer->position.tile.y] = 0;
 	MyPlayer->position.tile = MyPlayer->position.future = MyPlayer->position.old = { 52, 56 };

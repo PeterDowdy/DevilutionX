@@ -95,7 +95,8 @@ set(risingsun_mod
   levels/risingsun/tavern_add.til
   levels/risingsun/tavern_town.dun
   levels/risingsun/tavern_roof.dun
-  levels/risingsun/firetown.cl2)
+  levels/risingsun/firetown.cl2
+  levels/risingsun/automap.dun)
 
 if(BUILD_ASSETS_MPQ)
   set(RISINGSUN_MPQ "${DEVILUTIONX_MODS_OUTPUT_DIRECTORY}/risingsun.mpq")
