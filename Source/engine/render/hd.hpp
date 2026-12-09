@@ -964,4 +964,11 @@ void PerfEndFrame();
  */
 void Flush();
 
+/**
+ * Stops the work the HD layer does in the background (images decoded ahead, sprites preloaded, monster looks composed ahead: workers that
+ * load PNGs through SDL and fill the layer's tables) and waits for what is running, so that none of it outlives what it uses. Call before
+ * SDL quits and before the process exits (its static objects go then). Another Init starts over.
+ */
+void Shutdown();
+
 } // namespace devilution::hd

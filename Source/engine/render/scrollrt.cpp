@@ -854,7 +854,10 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 	mi = std::abs(mi) - 1;
 
 	if (leveltype == DTYPE_TOWN) {
-		auto &towner = Towners[mi];
+		const Towner *townerOnSquare = TownerOnSquare(tilePosition);
+		if (townerOnSquare == nullptr)
+			return; // (the square names no NPC of this town)
+		const Towner &towner = *townerOnSquare;
 		if ((towner.drawAfter != towner.position) != townerDrawnLater)
 			return; // drawn with its later square instead (Towner::drawAfter, DrawDungeon)
 		const Point position = targetBufferPosition + towner.getRenderingOffset();
@@ -1076,6 +1079,10 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 		// A custom town's NPC drawn with this later square (TownNpc::drawAfter: arms on a counter), at its own place on screen
 		for (const Towner &towner : Towners) {
 			if (towner.drawAfter != tilePosition || towner.drawAfter == towner.position)
+				continue;
+			// only while its own square names it, as an NPC drawn with its own square: DrawMonsterHelper takes the NPC from that square,
+			// and one cleared (0: it read Towners[-1]) or naming another NPC must not be drawn as this one
+			if (TownerOnSquare(towner.position) != &towner)
 				continue;
 			const Displacement d = towner.position - towner.drawAfter;
 			const Displacement screen { (d.deltaX - d.deltaY) * TILE_WIDTH / 2, (d.deltaX + d.deltaY) * TILE_HEIGHT / 2 };

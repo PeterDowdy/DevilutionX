@@ -5377,5 +5377,99 @@ TEST(HdTest, TheLooksOfTheLevelAreComposedAheadAndTakenByTheirFirstDraw)
 	fs::remove_all(pack);
 }
 
+/** A sprite list of ``frames`` frames, each as Sprite()'s (4 x 4 of Own). */
+std::vector<uint8_t> SpriteListOf(uint32_t frames)
+{
+	std::vector<uint8_t> data;
+	const auto le32 = [&](uint32_t v) {
+		for (int i = 0; i < 4; ++i)
+			data.push_back(static_cast<uint8_t>(v >> (8 * i)));
+	};
+	const uint32_t header = 4 + 4 * (frames + 1);
+	le32(frames);
+	for (uint32_t f = 0; f <= frames; ++f)
+		le32(header + 26 * f);
+	for (uint32_t f = 0; f < frames; ++f) {
+		data.insert(data.end(), { 6, 0, 4, 0, 4, 0 });
+		for (int row = 0; row < 4; ++row)
+			data.insert(data.end(), { 0xFC, Own, Own, Own, Own });
+	}
+	return data;
+}
+
+TEST(HdTest, LooksComposedInTheBackgroundStopAtShutdown)
+{
+	// a monster spawned during play: thousands of frames composed ahead on the look worker's threads (engine-pin-1209: 11.7k still to do
+	// at quit, which crashed in SDL and the heap); Shutdown stops them and waits, however much is left, and a pack loaded again works
+	constexpr uint32_t Frames = 300;
+	const std::string family = "lookstop";
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_look_" + family);
+	fs::remove_all(pack);
+	fs::create_directories(pack / "palettes");
+	{
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : Palette())
+			pal << c.r << c.g << c.b;
+	}
+	{
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\nsilhouette free\n";
+		index << "look monsters/" << family << " weapon sword axe\nlook monsters/" << family << " shield -:1 round:1\n";
+		const std::string stem = "sprite/monsters/" + family + "/a";
+		for (uint32_t f = 0; f < Frames; ++f) {
+			const std::string frame = "/0." + std::to_string(f) + ".png";
+			WriteLookPiece(pack, stem + frame, { Argb(TypeArt), Argb(TypeArt), Argb(TypeArt), Argb(TypeArt) }, index);
+			WriteLookPiece(pack, stem + "%body" + frame, { Argb(BodyArt), Argb(BodyArt), 0, Argb(BodyArt) }, index);
+			WriteLookPiece(pack, stem + "%weapon.sword" + frame, { Argb(SwordLayer), 0, 0, 0 }, index);
+			WriteLookPiece(pack, stem + "%weapon.axe" + frame, { Argb(AxeLayer), 0, 0, 0 }, index);
+			WriteLookPiece(pack, stem + "%shield.round" + frame, { 0, 0, 0, Argb(RoundLayer) }, index);
+		}
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	unsetenv("DEVILUTIONX_HD_DUMP");
+	const std::vector<uint8_t> list = SpriteListOf(Frames);
+	std::vector<uint32_t> seeds;
+	for (uint32_t seed = 1; seed <= 64; ++seed)
+		seeds.push_back(seed);
+	const auto start = [&](int level) {
+		hd::Init();
+		ASSERT_TRUE(hd::Enabled());
+		hd::RegisterSpriteList("Monsters\\" + family + "\\A.CL2", 0, ClxSpriteList { list.data() });
+		hd::SetLookLevel(level, true);
+	};
+
+	for (int round = 0; round < 3; ++round) {
+		start(round + 1);
+		const uint32_t before = hd::Looks().ahead;
+		// several requests queued on the worker, the first running on its threads, then an early shutdown
+		for (int request = 0; request < 3; ++request)
+			hd::PreloadLooks(ClxSpriteListOrSheet { list.data(), 0 }, seeds, /*background=*/true);
+		if (round == 1) std::this_thread::sleep_for(std::chrono::milliseconds(5)); // (one of them part way through)
+		hd::Shutdown();
+		const uint32_t stopped = hd::Looks().ahead;
+		EXPECT_LE(stopped - before, Frames * 4) << "each look of each frame at most once";
+		// (what a request made is counted when it ends: one still running after Shutdown would show within a second)
+		for (int wait = 0; wait < 20 && hd::Looks().ahead == stopped; ++wait)
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		EXPECT_EQ(hd::Looks().ahead, stopped) << "nothing composed after Shutdown";
+		hd::Shutdown(); // (again: nothing to stop)
+	}
+
+	// after a Shutdown, the pack loaded again composes ahead as before: every look of every frame, once
+	start(10);
+	std::vector<std::string> keys;
+	for (const uint32_t seed : seeds) {
+		const std::string key = hd::LookOf("monsters/" + family, seed);
+		if (std::find(keys.begin(), keys.end(), key) == keys.end()) keys.push_back(key);
+	}
+	const uint32_t before = hd::Looks().ahead;
+	hd::PreloadLooks(ClxSpriteListOrSheet { list.data(), 0 }, seeds);
+	EXPECT_EQ(hd::Looks().ahead - before, Frames * keys.size());
+	EXPECT_EQ(hd::Looks().waiting, Frames * keys.size());
+	hd::Shutdown();
+	hd::SetLookLevel(11, true);
+	fs::remove_all(pack);
+}
+
 } // namespace
 } // namespace devilution

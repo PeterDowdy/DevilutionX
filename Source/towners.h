@@ -146,6 +146,11 @@ bool IsTownerPresent(_talker_id npc);
 /** @brief Does a towner draw with this square instead of its own (Towner::drawAfter)? False everywhere in Tristram. */
 bool IsTownerDrawSquare(Point tile);
 /**
+ * @brief The towner that `tile`'s dMonster names (a cow's other squares name it too), or nullptr when it names none of Towners: a square
+ * cleared (0) or an index the towners don't have.
+ */
+Towner *TownerOnSquare(Point tile);
+/**
  * @brief Maps from a _talker_id value to a pointer to the Towner object, if they have been initialised
  * @param type enum constant identifying the towner
  * @return Pointer to the Towner or nullptr if they are not available

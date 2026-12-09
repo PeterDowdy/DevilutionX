@@ -749,6 +749,16 @@ bool IsTownerDrawSquare(Point tile)
 	return false;
 }
 
+Towner *TownerOnSquare(Point tile)
+{
+	if (!InDungeonBounds(tile))
+		return nullptr;
+	const int index = std::abs(dMonster[tile.x][tile.y]) - 1;
+	if (index < 0 || static_cast<size_t>(index) >= Towners.size())
+		return nullptr;
+	return &Towners[index];
+}
+
 bool IsTownerPresent(_talker_id npc)
 {
 	switch (npc) {
