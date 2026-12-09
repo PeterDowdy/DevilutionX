@@ -41,6 +41,11 @@ heroes carry their own light in. Tristram (and any town without `ambient`) is dr
 | `towns.addEntry(townId, entry)` | adds an arrival point to a town, Tristram included |
 | `towns.moveNpc(townId, role, x, y)` | moves the NPC of a role (default or the town's own) |
 | `towns.removeNpc(townId, role)` | takes the NPC of a role out of a town (to have it stand in another) |
+| `towns.setNpc(townId, npc)` | moves the NPC of `npc.role` to `npc.x, npc.y` with register's optional NPC fields (`anim`, `frames`, `delay`, `order`, `drawAfter`, ...): Ogden leaning on his bar in Tristram |
+| `towns.setAssets(townId, assets)` | replaces a town's tileset keys (register's `assets`); `added` appends pieces after the town's own (below) |
+| `towns.addSector(townId, { path, x, y })` | places a `.dun` over the town's own sectors; its empty (0) tiles keep their squares |
+| `towns.setAutomap(townId, { path, x, y })` | replaces the town's automap `.dun` |
+| `towns.addInterior(townId, interior)` | a building's inside under a per-viewer roof (below) |
 | `towns.travel(townId)` | takes the local player to a town |
 | `towns.current()`, `towns.exists(id)` | the current town id; whether an id is registered |
 
@@ -105,6 +110,44 @@ is `sprite/<path>/0.<frame>.png` (e.g. `sprite/levels/risingsun/fire/0.0.png`) w
 The example's fire is 12 frames of 96 x 112 anchored on square 36, 26 (`work/tavern3d/build_tavern.py --fire-frames 12` renders the
 flame cards alone, the room as a holdout; `fire_sprite.py` makes `fire.cl2` and the HD frames).
 
+## A building inside a town (interiors)
+
+`towns.addInterior(0, { squares, roof, fade, ambient, tint, lights, decorations, questPieces })` puts a building's inside into a town (the
+example: the Rising Sun in Tristram). Its squares are part of the town's map like any other, the same for every player: their pieces
+give the floor, walls, tables and bar, their solidity the paths, the NPCs and items on them are the town's.
+
+* **The roof is render only, per viewer.** `roof = { path, x, y }` is a `.dun` of the town's megatiles giving each inside square its
+  *closed* piece: the building as seen from the street (its walls and thatch over that square). While the local hero is outside, each
+  inside square draws its closed piece instead of its own, fully lit, and nothing standing on it is drawn or can be picked by the cursor
+  (other players, NPCs, items, missiles, corpses, decorations). When the hero stands on an inside square or walks onto one (the doorway
+  counts), the roof fades out over `fade` milliseconds (250): the 8-bit frame shows it half see-through all the while (the game's 50 %
+  blend: three steps, opaque, half, gone), the HD frame fades it smoothly (`hd::BlendAlphaScope`); the fading roofs are drawn over the
+  whole level after it (`DrawTownRoofs`). Each client decides by its own hero; nothing about the roof is saved or sent, so two players
+  inside and a third outside each see their own view of the same map. `DEVILUTIONX_ROOF_FORCE=0..1` pins every roof (stills, tests).
+* **Light.** `ambient` (0..15) darkens the inside's squares alone (`dPreLight`); the town around stays fully lit. The town is then lit as
+  a dungeon level is (`IsTownLit`): its `lights` (added to the town's) and the heroes' own light only ever lift light, so outside nothing
+  changes. `tint = { r, g, b }` is the colour of the inside's light (firelight): the light tables take each colour to the nearest one of
+  it darkened in that colour (none on a fully lit square, all of it from level 3), and the HD layer lays the same tint over its
+  achromatic grades (`hd::SetLightTint`), so a dim room reads warm instead of grey. The light tables are the level's: the first
+  interior's tint is the town's.
+* **Pieces of its own, added after the town's.** `towns.setAssets(0, { added = { cel, min, sol, til, firstPiece, firstMegaTile } })`
+  appends a mod's pieces to the town's own at load, so the mod ships only what it adds (never the game's tiles): the `.cel` holds its
+  frames, the `.min` its pieces with frame numbers 1.. into that `.cel` (the engine moves them after the town's frames; a level may now
+  have up to 8191 frames, bit 15 of a `.min` word being the 13th frame bit), the `.sol` one byte a piece, the `.til` its megatiles with
+  piece numbers of the combined tileset (the town's 0..firstPiece-1, the added firstPiece..). A sector's or roof's megatile numbers count
+  on from the town's (1-based, `firstMegaTile + 1` the first added). Tristram has 1258 pieces and 342 megatiles; if the loaded tileset has
+  others (a Hellfire Tristram), nothing is added and the interiors and overlay sectors that use them are left out. `MAXTILES` is 2048.
+* **Tristram additions** (`setAssets`, `addSector`, `setAutomap`, `addInterior`, `setNpc`) are kept and applied each time Tristram is
+  registered (every new and loaded game), and not in a Hellfire game.
+* **Saves.** A game saved on a square that is solid now (a save from before the building) starts on the nearest free square.
+* **Quest pieces** of an interior (a trophy wall) are applied again when another player's quest state arrives while this one is in town.
+* **Multiplayer.** Every player must run the same mods: the building's squares (and so the paths through them) are part of the map.
+
+The example: `mods/risingsun` builds the tavern in Tristram, its door facing the town square at 53, 65 (hall 51..56 x 50..65, the bar wing
+48..50 x 58..61), Ogden leaning on his bar at 49, 58 (drawn with 49, 59), the fire, candles, lantern and sconce, the trophy wall, the
+ladder at 48, 60. Its tiles are made by `work/tavern3d/tristram_tileset.py` in the remaster repo (the v2 room's renders moved by +18, +24
+and quantised to town.pal, the closed building from the 3D town). The older separate room (town 1) stays registered, unlinked.
+
 ## Tileset files of a town of its own
 
 A town with its own look ships the four tile files and a `.dun` (the example's are in `mods/risingsun/levels/risingsun/`):
@@ -150,4 +193,4 @@ while the town uses Tristram's pieces, else `town<id>`. The example's key is `ta
   the build makes it, as it makes `mods/hf.mpq`: `<build>/mods/risingsun.mpq` (`CMake/Mods.cmake`; the example is not built in: the game
   lists it only once it is in that mods folder). Without smpq:
   `cd mods/risingsun && smpq -A -M 1 -C BZIP2 -c ../../risingsun.mpq manifest.ini lua/mods/risingsun/init.lua levels/risingsun/*`
-  (`tavern.*` and the fire's `fire.cl2`).
+  (`tavern.*`, `tavern_add.*`, `tavern_town.dun`, `tavern_roof.dun`, `automap.dun` and the fires' `fire.cl2`, `firetown.cl2`).
