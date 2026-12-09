@@ -8827,7 +8827,7 @@ void SetDynamicLights(const DynamicLight *lights, size_t count)
 
 ShadowCasterScope::ShadowCasterScope(float footWx, float footWy, int footSx, int footSy)
 {
-	if (!DynamicLightingEnabled() || !ShowHd() || ViewIsTown) return;
+	if (!DynamicLightingEnabled() || !Active || ViewIsTown) return;
 	active_ = true;
 	ActiveCasterScope = { true, footWx, footWy, static_cast<int16_t>(footSx), static_cast<int16_t>(footSy) };
 }
