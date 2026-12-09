@@ -53,7 +53,8 @@ void FillSector(const char *path, int xi, int yy, uint16_t emptyPiece, bool over
 			int v4 = emptyPiece;
 
 			const int tileId = Swap16LE(tileLayer[(j * size.width) + i]) - 1;
-			if (overlay && tileId < 0) { // (a sector over the town's own: its empty tiles keep what is there)
+			// (a sector over the town's own: its empty tiles keep what is there, as do its tiles of added pieces that weren't added)
+			if (overlay && (tileId < 0 || static_cast<size_t>(tileId) >= TownMegaTileCount())) {
 				xx += 2;
 				continue;
 			}
@@ -693,7 +694,7 @@ void LoadRoofSector(const TownSector &roof)
 	for (WorldTileCoord j = 0; j < size.height; j++) {
 		for (WorldTileCoord i = 0; i < size.width; i++) {
 			const int tileId = Swap16LE(tileLayer[(j * size.width) + i]) - 1;
-			if (tileId < 0)
+			if (tileId < 0 || static_cast<size_t>(tileId) >= TownMegaTileCount())
 				continue;
 			const MegaTile mega = pMegaTiles[tileId];
 			const uint16_t pieces[4] = { Swap16LE(mega.micro1), Swap16LE(mega.micro2), Swap16LE(mega.micro3), Swap16LE(mega.micro4) };
@@ -713,6 +714,8 @@ void BuildTownInteriors(const TownConfig &config)
 	memset(dInterior, 0, sizeof(dInterior));
 	memset(dRoofPiece, 0, sizeof(dRoofPiece));
 	Interiors = config.interiors;
+	if (config.assets.added.has_value() && !AreTownAddedTilesLoaded())
+		Interiors.clear(); // (its pieces weren't added: a Hellfire Tristram)
 	if (Interiors.size() > 254)
 		Interiors.resize(254);
 	InteriorViews.assign(Interiors.size(), InteriorView {});

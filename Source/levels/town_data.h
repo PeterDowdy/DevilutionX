@@ -248,6 +248,24 @@ struct TownAssets {
 	 */
 	std::string hdTileset;
 
+	/**
+	 * @brief Pieces a mod adds after the town's own (a building in Tristram), so that the mod ships only what it adds and never the game's
+	 * tiles: a .cel of its frames, a .min of its pieces (frame numbers 1.. into its own .cel; the engine moves them after the town's frames,
+	 * up to 8191 in all), a .sol (one byte a piece) and a .til of its megatiles (piece numbers as in the combined tileset: the town's
+	 * 0..firstPiece-1, the added firstPiece..). The town's tileset must have exactly firstPiece pieces and firstMegaTile megatiles (Diablo's
+	 * Tristram: 1258 and 342); otherwise nothing is added (a Hellfire Tristram), and the town's sectors and interiors that use them are left out.
+	 * A sector's megatile numbers count on from the town's (firstMegaTile + 1 is the first added one, 1-based as in any .dun).
+	 */
+	struct Added {
+		std::string celPath;
+		std::string minPath;
+		std::string solPath;
+		std::string tilPath;
+		uint16_t firstPiece = 0;
+		uint16_t firstMegaTile = 0;
+	};
+	std::optional<Added> added;
+
 	/** @brief Retail (DIABDAT.MPQ) fallback paths for vanilla Diablo (no Hellfire nlevels). */
 	static constexpr char RetailDungeonCel[] = R"(levels\towndata\town.cel)";
 	static constexpr char RetailMegaTile[] = R"(levels\towndata\town.til)";

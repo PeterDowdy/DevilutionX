@@ -187,6 +187,19 @@ void ParseTownAssets(const sol::table &t, TownAssets &assets)
 		assets.loadingScreenPath = *v;
 	if (sol::optional<std::string> v = t["hdTileset"])
 		assets.hdTileset = *v;
+	if (sol::optional<sol::table> added = t["added"]) {
+		TownAssets::Added a;
+		a.celPath = (*added)["cel"].get_or<std::string>("");
+		a.minPath = (*added)["min"].get_or<std::string>("");
+		a.solPath = (*added)["sol"].get_or<std::string>("");
+		a.tilPath = (*added)["til"].get_or<std::string>("");
+		a.firstPiece = static_cast<uint16_t>(std::clamp((*added)["firstPiece"].get_or(0), 0, 0xFFFF));
+		a.firstMegaTile = static_cast<uint16_t>(std::clamp((*added)["firstMegaTile"].get_or(0), 0, 0xFFFF));
+		if (a.celPath.empty() || a.minPath.empty() || a.solPath.empty() || a.tilPath.empty() || a.firstPiece == 0 || a.firstMegaTile == 0)
+			LogError("towns: assets.added needs cel, min, sol, til, firstPiece and firstMegaTile");
+		else
+			assets.added = std::move(a);
+	}
 }
 
 std::optional<TownQuestPiece> ParseTownQuestPiece(const sol::table &t)

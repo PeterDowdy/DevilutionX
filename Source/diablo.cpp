@@ -1421,7 +1421,9 @@ std::expected<void, std::string> LoadLvlGFX()
 
 		ASSIGN_OR_RETURN(pDungeonCels, LoadTownAssetWithFallback(active.dungeonCelPath, tristram.dungeonCelPath.c_str(), TownAssets::RetailDungeonCel, [](const char *p) { return LoadFileInMemWithStatus(p); }));
 
-		ASSIGN_OR_RETURN(pMegaTiles, LoadTownAssetWithFallback(active.megaTilePath, tristram.megaTilePath.c_str(), TownAssets::RetailMegaTile, [](const char *p) { return LoadFileInMemWithStatus<MegaTile>(p); }));
+		size_t megaTileCount = 0;
+		ASSIGN_OR_RETURN(pMegaTiles, LoadTownAssetWithFallback(active.megaTilePath, tristram.megaTilePath.c_str(), TownAssets::RetailMegaTile, [&megaTileCount](const char *p) { return LoadFileInMemWithStatus<MegaTile>(p, &megaTileCount); }));
+		AppendTownAddedTiles(active, pDungeonCels, pMegaTiles, megaTileCount); // (a mod's pieces after the town's own: TownAssets::added)
 
 		ASSIGN_OR_RETURN(pSpecialCels, LoadTownAssetWithFallback(active.specialCelsPath, tristram.specialCelsPath.c_str(), nullptr, [](const char *p) { return LoadCelWithStatus(p, SpecialCelWidth); }));
 

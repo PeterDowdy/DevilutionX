@@ -432,6 +432,7 @@ add_devilutionx_object_library(libdevilutionx_town_data
   levels/town_data.cpp
 )
 target_link_dependencies(libdevilutionx_town_data PUBLIC
+  libdevilutionx_game_mode
   libdevilutionx_log
 )
 
