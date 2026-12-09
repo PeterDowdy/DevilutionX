@@ -25,12 +25,15 @@
 
 #include "diablo.h"
 #include "engine/assets.hpp"
+#include "engine/light_tables.hpp"
 #include "game_mode.hpp"
 #include "headless_mode.hpp"
 #include "init.hpp"
+#include "levels/dun_tile_data.hpp"
 #include "levels/gendung.h"
 #include "levels/town.h"
 #include "levels/town_data.h"
+#include "lighting.h"
 #include "loadsave.h"
 #include "lua/lua_global.hpp"
 #include "menu.h"
@@ -353,6 +356,214 @@ TEST_F(CustomTownSaves, OldSaveLoadsInTristramAndATownRoundTrips)
 	EXPECT_EQ(MyPlayer->_pCurrentTownId, TristramTownId);
 }
 
+// ------------------------------------------------------------------ light (a town lit as a dungeon level: ambient, placed lights, flicker)
+
+/** A town on Tristram's pieces with an ambient light, two lights (one flickering like a fire) and a decoration. */
+TownConfig MakeLitTavern()
+{
+	TownConfig tavern = GetTownRegistry().GetTown(TristramTownId);
+	tavern.townId = TavernId;
+	tavern.name = "The Rising Sun";
+	tavern.ambientLight = 10;
+	tavern.lights = {
+		{ { 60, 60 }, 6, 15, TownLightFlicker::Fire, std::nullopt },
+		{ { 70, 70 }, 3, 9, TownLightFlicker::Candle, std::nullopt },
+		{ { 50, 50 }, 4, 15, TownLightFlicker::None, Q_BUTCHER }, // lit once the Butcher is dead
+	};
+	tavern.decorations = { { { 60, 60 }, "levels\\risingsun\\fire", 96, 2, { -32, 0 }, false } };
+	return tavern;
+}
+
+std::vector<uint8_t> LightMap()
+{
+	return std::vector<uint8_t>(&dLight[0][0], &dLight[0][0] + sizeof(dLight));
+}
+
+TEST(CustomTownLights, FlickerIsAFunctionOfTheLightAndTheTick)
+{
+	const TownLight fire { { 1, 1 }, 9, 15, TownLightFlicker::Fire, std::nullopt };
+	const TownLight candle { { 1, 1 }, 3, 9, TownLightFlicker::Candle, std::nullopt };
+	const TownLight steady { { 1, 1 }, 4, 12, TownLightFlicker::None, std::nullopt };
+	std::set<std::pair<uint8_t, uint8_t>> fireStates;
+	std::set<uint8_t> candleIntensities;
+	for (uint32_t tick = 0; tick < 400; tick++) {
+		const auto f = TownLightAt(fire, 1, 0, tick);
+		EXPECT_EQ(f, TownLightAt(fire, 1, 0, tick)) << "same light, same tick: same light on every client";
+		EXPECT_GE(f.first, 8);
+		EXPECT_LE(f.first, 10);
+		EXPECT_GE(f.second, 12);
+		EXPECT_LE(f.second, 15);
+		fireStates.insert(f);
+		const auto c = TownLightAt(candle, 1, 1, tick);
+		EXPECT_EQ(c.first, 3) << "a candle keeps its reach";
+		EXPECT_GE(c.second, 7);
+		EXPECT_LE(c.second, 9);
+		candleIntensities.insert(c.second);
+		EXPECT_EQ(TownLightAt(steady, 1, 2, tick), std::make_pair(uint8_t { 4 }, uint8_t { 12 }));
+	}
+	EXPECT_GT(fireStates.size(), 4U) << "a fire flickers";
+	EXPECT_GT(candleIntensities.size(), 1U) << "a candle flickers";
+	// two candles side by side don't flicker in step
+	int differ = 0;
+	for (uint32_t tick = 0; tick < 300; tick += 3)
+		differ += TownLightAt(candle, 1, 1, tick) != TownLightAt(candle, 1, 2, tick) ? 1 : 0;
+	EXPECT_GT(differ, 0);
+}
+
+TEST(CustomTownLights, DimmerLightLiftsLevelsLess)
+{
+	MakeLightTable();
+	memset(dLight, 10, sizeof(dLight));
+	DoLighting({ 40, 40 }, 5, {});
+	EXPECT_EQ(dLight[40][40], 0) << "a full light lights its own square fully, as a dungeon light";
+	const uint8_t fullAt2 = dLight[42][40];
+	memset(dLight, 10, sizeof(dLight));
+	DoLighting({ 40, 40 }, 5, {}, 9);
+	EXPECT_EQ(dLight[40][40], 15 - 9);
+	EXPECT_GT(dLight[42][40], fullAt2);
+	EXPECT_EQ(dLight[60][60], 10) << "out of reach: the ambient level stays";
+}
+
+#ifdef DEVILUTIONX_RISINGSUN_DIR
+TEST_F(CustomTownSaves, RisingSunRegistersItsLights)
+{
+	sol::environment sandbox = CreateLuaSandbox();
+	const sol::protected_function_result result = GetLuaState().safe_script_file(DEVILUTIONX_RISINGSUN_DIR "/lua/mods/risingsun/init.lua", sandbox);
+	ASSERT_TRUE(result.valid());
+	ASSERT_TRUE(GetTownRegistry().HasTown(TavernId));
+	const TownConfig &tavern = GetTownRegistry().GetTown(TavernId);
+	ASSERT_TRUE(tavern.ambientLight.has_value());
+	EXPECT_GE(*tavern.ambientLight, 6) << "the room is dark";
+	EXPECT_EQ(tavern.lights.size(), 13U) << "the fire, ten candle pairs, the bar lantern, the sconce";
+	int fires = 0, candles = 0;
+	for (const TownLight &light : tavern.lights) {
+		EXPECT_TRUE(light.position.x >= 30 && light.position.x <= 38 && light.position.y >= 26 && light.position.y <= 41) << light.position;
+		fires += light.flicker == TownLightFlicker::Fire ? 1 : 0;
+		candles += light.flicker == TownLightFlicker::Candle ? 1 : 0;
+	}
+	EXPECT_EQ(fires, 1);
+	EXPECT_EQ(candles, 12);
+	ASSERT_EQ(tavern.decorations.size(), 1U);
+	EXPECT_EQ(tavern.decorations[0].position, Point(36, 26)) << "the flames on the fire's square";
+	EXPECT_EQ(tavern.decorations[0].spritePath, "levels\\risingsun\\fire");
+	EXPECT_EQ(tavern.decorations[0].width, 96);
+	EXPECT_EQ(tavern.decorations[0].offset, Displacement(-32, 0));
+	EXPECT_FALSE(tavern.decorations[0].lit);
+	EXPECT_FALSE(GetTownRegistry().GetTown(TristramTownId).ambientLight.has_value()) << "Tristram stays fully lit";
+	EXPECT_TRUE(GetTownRegistry().GetTown(TristramTownId).lights.empty());
+}
+#endif
+
+TEST_F(CustomTownSaves, BadLightsAreLeftOut)
+{
+	sol::environment sandbox = CreateLuaSandbox();
+	const sol::protected_function_result result = GetLuaState().safe_script(R"(
+		local towns = require("devilutionx.towns")
+		towns.register({ townId = 3, ambient = 9, lights = {
+			{ x = 40, y = 40, radius = 4 },
+			{ x = 41, y = 40, radius = 0 },
+			{ x = 42, y = 40, radius = 4, flicker = "strobe" },
+			{ x = 43, y = 40, radius = 4, quest = "nakrul" },
+			{ x = 44, y = 40, radius = 5, intensity = 30, flicker = "fire", quest = "butcher" },
+		}, decorations = { { x = 40, y = 40, sprite = "a\b" }, { x = 40, y = 40, sprite = "a\b", width = 64, lit = true } } })
+	)", sandbox);
+	ASSERT_TRUE(result.valid());
+	const TownConfig &town = GetTownRegistry().GetTown(3);
+	EXPECT_EQ(town.ambientLight, std::optional<uint8_t>(9));
+	ASSERT_EQ(town.lights.size(), 2U);
+	EXPECT_EQ(town.lights[0].intensity, 15);
+	EXPECT_EQ(town.lights[0].flicker, TownLightFlicker::None);
+	EXPECT_EQ(town.lights[1].intensity, 15) << "clamped";
+	EXPECT_EQ(town.lights[1].flicker, TownLightFlicker::Fire);
+	EXPECT_EQ(town.lights[1].quest, std::optional<int8_t>(Q_BUTCHER));
+	ASSERT_EQ(town.decorations.size(), 1U) << "a decoration needs its width";
+	EXPECT_TRUE(town.decorations[0].lit);
+	EXPECT_EQ(town.decorations[0].delay, 2);
+}
+
+TEST_F(CustomTownSaves, LitTownIsLitAndTristramStaysFullyLit)
+{
+	ASSERT_TRUE(LoadGame(true).has_value()); // the fixture's hero is in the dungeon; Tristram is his town
+	auto enter = [](uint8_t townId) {
+		FreeGameMem();
+		GetTownRegistry().SetCurrentTown(townId);
+		MyPlayer->_pCurrentTownId = townId;
+		setlevel = false;
+		currlevel = 0;
+		leveltype = DTYPE_TOWN;
+		MyPlayer->setLevel(0);
+		return LoadGameLevel(false, ENTRY_TOWNSWITCH).has_value();
+	};
+	ASSERT_TRUE(enter(TristramTownId));
+	EXPECT_FALSE(IsTownLit());
+	const std::vector<uint8_t> tristram = LightMap();
+	for (const uint8_t level : tristram)
+		ASSERT_EQ(level, 0) << "Tristram is drawn fully lit";
+	const auto tristramTables = LightTables;
+
+	GetTownRegistry().RegisterTown(MakeLitTavern());
+	const auto savedButcher = Quests[Q_BUTCHER]._qactive;
+	Quests[Q_BUTCHER]._qactive = QUEST_ACTIVE;
+	ASSERT_TRUE(enter(TavernId));
+	EXPECT_TRUE(IsTownLit());
+	EXPECT_EQ(dLight[12][80], 10) << "far from every light: the ambient level";
+	EXPECT_LT(dLight[60][60], 10) << "the fire";
+	EXPECT_LT(dLight[70][70], 10) << "the candle";
+	EXPECT_EQ(dLight[50][50], 10) << "its quest isn't done: not lit";
+	ASSERT_NE(MyPlayer->lightId, NO_LIGHT);
+	const Point hero = MyPlayer->position.tile;
+	EXPECT_EQ(dLight[hero.x][hero.y], 0) << "the hero's own light";
+	const std::vector<uint8_t> first = LightMap();
+
+	// the same town entered again (as another client enters it): the same light on every square
+	// its light tables darken each colour to the palette's nearest (town.pal has no shading ramps)
+	for (int c = 0; c < 255; c++) // (255 is never drawn lit: the game's table takes it to black too)
+		EXPECT_EQ(LightTables[0][c], c);
+	for (int c = 0; c < 256; c++)
+		EXPECT_EQ(LightTables[15][c], 0);
+	EXPECT_NE(LightTables[8], tristramTables[8]);
+
+	ASSERT_TRUE(enter(TristramTownId));
+	EXPECT_FALSE(IsTownLit());
+	EXPECT_EQ(LightMap(), tristram) << "back in Tristram: fully lit again";
+	EXPECT_EQ(LightTables, tristramTables) << "and its light tables the game's own";
+	ASSERT_TRUE(enter(TavernId));
+	EXPECT_EQ(LightMap(), first);
+
+	// the flicker moves the fire's light but never past its reach, and is the same tick for tick
+	std::vector<std::vector<uint8_t>> run;
+	for (int tick = 0; tick < 40; tick++) {
+		ProcessTownLighting();
+		ProcessLightList();
+		run.push_back(LightMap());
+		EXPECT_EQ(dLight[12][80], 10);
+	}
+	ASSERT_TRUE(enter(TavernId));
+	for (int tick = 0; tick < 40; tick++) {
+		ProcessTownLighting();
+		ProcessLightList();
+		EXPECT_EQ(LightMap(), run[tick]) << "tick " << tick;
+	}
+	EXPECT_NE(run.front(), run.back());
+
+	// once the quest is done its light is lit when the town is built
+	Quests[Q_BUTCHER]._qactive = QUEST_DONE;
+	ASSERT_TRUE(enter(TavernId));
+	EXPECT_LT(dLight[50][50], 10);
+	Quests[Q_BUTCHER]._qactive = savedButcher;
+
+	// a game saved in the lit town loads with its lights (none of them is saved)
+	SaveGame();
+	GetTownRegistry().SetCurrentTown(TristramTownId);
+	MyPlayer->_pCurrentTownId = TristramTownId;
+	ASSERT_TRUE(LoadGame(true).has_value());
+	EXPECT_EQ(GetCurrentTownId(), TavernId);
+	EXPECT_TRUE(IsTownLit());
+	EXPECT_LT(dLight[60][60], 10);
+	EXPECT_EQ(dLight[12][80], 10);
+	ASSERT_NE(MyPlayer->lightId, NO_LIGHT);
+	EXPECT_EQ(dLight[MyPlayer->position.tile.x][MyPlayer->position.tile.y], 0);
+}
 
 // ------------------------------------------------------------------ quest pieces (a trophy on a wall once its quest is done)
 

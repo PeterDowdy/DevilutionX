@@ -3,8 +3,9 @@
 -- The room: a long candle-lit hall running from the street door to a large fireplace, two long low tables down it with a
 -- 2-square aisle between them, and a small wing off the west side with Ogden's bar and a ladder up to a hatch.
 -- Ogden stands in the wing behind the end of his bar (his square in Tristram was the doorway).
--- Light: towns are drawn fully lit (dLight 0 everywhere) and a town has no placed lights, so the candle and fire light is baked
--- into the tileset's art.
+-- Light: the room is dark (ambient) and lit by the engine, as a dungeon level is: the fire, the candles on the tables, the bar lantern and
+-- the sconce are lights placed here (the fire and candles flicker), the heroes carry their own. The tileset's art is rendered under an even,
+-- neutral light (no fire or candle glow baked in), and the fire's flames are an animated decoration (levels\risingsun\fire.cl2).
 local towns = require("devilutionx.towns")
 
 local TAVERN = 1
@@ -12,8 +13,8 @@ local TAVERN = 1
 towns.register({
   townId = TAVERN,
   name = "The Rising Sun",
-  -- The interior's own tileset (built by work/tavern3d in the remaster repo: a 3D room rendered with Diablo's camera,
-  -- 1x pillars quantised to town.pal); Tristram's palette.
+  -- The interior's own tileset (built by work/tavern3d in the remaster repo: a 3D room rendered with Diablo's camera under an even
+  -- light, 1x pillars quantised to the room's own palette tavern.pal).
   assets = {
     dungeonCel = "levels\\risingsun\\tavern.cel",
     megaTile = "levels\\risingsun\\tavern.til",
@@ -21,6 +22,9 @@ towns.register({
     sol = "levels\\risingsun\\tavern.sol",
     microTileLen = 16,
     hdTileset = "tavern",
+    -- the room's own palette: 8 ramps of 16 shades of its colours (0..127) and the colours every level shares (128..255), so the
+    -- engine's light tables darken each colour along its own hue (town.pal has no such ramps)
+    palette = "levels\\risingsun\\tavern.pal",
   },
   -- Piece 0 of the tileset is blank and solid: everything outside the room
   fillPiece = 0,
@@ -51,6 +55,29 @@ towns.register({
     { x = 33, y = 33, piece = 113, quest = "diablo" },       -- Diablo's horn
   },
   portals = { { x = 33, y = 39 }, { x = 34, y = 39 }, { x = 37, y = 39 }, { x = 38, y = 39 } },
+  -- 0 = fully lit .. 15 = dark: where no light reaches, the hall is dim but readable
+  ambient = 10,
+  -- radius in squares (the hero's light is 10), intensity 1..15 (15 = full light on its own square)
+  lights = {
+    { x = 36, y = 26, radius = 9, intensity = 15, flicker = "fire" },   -- the fireplace (its flames straddle squares 35 and 36)
+    -- the candles on the tables: a pair of melted candles every other square
+    { x = 34, y = 28, radius = 3, intensity = 9, flicker = "candle" },
+    { x = 34, y = 30, radius = 3, intensity = 9, flicker = "candle" },
+    { x = 34, y = 32, radius = 3, intensity = 9, flicker = "candle" },
+    { x = 34, y = 34, radius = 3, intensity = 9, flicker = "candle" },
+    { x = 34, y = 36, radius = 3, intensity = 9, flicker = "candle" },
+    { x = 37, y = 29, radius = 3, intensity = 9, flicker = "candle" },
+    { x = 37, y = 31, radius = 3, intensity = 9, flicker = "candle" },
+    { x = 37, y = 33, radius = 3, intensity = 9, flicker = "candle" },
+    { x = 37, y = 35, radius = 3, intensity = 9, flicker = "candle" },
+    { x = 37, y = 37, radius = 3, intensity = 9, flicker = "candle" },
+    { x = 31, y = 35, radius = 4, intensity = 12, flicker = "candle" },  -- the lantern on the bar
+    { x = 30, y = 37, radius = 3, intensity = 10, flicker = "candle" },  -- the sconce by the ladder
+  },
+  -- the fire's flames: 12 frames (96 x 112) over the firebox, anchored on square 36, 26 (drawn after its pillar), 32 px left of it
+  decorations = {
+    { x = 36, y = 26, sprite = "levels\\risingsun\\fire", width = 96, delay = 2, offsetX = -32, offsetY = 0 },
+  },
   npcs = {
     -- Ogden leans on the end of his bar (towners\twnf\twnflean.cel, in this mod: 16 frames, 96 wide like his stock twnfn), wiping
     -- it with a rag (frames 0-7, one wipe) and now and then glancing up at whoever is at the bar (frames 8-15). He is drawn with

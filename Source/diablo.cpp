@@ -1591,6 +1591,9 @@ void GameLogic()
 		ProcessItems();
 		gGameLogicStep = GameLogicStep::ProcessMissilesTown;
 		ProcessMissiles();
+		ProcessTownLighting();
+		if (IsTownLit())
+			ProcessLightList();
 	}
 	gGameLogicStep = GameLogicStep::None;
 
@@ -2737,6 +2740,7 @@ void FreeGameMem()
 	FreeMissileGFX();
 	FreeObjectGFX();
 	FreeTownerGFX();
+	FreeTownDecorations();
 	FreeStashGFX();
 	FreeVisualStoreGFX();
 #ifndef USE_SDL1
@@ -3518,6 +3522,7 @@ std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	SetRndSeedForDungeonLevel();
 	NaKrulTomeSequence = 0;
 	hd::SetLookLevel(setlevel ? 1000 + static_cast<int>(setlvlnum) : static_cast<int>(currlevel), firstflag); // (the corpses' HD looks noted from now on are this level's)
+	PrepareTownLighting();
 
 	IncProgress();
 
@@ -3549,7 +3554,8 @@ std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 
 	InitAutomap();
 
-	if (leveltype != DTYPE_TOWN && lvldir != ENTRY_LOAD) {
+	// A town with lights of its own (IsTownLit) saves none of them: they are placed again however it is entered (InitTownLighting)
+	if ((leveltype != DTYPE_TOWN && lvldir != ENTRY_LOAD) || IsTownLit()) {
 		InitLighting();
 	}
 
@@ -3581,6 +3587,8 @@ std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	UnstuckChargers();
 
 	LoadGameLevelLightVision();
+	if (leveltype == DTYPE_TOWN)
+		InitTownLighting(lvldir);
 
 	if (leveltype == DTYPE_CRYPT) {
 		LoadGameLevelCrypt();

@@ -86,7 +86,9 @@ set(risingsun_mod
   levels/risingsun/tavern.dun
   levels/risingsun/tavern.min
   levels/risingsun/tavern.sol
-  levels/risingsun/tavern.til)
+  levels/risingsun/tavern.til
+  levels/risingsun/fire.cl2
+  levels/risingsun/tavern.pal)
 
 if(BUILD_ASSETS_MPQ)
   set(RISINGSUN_MPQ "${DEVILUTIONX_MODS_OUTPUT_DIRECTORY}/risingsun.mpq")

@@ -51,6 +51,7 @@
 #include "levels/dun_tile.hpp"
 #include "levels/gendung.h"
 #include "levels/tile_properties.hpp"
+#include "levels/town.h"
 #include "lighting.h"
 #include "lua/lua_event.hpp"
 #include "minitext.h"
@@ -828,7 +829,10 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 		if (wantOutline && !hdOutline.active()) {
 			ClxDrawOutlineSkipColorZero(out, OutlineColorsTowner, position, sprite);
 		}
-		ClxDraw(out, position, sprite);
+		if (IsTownLit())
+			ClxDrawLight(out, position, sprite, lightTableIndex); // a town with lights of its own lights its people as a dungeon its monsters
+		else
+			ClxDraw(out, position, sprite);
 		return;
 	}
 
@@ -873,6 +877,19 @@ void DrawDungeon(const Surface &out, const Lightmap &lightmap, Point tilePositio
 
 	DrawCell(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
 	if (hd::HasProps()) DrawHdProps(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
+	if (leveltype == DTYPE_TOWN) {
+		// a town's animated decorations (a fire in its hearth) on this square, after its pillar and before what stands on it
+		for (const LoadedTownDecoration &decoration : GetTownDecorations()) {
+			if (decoration.config.position != tilePosition || !decoration.sprites)
+				continue;
+			const ClxSprite sprite = TownDecorationFrame(decoration);
+			const Point position = targetBufferPosition + decoration.config.offset;
+			if (decoration.config.lit)
+				ClxDrawLight(out, position, sprite, lightTableIndex);
+			else
+				ClxDraw(out, position, sprite);
+		}
+	}
 
 	const int8_t bDead = dCorpse[tilePosition.x][tilePosition.y];
 	const int8_t bMap = dTransVal[tilePosition.x][tilePosition.y];

@@ -1,15 +1,25 @@
 #include "levels/town.h"
 
+#include <algorithm>
+#include <array>
+#include <climits>
 #include <cstdint>
+#include <cstring>
+#include <string>
 #include <utility>
 
+#include "engine/load_cl2.hpp"
+#include "engine/light_tables.hpp"
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
 #include "engine/world_tile.hpp"
 #include "game_mode.hpp"
+#include "headless_mode.hpp"
 #include "levels/drlg_l1.h"
+#include "levels/dun_tile_data.hpp"
 #include "levels/town_data.h"
 #include "levels/trigs.h"
+#include "lighting.h"
 #include "multi.h"
 #include "player.h"
 #include "quests.h"
@@ -412,6 +422,187 @@ void CreateTown(lvl_entry entry)
 	ViewPosition = config->GetEntryPoint(entry, TWarpFrom);
 
 	DrlgTPass3();
+}
+
+namespace {
+
+/** The current town is lit as a dungeon level (TownConfig::ambientLight set). */
+bool TownLit = false;
+/** Game ticks since the current town was entered: drives the flicker and the decorations' frames, the same on every client. */
+uint32_t TownTicks = 0;
+/** The light id (Lights) of each of the town's lights, NO_LIGHT for one that isn't lit (its quest isn't done, or no light was free). */
+std::vector<int> TownLightIds;
+/** The radius and intensity each light was last given, so a flicker only re-lights the level when a light changes. */
+std::vector<std::pair<uint8_t, uint8_t>> TownLightShown;
+std::vector<LoadedTownDecoration> TownDecorations;
+
+/** A well-mixed 32-bit hash (lowbias32): the flicker's dice, from the light and the tick alone (never the game's random numbers). */
+uint32_t FlickerHash(uint32_t x)
+{
+	x ^= x >> 16;
+	x *= 0x7feb352dU;
+	x ^= x >> 15;
+	x *= 0x846ca68bU;
+	x ^= x >> 16;
+	return x;
+}
+
+/**
+ * The light tables of a lit town. The game's (MakeLightTable) step each colour down its 16-colour ramp, which is how a dungeon's palette is
+ * laid out; a town's palette (town.pal, and an interior quantised to it) has no such ramps, and stepping along them turns a dim wall red,
+ * green or blue. So a lit town's table of level L takes each colour to the palette colour nearest it darkened to (15 - L) / 15 (level 0:
+ * itself, level 15: black, as the game's).
+ */
+void MakeTownLightTables(const std::string &palettePath)
+{
+	std::array<uint8_t, 768> pal {};
+	if (!LoadFileInMemWithStatus(palettePath.c_str(), pal).has_value()) {
+		LogError("towns: cannot read the palette {} for the light tables", palettePath);
+		return;
+	}
+	for (size_t level = 1; level < LightTables.size() - 1; level++) {
+		const int keep = static_cast<int>(LightsMax - level); // of LightsMax
+		auto &table = LightTables[level];
+		table[0] = 0;
+		for (int c = 1; c < 256; c++) {
+			const int r = pal[c * 3] * keep / LightsMax, g = pal[c * 3 + 1] * keep / LightsMax, b = pal[c * 3 + 2] * keep / LightsMax;
+			int best = 0, bestDistance = INT_MAX;
+			for (int k = 0; k < 255; k++) { // 255 (white) is the game's "never lit" colour: not a target, as in MakeLightTable
+				const int dr = pal[k * 3] - r, dg = pal[k * 3 + 1] - g, db = pal[k * 3 + 2] - b;
+				const int distance = 3 * dr * dr + 4 * dg * dg + 2 * db * db;
+				if (distance < bestDistance) {
+					bestDistance = distance;
+					best = k;
+				}
+			}
+			table[c] = static_cast<uint8_t>(best);
+		}
+	}
+}
+
+} // namespace
+
+std::pair<uint8_t, uint8_t> TownLightAt(const TownLight &light, uint8_t townId, size_t index, uint32_t tick)
+{
+	const uint8_t radius = std::clamp<uint8_t>(light.radius, 1, LightsMax);
+	const uint8_t intensity = std::clamp<uint8_t>(light.intensity, 1, LightsMax);
+	const uint32_t seed = (static_cast<uint32_t>(townId) << 24) ^ (static_cast<uint32_t>(index) * 0x9e3779b1U);
+	switch (light.flicker) {
+	case TownLightFlicker::Fire: {
+		// a new state every 2 ticks (10 a second): 1 to 3 steps dimmer most of the time, now and then a square shorter or longer
+		const uint32_t h = FlickerHash(seed ^ (tick / 2));
+		const int dim = static_cast<int>((h >> 4) % 4);
+		const int reach = (h & 15) == 0 ? -1 : ((h & 15) == 15 ? 1 : 0);
+		return { static_cast<uint8_t>(std::clamp<int>(radius + reach, 1, LightsMax)), static_cast<uint8_t>(std::max(1, intensity - dim)) };
+	}
+	case TownLightFlicker::Candle: {
+		// a new state every 3 ticks: steady, a step dimmer about one time in four, two steps one time in sixteen
+		const uint32_t h = FlickerHash(seed ^ (tick / 3)) % 16;
+		const int dim = h == 0 ? 2 : (h < 4 ? 1 : 0);
+		return { radius, static_cast<uint8_t>(std::max(1, intensity - dim)) };
+	}
+	case TownLightFlicker::None:
+	default:
+		return { radius, intensity };
+	}
+}
+
+void PrepareTownLighting()
+{
+	const TownConfig *config = leveltype == DTYPE_TOWN ? GetCurrentTownConfig() : nullptr;
+	TownLit = config != nullptr && config->ambientLight.has_value();
+	TownTicks = 0;
+	TownLightIds.clear();
+	TownLightShown.clear();
+	FreeTownDecorations();
+}
+
+bool IsTownLit()
+{
+	return TownLit && leveltype == DTYPE_TOWN;
+}
+
+void InitTownLighting(lvl_entry lvldir)
+{
+	const TownConfig *config = leveltype == DTYPE_TOWN ? GetCurrentTownConfig() : nullptr;
+	if (config == nullptr)
+		return;
+
+	if (!HeadlessMode) {
+		for (const TownDecoration &decoration : config->decorations) {
+			LoadedTownDecoration &loaded = TownDecorations.emplace_back();
+			loaded.config = decoration;
+			if (decoration.spritePath.empty() || !InDungeonBounds(decoration.position))
+				continue;
+			std::expected<OwnedClxSpriteList, std::string> sprites = LoadCl2WithStatus(decoration.spritePath.c_str(), decoration.width);
+			if (sprites.has_value())
+				loaded.sprites = std::move(*sprites);
+			else
+				LogError("towns: decoration {}: {}", decoration.spritePath, sprites.error());
+		}
+	}
+
+	if (!IsTownLit())
+		return;
+
+	MakeTownLightTables(GetActiveTownConfigForTileLoad().assets.palettePath);
+	const uint8_t ambient = std::min<uint8_t>(*config->ambientLight, LightsMax);
+	memset(dPreLight, ambient, sizeof(dPreLight));
+	memset(dLight, ambient, sizeof(dLight));
+
+	// LoadGameLevel cleared the lights (InitLighting); a hero entering the town got his light back in InitPlayer, a loaded game's hero not
+	if (lvldir == ENTRY_LOAD && MyPlayer != nullptr)
+		MyPlayer->lightId = AddLight(MyPlayer->position.tile, MyPlayer->_pLightRad);
+
+	for (size_t i = 0; i < config->lights.size(); i++) {
+		const TownLight &light = config->lights[i];
+		int id = NO_LIGHT;
+		const bool questDone = !light.quest.has_value() || (*light.quest >= 0 && *light.quest < MAXQUESTS && Quests[*light.quest]._qactive == QUEST_DONE);
+		const std::pair<uint8_t, uint8_t> shown = TownLightAt(light, config->townId, i, 0);
+		if (questDone && InDungeonBounds(light.position))
+			id = AddFixtureLight(light.position, shown.first, shown.second);
+		TownLightIds.push_back(id);
+		TownLightShown.push_back(shown);
+	}
+	if (MyPlayer != nullptr)
+		ChangeLightXY(MyPlayer->lightId, MyPlayer->position.tile);
+	ProcessLightList();
+}
+
+void ProcessTownLighting()
+{
+	TownTicks++;
+	if (!IsTownLit())
+		return;
+	const TownConfig *config = GetCurrentTownConfig();
+	if (config == nullptr || config->lights.size() != TownLightIds.size())
+		return;
+	for (size_t i = 0; i < TownLightIds.size(); i++) {
+		if (TownLightIds[i] == NO_LIGHT || config->lights[i].flicker == TownLightFlicker::None)
+			continue;
+		const std::pair<uint8_t, uint8_t> shown = TownLightAt(config->lights[i], config->townId, i, TownTicks);
+		if (shown == TownLightShown[i])
+			continue;
+		TownLightShown[i] = shown;
+		ChangeLightRadiusAndIntensity(TownLightIds[i], shown.first, shown.second);
+	}
+}
+
+const std::vector<LoadedTownDecoration> &GetTownDecorations()
+{
+	return TownDecorations;
+}
+
+ClxSprite TownDecorationFrame(const LoadedTownDecoration &decoration)
+{
+	const ClxSpriteList list = *decoration.sprites;
+	const uint32_t frame = (TownTicks / std::max<uint32_t>(decoration.config.delay, 1)) % list.numSprites();
+	return list[frame];
+}
+
+void FreeTownDecorations()
+{
+	TownDecorations.clear();
 }
 
 } // namespace devilution

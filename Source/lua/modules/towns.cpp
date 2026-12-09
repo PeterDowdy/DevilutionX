@@ -1,5 +1,6 @@
 #include "lua/modules/towns.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -111,6 +112,61 @@ std::optional<TownTrigger> ParseTownTrigger(const sol::table &t)
 	return tr;
 }
 
+std::optional<TownLight> ParseTownLight(const sol::table &t)
+{
+	sol::optional<int> lx = t["x"];
+	sol::optional<int> ly = t["y"];
+	sol::optional<int> radius = t["radius"];
+	if (!lx || !ly || !radius || !InDungeonBounds({ *lx, *ly }) || *radius < 1 || *radius > 15) {
+		LogError("registerTown: lights[] needs x, y on the map and radius 1..15");
+		return std::nullopt;
+	}
+	TownLight light;
+	light.position = { *lx, *ly };
+	light.radius = static_cast<uint8_t>(*radius);
+	if (sol::optional<int> intensity = t["intensity"])
+		light.intensity = static_cast<uint8_t>(std::clamp(*intensity, 1, 15));
+	const std::string flicker = t["flicker"].get_or<std::string>("none");
+	if (flicker == "fire")
+		light.flicker = TownLightFlicker::Fire;
+	else if (flicker == "candle")
+		light.flicker = TownLightFlicker::Candle;
+	else if (flicker != "none") {
+		LogError("registerTown: lights[].flicker '{}': expected none, candle or fire", flicker);
+		return std::nullopt;
+	}
+	if (sol::optional<std::string> name = t["quest"]) {
+		light.quest = ParseTownQuestName(*name);
+		if (!light.quest) {
+			LogError("registerTown: lights[].quest '{}' is not a known quest", *name);
+			return std::nullopt;
+		}
+	} else if (sol::optional<int> id = t["quest"]) {
+		light.quest = static_cast<int8_t>(*id);
+	}
+	return light;
+}
+
+std::optional<TownDecoration> ParseTownDecoration(const sol::table &t)
+{
+	sol::optional<int> dx = t["x"];
+	sol::optional<int> dy = t["y"];
+	sol::optional<std::string> sprite = t["sprite"];
+	sol::optional<int> width = t["width"];
+	if (!dx || !dy || !sprite || !width || !InDungeonBounds({ *dx, *dy }) || *width < 1 || *width > 1024) {
+		LogError("registerTown: decorations[] needs x, y on the map, sprite and width");
+		return std::nullopt;
+	}
+	TownDecoration decoration;
+	decoration.position = { *dx, *dy };
+	decoration.spritePath = *sprite;
+	decoration.width = static_cast<uint16_t>(*width);
+	decoration.delay = static_cast<uint8_t>(std::clamp(t["delay"].get_or(2), 1, 255));
+	decoration.offset = { t["offsetX"].get_or(0), t["offsetY"].get_or(0) };
+	decoration.lit = t["lit"].get_or(false);
+	return decoration;
+}
+
 std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 {
 	sol::optional<int> townId = config["townId"];
@@ -212,6 +268,27 @@ std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 				continue;
 			}
 			townConfig.questPieces.push_back({ { *qx, *qy }, static_cast<uint16_t>(*piece), *quest });
+		}
+	}
+
+	if (sol::optional<int> ambient = config["ambient"]) {
+		if (*ambient < 0 || *ambient > 15)
+			LogError("registerTown: ambient must be 0 (fully lit) .. 15 (dark)");
+		else
+			townConfig.ambientLight = static_cast<uint8_t>(*ambient);
+	}
+	if (sol::optional<sol::table> lights = config["lights"]) {
+		for (const auto &kv : *lights) {
+			if (std::optional<TownLight> light = ParseTownLight(kv.second.as<sol::table>()))
+				townConfig.lights.push_back(*light);
+		}
+		if (!townConfig.lights.empty() && !townConfig.ambientLight)
+			LogWarn("registerTown: town {} has lights but no ambient: it is drawn fully lit and they show nothing", *townId);
+	}
+	if (sol::optional<sol::table> decorations = config["decorations"]) {
+		for (const auto &kv : *decorations) {
+			if (std::optional<TownDecoration> decoration = ParseTownDecoration(kv.second.as<sol::table>()))
+				townConfig.decorations.push_back(std::move(*decoration));
 		}
 	}
 
@@ -402,6 +479,13 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "  for a sector's empty tiles (default 218); a town with its own tileset names a solid blank piece of its own.\n"
 	    "Optional questPieces: array of { x, y, piece, quest }: once the quest (\"butcher\", \"skeletonking\", \"warlord\",\n"
 	    "  \"lazarus\", \"diablo\", ... or a quest id) is done, square x, y gets that piece (0-based .min entry) when the town is built.\n"
+	    "Optional ambient: 0 (fully lit) .. 15 (dark): the town is lit as a dungeon level, its light where no light reaches this.\n"
+	    "  Without it the town is drawn fully lit (as Tristram) and lights are unused.\n"
+	    "Optional lights: array of { x, y, radius, intensity?, flicker?, quest? }: radius 1..15 (the hero's is 10), intensity 1..15\n"
+	    "  (15, the default: full light on its square), flicker \"none\", \"candle\" or \"fire\", quest: lit once that quest is done.\n"
+	    "Optional decorations: array of { x, y, sprite, width, delay?, offsetX?, offsetY?, lit? }: an animated CL2 (sprite = its path\n"
+	    "  without .cl2, width = its frames' width) drawn on square x, y after its pillar, a frame every delay game ticks (2),\n"
+	    "  offset from the pillar's bottom-left; lit = drawn through the square's light (default: fully lit, as a flame).\n"
 	    "Optional npcs: array of tables { role, x, y, name?, anim?, frames?, delay?, gossip? }.\n"
 	    "  role selects the behavior: smith, healer, deadguy, tavern, storyteller, drunk, witch, barmaid, boy, cow, farmer, girl, cowfarmer.\n"
 	    "  Omitted fields fall back to Tristram's data for that role. gossip is a list of speech ids such as \"TEXT_PEPIN2\".\n"

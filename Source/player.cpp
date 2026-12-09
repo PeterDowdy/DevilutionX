@@ -36,6 +36,7 @@
 #include "help.h"
 #include "inv_iterators.hpp"
 #include "levels/tile_properties.hpp"
+#include "levels/town.h"
 #include "levels/town_data.h"
 #include "levels/trigs.h"
 #include "lighting.h"
@@ -427,8 +428,8 @@ bool DoWalk(Player &player)
 	// dPlayer is set here for backwards compatibility; without it, the player would be invisible if loaded from a vanilla save.
 	player.occupyTile(player.position.tile, false);
 
-	// Update the coordinates for lighting and vision entries for the player
-	if (leveltype != DTYPE_TOWN) {
+	// Update the coordinates for lighting and vision entries for the player (a town lit as a dungeon level moves the hero's light too)
+	if (leveltype != DTYPE_TOWN || IsTownLit()) {
 		ChangeLightXY(player.lightId, player.position.tile);
 		ChangeVisionXY(player.getId(), player.position.tile);
 	}
@@ -438,7 +439,7 @@ bool DoWalk(Player &player)
 	ClearStateVariables(player);
 
 	// Reset the "sub-tile" position of the player's light entry to 0
-	if (leveltype != DTYPE_TOWN) {
+	if (leveltype != DTYPE_TOWN || IsTownLit()) {
 		ChangeLightOffset(player.lightId, { 0, 0 });
 	}
 

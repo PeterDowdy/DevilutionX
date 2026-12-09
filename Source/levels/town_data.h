@@ -109,6 +109,49 @@ struct TownQuestPiece {
 	int8_t quest;
 };
 
+/** @brief How a town's placed light flickers (TownLight). */
+enum class TownLightFlicker : uint8_t {
+	None,
+	/** a candle or a lamp: now and then a step dimmer */
+	Candle,
+	/** an open fire: its brightness and reach move all the time */
+	Fire,
+};
+
+/**
+ * @brief A light placed in a town (TownConfig::lights): lights the squares around it as a dungeon's light does, over the town's ambient light.
+ * Level data: every client places the same lights and flickers them the same way (a function of the light and the town's game ticks), so
+ * no message of its own.
+ */
+struct TownLight {
+	Point position;
+	/** 1..15: as a dungeon light's (the hero's is 10); the light fades to dark over radius + 1 squares */
+	uint8_t radius = 5;
+	/** 1..15: 15 lights its own square fully, a dimmer light lifts the levels it reaches less */
+	uint8_t intensity = 15;
+	TownLightFlicker flicker = TownLightFlicker::None;
+	/** quest_id: the light is lit only once this quest is done (evaluated when the town is built, as questPieces); none: always */
+	std::optional<int8_t> quest;
+};
+
+/**
+ * @brief An animated sprite a town draws on a square (a fire in a hearth): the frames of a CL2 file, one after the other, drawn after the
+ * square's pillar and before what stands on it, as a level's object is. Not an object: nothing to click, nothing in the game state.
+ */
+struct TownDecoration {
+	Point position;
+	/** the CL2 file without ".cl2" (a mod's own, e.g. "levels\\risingsun\\fire"); its HD art is sprite/<path>/0.<frame>.png */
+	std::string spritePath;
+	/** the frames' width in pixels (CL2 frames don't say) */
+	uint16_t width = 64;
+	/** game ticks a frame shows (20 ticks a second) */
+	uint8_t delay = 2;
+	/** from the bottom-left of the square's pillar (as an object's sprite is placed) to the bottom-left of the frame */
+	Displacement offset = { 0, 0 };
+	/** drawn through the square's light (a lantern's metal) or fully lit (a flame: it is the light) */
+	bool lit = false;
+};
+
 /**
  * @brief Dungeon entrance / town warp trigger (see InitTownTriggers)
  */
@@ -219,6 +262,15 @@ struct TownConfig {
 	uint16_t emptyPiece = 218;
 	/** @brief Squares that take another piece once a quest is done (see TownQuestPiece). */
 	std::vector<TownQuestPiece> questPieces;
+	/**
+	 * @brief The town's light where no light reaches, 0 (fully lit, as Tristram) .. 15 (dark). Set, the town is lit as a dungeon level is:
+	 * its own lights (lights), the heroes', a portal's. Unset: drawn fully lit (dLight 0 everywhere) and its lights unused, as before.
+	 */
+	std::optional<uint8_t> ambientLight;
+	/** @brief The town's placed lights (see TownLight); used while ambientLight is set. */
+	std::vector<TownLight> lights;
+	/** @brief Animated sprites on squares (see TownDecoration). */
+	std::vector<TownDecoration> decorations;
 
 	/**
 	 * @brief Gets the spawn point for a given entry type and warp source (the dungeon level for ENTRY_TWARPUP, the
