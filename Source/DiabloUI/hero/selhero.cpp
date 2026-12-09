@@ -141,8 +141,11 @@ bool WantHeroPanels(const std::vector<HeroClass> &classes)
 	return true;
 }
 
-/** One panel: the shot (HD, under whatever the 8-bit frame draws over it), its frame, the class's name and starting stats. */
-void RenderHeroPanel(const Surface &out, Rectangle rect, std::size_t index, bool focused)
+/**
+ * One panel: the shot (HD, under whatever the 8-bit frame draws over it), its frame, the class's name and, with ``withStats``, its starting
+ * stats (the name entry shows them beside the name field instead).
+ */
+void RenderHeroPanel(const Surface &out, Rectangle rect, std::size_t index, bool focused, bool withStats = true)
 {
 	FillRect(out, rect.position.x, rect.position.y, rect.size.width, rect.size.height, 0);
 	hd::PackImageOptions options;
@@ -152,12 +155,14 @@ void RenderHeroPanel(const Surface &out, Rectangle rect, std::size_t index, bool
 	UnsafeDrawBorder2px(out, rect, focused ? PanelFocusColor : PanelColor);
 
 	const Rectangle band = heropanels::TextBand(rect);
-	const Rectangle nameRect { band.position, { band.size.width, 33 } };
+	// without the stats, the name sits in the middle of the band
+	const Rectangle nameRect { { band.position.x, band.position.y + (withStats ? 0 : (band.size.height - 33) / 2) }, { band.size.width, 33 } };
 	const PlayerData &playerData = GetPlayerDataForClass(HeroPanelClasses[index]);
 	DrawString(out, _(playerData.className), nameRect,
 	    { .flags = UiFlags::AlignCenter | UiFlags::FontSize30 | (focused ? UiFlags::ColorUiGold : UiFlags::ColorUiSilver), .spacing = 3 });
 	if (focused)
 		DrawSelector(MakeSdlRect(nameRect.position.x, nameRect.position.y, nameRect.size.width, nameRect.size.height));
+	if (!withStats) return;
 
 	const _uidefaultstats &stats = HeroPanelStats[index];
 	const std::string_view labels[] = { _("Strength"), _("Magic"), _("Dexterity"), _("Vitality") };
@@ -178,7 +183,7 @@ void RenderHeroPanels()
 	SDL_FillSurfaceRect(DiabloUiSurface(), nullptr, 0);
 	const Surface out(DiabloUiSurface());
 	if (HeroPanelsNameStep) {
-		RenderHeroPanel(out, HeroPanelNameLayout.panel, HeroPanelChosen, true);
+		RenderHeroPanel(out, HeroPanelNameLayout.panel, HeroPanelChosen, true, /*withStats=*/false);
 		// the chosen class's starting stats under the name field
 		const _uidefaultstats &stats = HeroPanelStats[HeroPanelChosen];
 		const std::string_view labels[] = { _("Strength:"), _("Magic:"), _("Dexterity:"), _("Vitality:") };
