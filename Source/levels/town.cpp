@@ -586,7 +586,13 @@ void InitTownLighting(lvl_entry lvldir)
 	// the light's colour: the first inside's that names one (the light tables are the level's, all of them)
 	static std::array<std::array<uint16_t, 3>, NumLightingLevels> tint;
 	bool tinted = false;
+	if (config->tint.has_value()) {
+		tint = TownLightTint(*config->tint);
+		tinted = true;
+	}
 	for (const TownInterior &interior : config->interiors) {
+		if (tinted)
+			break;
 		if (interior.tint.has_value()) {
 			tint = TownLightTint(*interior.tint);
 			tinted = true;

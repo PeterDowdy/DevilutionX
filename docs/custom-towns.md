@@ -128,8 +128,8 @@ give the floor, walls, tables and bar, their solidity the paths, the NPCs and it
   a dungeon level is (`IsTownLit`): its `lights` (added to the town's) and the heroes' own light only ever lift light, so outside nothing
   changes. `tint = { r, g, b }` is the colour of the inside's light (firelight): the light tables take each colour to the nearest one of
   it darkened in that colour (none on a fully lit square, all of it from level 3), and the HD layer lays the same tint over its
-  achromatic grades (`hd::SetLightTint`), so a dim room reads warm instead of grey. The light tables are the level's: the first
-  interior's tint is the town's.
+  achromatic grades (`hd::SetLightTint`), so a dim room reads warm instead of grey. The light tables are the level's: the town's own
+  `tint` (register's, for a lit town of its own such as the example's loft), else the first interior's, is the level's.
 * **Pieces of its own, added after the town's.** `towns.setAssets(0, { added = { cel, min, sol, til, firstPiece, firstMegaTile } })`
   appends a mod's pieces to the town's own at load, so the mod ships only what it adds (never the game's tiles): the `.cel` holds its
   frames, the `.min` its pieces with frame numbers 1.. into that `.cel` (the engine moves them after the town's frames; a level may now

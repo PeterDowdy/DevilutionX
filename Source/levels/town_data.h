@@ -336,6 +336,8 @@ struct TownConfig {
 	 * its own lights (lights), the heroes', a portal's. Unset: drawn fully lit (dLight 0 everywhere) and its lights unused, as before.
 	 */
 	std::optional<uint8_t> ambientLight;
+	/** @brief The colour of the town's light (as TownInterior::tint: firelight), applied as its squares get darker; unset: neutral. */
+	std::optional<std::array<uint8_t, 3>> tint;
 	/** @brief The town's placed lights (see TownLight); used while ambientLight is set. */
 	std::vector<TownLight> lights;
 	/** @brief Animated sprites on squares (see TownDecoration). */

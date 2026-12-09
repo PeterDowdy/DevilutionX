@@ -341,6 +341,10 @@ std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 		else
 			townConfig.ambientLight = static_cast<uint8_t>(*ambient);
 	}
+	if (sol::optional<sol::table> tint = config["tint"]) {
+		const auto channel = [&](int i) { return static_cast<uint8_t>(std::clamp((*tint)[i].get_or(255), 0, 255)); };
+		townConfig.tint = std::array<uint8_t, 3> { channel(1), channel(2), channel(3) };
+	}
 	if (sol::optional<sol::table> lights = config["lights"]) {
 		for (const auto &kv : *lights) {
 			if (std::optional<TownLight> light = ParseTownLight(kv.second.as<sol::table>()))
@@ -625,6 +629,7 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "  \"lazarus\", \"diablo\", ... or a quest id) is done, square x, y gets that piece (0-based .min entry) when the town is built.\n"
 	    "Optional ambient: 0 (fully lit) .. 15 (dark): the town is lit as a dungeon level, its light where no light reaches this.\n"
 	    "  Without it the town is drawn fully lit (as Tristram) and lights are unused.\n"
+	    "Optional tint: { r, g, b }, the colour of the town's light (firelight), given to its squares as they get darker.\n"
 	    "Optional lights: array of { x, y, radius, intensity?, flicker?, quest? }: radius 1..15 (the hero's is 10), intensity 1..15\n"
 	    "  (15, the default: full light on its square), flicker \"none\", \"candle\" or \"fire\", quest: lit once that quest is done.\n"
 	    "Optional decorations: array of { x, y, sprite, width, delay?, offsetX?, offsetY?, lit? }: an animated CL2 (sprite = its path\n"

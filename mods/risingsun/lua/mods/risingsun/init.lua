@@ -118,7 +118,9 @@ towns.register({
   },
   portals = { { x = 35, y = 30 }, { x = 36, y = 30 }, { x = 35, y = 35 }, { x = 36, y = 35 } },
   -- 0 = fully lit .. 15 = dark
-  ambient = 11,
+  ambient = 10,
+  -- lantern and candle light: the dark takes this colour
+  tint = { 255, 196, 140 },
   lights = {
     { x = 33, y = 36, radius = 5, intensity = 12, flicker = "candle" },  -- the lantern on the crate by the hatch
     { x = 33, y = 30, radius = 3, intensity = 9, flicker = "candle" },   -- the candle stub by the bed
