@@ -755,6 +755,8 @@ void LoadNormalMap(const std::string &file, HdImage &img)
 		const auto *src = static_cast<const uint8_t *>(rgba->pixels);
 		for (int y = 0; y < img.h; ++y)
 			std::memcpy(&img.normalRgba[static_cast<size_t>(y) * img.w * 4], src + static_cast<size_t>(y) * rgba->pitch, static_cast<size_t>(img.w) * 4);
+	} else {
+		LogWarn("HD: ignoring normal map {} ({}x{} does not match albedo {}x{})", normalFile, rgba->w, rgba->h, img.w, img.h);
 	}
 	SDL_FreeSurface(rgba);
 }
@@ -4309,6 +4311,8 @@ void Init()
 			words >> held;
 		} else if (kind == "pairs") {
 			words >> pairs;
+		} else if (!kind.empty() && kind[0] != '#') {
+			LogWarn("HD: ignoring unknown hd.txt directive '{}'", kind);
 		}
 	}
 	Scale = std::clamp(Scale, 1, 8);
