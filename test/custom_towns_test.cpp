@@ -275,6 +275,7 @@ protected:
 		paths::SetPrefPath(dir);
 		paths::SetConfigPath(dir);
 		LoadOptions();
+		BuiltInTownAdditions = false; // Tristram as built in 1997; the Rising Sun's tests run its script themselves
 		LuaInitialize();
 		Players.resize(1);
 		MyPlayerId = 0;
@@ -304,6 +305,7 @@ protected:
 			GetTownRegistry().ResetModTowns();
 			GetTownRegistry().SetCurrentTown(TristramTownId);
 			LuaShutdown();
+			BuiltInTownAdditions = true;
 			std::filesystem::remove_all(dir);
 		}
 	}
@@ -428,7 +430,7 @@ TEST(CustomTownLights, DimmerLightLiftsLevelsLess)
 TEST_F(CustomTownSaves, RisingSunLightsItsInsideAndTristramStaysFullyLit)
 {
 	sol::environment sandbox = CreateLuaSandbox();
-	const sol::protected_function_result result = GetLuaState().safe_script_file(DEVILUTIONX_RISINGSUN_DIR "/lua/mods/risingsun/init.lua", sandbox);
+	const sol::protected_function_result result = GetLuaState().safe_script_file(DEVILUTIONX_RISINGSUN_DIR "/lua/devilutionx/risingsun.lua", sandbox);
 	ASSERT_TRUE(result.valid());
 	EXPECT_FALSE(GetTownRegistry().HasTown(1)) << "the separate room is retired";
 	EXPECT_FALSE(GetTownRegistry().HasTown(2)) << "the loft is not built yet";
@@ -820,12 +822,8 @@ TEST(RisingSunMod, OgdenLeanSpriteIsAWholeCel)
  */
 TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 {
-	std::filesystem::create_directories(dir + "mods");
-	std::filesystem::create_directory_symlink(DEVILUTIONX_RISINGSUN_DIR, dir + "mods/risingsun");
-	const std::array<std::string_view, 1> mods { "risingsun" };
-	LoadModArchives(mods);
 	sol::environment sandbox = CreateLuaSandbox();
-	ASSERT_TRUE(GetLuaState().safe_script_file(DEVILUTIONX_RISINGSUN_DIR "/lua/mods/risingsun/init.lua", sandbox).valid());
+	ASSERT_TRUE(GetLuaState().safe_script_file(DEVILUTIONX_RISINGSUN_DIR "/lua/devilutionx/risingsun.lua", sandbox).valid());
 	ASSERT_TRUE(LoadGame(true).has_value());
 	FreeGameMem();
 	GetTownRegistry().SetCurrentTown(TristramTownId);
@@ -970,13 +968,14 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 TEST(RisingSunMod, OgdenLeansAtHisBarInTristram)
 {
 	LoadCoreArchives();
+	BuiltInTownAdditions = false; // (the script runs below, once)
 	LuaInitialize();
 	GetTownRegistry().ResetModTowns();
 	InitializeTristram();
 	LoadTownerData();
 	const std::vector<TownerDataEntry> tristramBefore = ResolveTownerEntries(&GetTownRegistry().GetTown(TristramTownId));
 
-	std::ifstream in(DEVILUTIONX_RISINGSUN_DIR "/lua/mods/risingsun/init.lua", std::ios::binary);
+	std::ifstream in(DEVILUTIONX_RISINGSUN_DIR "/lua/devilutionx/risingsun.lua", std::ios::binary);
 	const std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 	ASSERT_FALSE(src.empty());
 	SafeCallResult(GetLuaState().safe_script(src, CreateLuaSandbox()), /*optional=*/false);
@@ -1016,6 +1015,27 @@ TEST(RisingSunMod, OgdenLeansAtHisBarInTristram)
 	}
 	gbIsHellfire = false;
 
+	GetTownRegistry().ResetModTowns();
+	InitializeTristram();
+	LuaShutdown();
+	BuiltInTownAdditions = true;
+}
+
+/** The Rising Sun is part of the game: every (re)load of the mods builds it into Tristram, whatever mods are on. */
+TEST(RisingSunMod, TheGameAlwaysBuildsTheTavernIntoTristram)
+{
+	LoadCoreArchives();
+	ASSERT_TRUE(BuiltInTownAdditions);
+	LuaInitialize();
+	InitializeTristram(); // as every game does
+	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+	ASSERT_EQ(tristram.interiors.size(), 1U);
+	EXPECT_EQ(tristram.interiors[0].name, "The Rising Sun");
+	ASSERT_TRUE(tristram.assets.added.has_value());
+	EXPECT_EQ(tristram.assets.added->firstPiece, 1258);
+	LuaReloadActiveMods(); // (the mods' list changed): once again, not twice
+	InitializeTristram();
+	EXPECT_EQ(GetTownRegistry().GetTown(TristramTownId).interiors.size(), 1U);
 	GetTownRegistry().ResetModTowns();
 	InitializeTristram();
 	LuaShutdown();
