@@ -8,8 +8,8 @@
 #include <string>
 #include <utility>
 
-#include "engine/load_cl2.hpp"
 #include "engine/light_tables.hpp"
+#include "engine/load_cl2.hpp"
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
 #include "engine/render/hd.hpp"

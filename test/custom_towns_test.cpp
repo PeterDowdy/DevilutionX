@@ -469,7 +469,8 @@ TEST_F(CustomTownSaves, BadLightsAreLeftOut)
 			{ x = 43, y = 40, radius = 4, quest = "nakrul" },
 			{ x = 44, y = 40, radius = 5, intensity = 30, flicker = "fire", quest = "butcher" },
 		}, decorations = { { x = 40, y = 40, sprite = "a\b" }, { x = 40, y = 40, sprite = "a\b", width = 64, lit = true } } })
-	)", sandbox);
+	)",
+	    sandbox);
 	ASSERT_TRUE(result.valid());
 	const TownConfig &town = GetTownRegistry().GetTown(3);
 	EXPECT_EQ(town.ambientLight, std::optional<uint8_t>(9));
