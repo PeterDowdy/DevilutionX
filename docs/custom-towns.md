@@ -4,16 +4,17 @@ A mod can add town maps of its own (a second village, a building's interior) and
 walk-over transitions. Tristram stays the default: with no mod that registers a town, the game is the 1997 game (same map, same
 triggers, same saves).
 
-The example is `mods/risingsun`: Ogden's tavern, the Rising Sun, as an interior. Standing in its doorway in Tristram takes the
-hero inside; the street door inside (the room's only door) takes them back out to the same spot. The room is a long, candle-lit
-hall from the street door to a large fireplace, with two long low tables down it and a 2-square aisle between them, and a small
-wing with Ogden's bar (Ogden stands behind its end) and a ladder up to a hatch (no upper floor yet: its link is in `init.lua`,
-commented out). A trophy wall on the hall's west wall shows a boss's trophy once its quest is done (`questPieces`: the Butcher's
-Cleaver, King Leoric's sword and crown, the Warlord of Blood's blade, Lazarus' staff, Diablo's horn).
+The example is `mods/risingsun`: Ogden's tavern, the Rising Sun, built into Tristram as an interior (see "A building inside a town"
+below): a long, candle-lit hall from the street door to a large fireplace, with two long low tables down it and a 2-square aisle
+between them, and a small wing with Ogden's short bar (Ogden leans on its end) and a ladder (only drawn for now: the loft above is not
+built). A trophy wall on the hall's west wall shows a boss's trophy once its quest is done (`questPieces`: the Butcher's Cleaver, King
+Leoric's sword and crown, the Warlord of Blood's blade, Lazarus' staff, Diablo's horn). Its roof fades away for a player whose hero
+walks in. The example registers no town of its own; the rest of this page describes towns of their own all the same.
 
-A town can be dark and lit by the engine, as a dungeon level is (see "Light" below): the example's hall has an ambient light of 10,
-a flickering fire, ten pairs of candles on the tables, a lantern on the bar and a sconce, an animated fire in the hearth, and the
-heroes carry their own light in. Tristram (and any town without `ambient`) is drawn fully lit, exactly as before.
+A town, or a building's inside, can be dark and lit by the engine, as a dungeon level is (see "Light" below): the example's hall has
+an ambient light of 12, a flickering fire, ten pairs of candles on the tables, a lantern on the bar and a sconce, an animated fire in
+the hearth, and the heroes carry their own light in. Tristram (and any town without `ambient`) is drawn fully lit, exactly as before;
+Tristram (and any town without `ambient`) is drawn fully lit, exactly as before.
 
 ## How it fits together
 
@@ -100,15 +101,15 @@ the light list and stay at `dLight` 0.
 * `quest`: a light that is lit once a quest is done (as `questPieces`, evaluated when the town is built).
 * **HD**: the pack's pillars are graded by their light level as a dungeon's are (`hd.hpp`, "Shading"); a dark town's art is best
   rendered under an even, neutral light (no light baked in), so the engine's lights do the lighting. The example's art is
-  (`work/tavern3d/build_tavern.py --light neutral`).
+  (`work/tavern3d/build_tavern.py --light neutral` in the remaster repo).
 
 **Decorations** are animated sprites on squares, drawn after the square's pillar and before what stands on it (as a level's object is),
 not objects: nothing to click, nothing in the game state. `sprite` is a CL2 file without `.cl2` (the frames one after the other, `delay`
 game ticks each, 2 by default; 20 ticks a second), `width` its frames' width, `offsetX`/`offsetY` from the bottom-left of the square's
 pillar to the frame's bottom-left; `lit = true` draws it through the square's light, else fully lit (a flame is the light). Its HD art
-is `sprite/<path>/0.<frame>.png` (e.g. `sprite/levels/risingsun/fire/0.0.png`) with an `image ... town.pal` line, as any sprite's.
-The example's fire is 12 frames of 96 x 112 anchored on square 36, 26 (`work/tavern3d/build_tavern.py --fire-frames 12` renders the
-flame cards alone, the room as a holdout; `fire_sprite.py` makes `fire.cl2` and the HD frames).
+is `sprite/<path>/0.<frame>.png` (e.g. `sprite/levels/risingsun/firetown/0.0.png`) with an `image ... town.pal` line, as any sprite's.
+The example's fire is 12 frames of 96 x 112 anchored on square 54, 50 (`work/tavern3d/build_tavern.py --fire-frames 12` renders the
+flame cards alone, the room as a holdout; `fire_sprite.py` makes `firetown.cl2`, in town.pal's colours, and the HD frames).
 
 ## A building inside a town (interiors)
 
@@ -129,7 +130,7 @@ give the floor, walls, tables and bar, their solidity the paths, the NPCs and it
   changes. `tint = { r, g, b }` is the colour of the inside's light (firelight): the light tables take each colour to the nearest one of
   it darkened in that colour (none on a fully lit square, all of it from level 3), and the HD layer lays the same tint over its
   achromatic grades (`hd::SetLightTint`), so a dim room reads warm instead of grey. The light tables are the level's: the town's own
-  `tint` (register's, for a lit town of its own such as the example's loft), else the first interior's, is the level's.
+  `tint` (register's, for a lit town of its own), else the first interior's, is the level's.
 * **Pieces of its own, added after the town's.** `towns.setAssets(0, { added = { cel, min, sol, til, firstPiece, firstMegaTile } })`
   appends a mod's pieces to the town's own at load, so the mod ships only what it adds (never the game's tiles): the `.cel` holds its
   frames, the `.min` its pieces with frame numbers 1.. into that `.cel` (the engine moves them after the town's frames; a level may now
@@ -145,12 +146,14 @@ give the floor, walls, tables and bar, their solidity the paths, the NPCs and it
 
 The example: `mods/risingsun` builds the tavern in Tristram, its door facing the town square at 53, 65 (hall 51..56 x 50..65, the bar wing
 48..50 x 58..61), Ogden leaning on his bar at 49, 58 (drawn with 49, 59), the fire, candles, lantern and sconce, the trophy wall, the
-ladder at 48, 60. Its tiles are made by `work/tavern3d/tristram_tileset.py` in the remaster repo (the v2 room's renders moved by +18, +24
-and quantised to town.pal, the closed building from the 3D town). The older separate room (town 1) stays registered, unlinked.
+ladder at 48, 60 (only drawn). Its tiles are made by `work/tavern3d/tristram_tileset.py` in the remaster repo (the v2 room's renders
+moved by +18, +24 and quantised to town.pal, the closed building from the 3D town). Saves from earlier versions of the example that
+stand in its retired towns (1, the tavern as a map of its own; 2, a loft) load in Tristram at the tavern's door: a save in a town no
+mod registers any more loads at Tristram's town-switch arrival from that town (`towns.addEntry(0, { type = "townswitch", fromTown, ... })`).
 
 ## Tileset files of a town of its own
 
-A town with its own look ships the four tile files and a `.dun` (the example's are in `mods/risingsun/levels/risingsun/`):
+A town with its own look ships the four tile files and a `.dun`:
 
 * `.cel`: level CEL; frames are 32x32 blocks (type 0 raw, type 1 transparent RLE, rows bottom-up; types 2-5 as Diablo's).
 * `.min`: `microTileLen` 16-bit words per piece (16 = 2 columns x 8 rows of 32 px: a 64 x 256 pillar), top row first, left block
@@ -159,15 +162,15 @@ A town with its own look ships the four tile files and a `.dun` (the example's a
 * `.sol`: one byte per piece (1 solid, 2 blocks light, 4 blocks missiles, 8 transparent...).
 * `.dun`: width, height, then width x height 1-based megatile numbers (0 = empty -> `emptyPiece`).
 
-The palette is `assets.palette` (Tristram's `levels\towndata\town.pal` unless set). The example's tiles are made by
-`work/tavern3d/` in the remaster repo (a Blender scene rendered with Diablo's camera, cut into pillars, quantised to town.pal).
+The palette is `assets.palette` (Tristram's `levels\towndata\town.pal` unless set). Such tiles can be made as the example's are, by
+`work/tavern3d/` in the remaster repo (a Blender scene rendered with Diablo's camera, cut into pillars, quantised to a palette).
 
 ## HD art (HD layer, `Source/engine/render/hd.hpp`)
 
 A town's pillars are `tile/<hdTileset>/<piece>.png` in the pack (scale x 64 wide, scale x 256 tall for 8-row pillars), with
 `image tile/<hdTileset>/<piece>.png palettes/levels/towndata/town.pal` lines in hd.txt; props are `prop/<hdTileset>/...` and
 `tileperiod`/`tilehash`/`propfloor` lines name the tileset the same way. `hdTileset` defaults to `town`/`hftown` (Tristram's art)
-while the town uses Tristram's pieces, else `town<id>`. The example's key is `tavern`: `tile/tavern/1.png` .. `tile/tavern/108.png`.
+while the town uses Tristram's pieces, else `town<id>`. The example's pieces, added after Tristram's, are `tile/town/1258.png` on.
 
 ## Saves
 
@@ -193,4 +196,4 @@ while the town uses Tristram's pieces, else `town<id>`. The example's key is `ta
   the build makes it, as it makes `mods/hf.mpq`: `<build>/mods/risingsun.mpq` (`CMake/Mods.cmake`; the example is not built in: the game
   lists it only once it is in that mods folder). Without smpq:
   `cd mods/risingsun && smpq -A -M 1 -C BZIP2 -c ../../risingsun.mpq manifest.ini lua/mods/risingsun/init.lua levels/risingsun/*`
-  (`tavern.*`, `tavern_add.*`, `tavern_town.dun`, `tavern_roof.dun`, `automap.dun` and the fires' `fire.cl2`, `firetown.cl2`).
+  (`tavern_add.*`, `tavern_town.dun`, `tavern_roof.dun`, `automap.dun` and the fire's `firetown.cl2`).

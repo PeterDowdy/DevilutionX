@@ -2560,8 +2560,8 @@ std::expected<void, std::string> LoadGame(bool firstflag)
 	leveltype = static_cast<dungeon_type>(file.NextBE<uint32_t>());
 	if (!setlevel)
 		leveltype = GetLevelType(currlevel);
-	const int viewX = file.NextBE<int32_t>();
-	const int viewY = file.NextBE<int32_t>();
+	int viewX = file.NextBE<int32_t>();
+	int viewY = file.NextBE<int32_t>();
 	invflag = file.NextBool8();
 	CharFlag = file.NextBool8();
 	const int tmpNummonsters = file.NextBE<int32_t>();
@@ -2588,8 +2588,16 @@ std::expected<void, std::string> LoadGame(bool firstflag)
 	if (GetTownRegistry().HasTown(myPlayer._pCurrentTownId)) {
 		GetTownRegistry().SetCurrentTown(myPlayer._pCurrentTownId);
 	} else {
-		if (myPlayer._pCurrentTownId != TristramTownId)
+		if (myPlayer._pCurrentTownId != TristramTownId) {
 			LogWarn("LoadGame: unknown town id {}, defaulting to Tristram", myPlayer._pCurrentTownId);
+			// saved standing in that town (a mod's town, gone now): in Tristram where its way from that town arrives (its town-switch entry)
+			if (myPlayer.isOnLevel(0) && GetTownRegistry().HasTown(TristramTownId)) {
+				const Point arrival = GetTownRegistry().GetTown(TristramTownId).GetEntryPoint(ENTRY_TOWNSWITCH, myPlayer._pCurrentTownId);
+				myPlayer.position.tile = myPlayer.position.future = myPlayer.position.old = arrival;
+				viewX = arrival.x;
+				viewY = arrival.y;
+			}
+		}
 		GetTownRegistry().SetCurrentTown(TristramTownId);
 		myPlayer._pCurrentTownId = TristramTownId;
 	}

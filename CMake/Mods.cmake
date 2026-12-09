@@ -82,13 +82,6 @@ set(risingsun_mod
   manifest.ini
   lua/mods/risingsun/init.lua
   towners/twnf/twnflean.cel
-  levels/risingsun/tavern.cel
-  levels/risingsun/tavern.dun
-  levels/risingsun/tavern.min
-  levels/risingsun/tavern.sol
-  levels/risingsun/tavern.til
-  levels/risingsun/fire.cl2
-  levels/risingsun/tavern.pal
   levels/risingsun/tavern_add.cel
   levels/risingsun/tavern_add.min
   levels/risingsun/tavern_add.sol
@@ -96,13 +89,7 @@ set(risingsun_mod
   levels/risingsun/tavern_town.dun
   levels/risingsun/tavern_roof.dun
   levels/risingsun/firetown.cl2
-  levels/risingsun/automap.dun
-  levels/risingsun/loft.cel
-  levels/risingsun/loft.dun
-  levels/risingsun/loft.min
-  levels/risingsun/loft.pal
-  levels/risingsun/loft.sol
-  levels/risingsun/loft.til)
+  levels/risingsun/automap.dun)
 
 if(BUILD_ASSETS_MPQ)
   set(RISINGSUN_MPQ "${DEVILUTIONX_MODS_OUTPUT_DIRECTORY}/risingsun.mpq")
