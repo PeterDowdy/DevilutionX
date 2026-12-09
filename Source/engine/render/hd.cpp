@@ -250,7 +250,7 @@ std::atomic<uint32_t> LevelSwitchView { 0 };
 bool CropArt = true;    ///< DEVILUTIONX_HD_CROP=0: every row of an image kept, the clear ones too (CropRows)
 bool IndexedArt = true; ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
 size_t BudgetBytes = 0; ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
-constexpr size_t DefaultBudgetMb = 4096;
+constexpr size_t DefaultBudgetMb = 8192; ///< 8 GB (was 4 GB; with monster looks caves level 11 holds 4.16 GB)
 constexpr uint32_t IdlePresents = 600; ///< how long an image must go undrawn before the budget lets go of it
 std::atomic<uint32_t> UseClock { 0 };  ///< counts presents: HdImage::lastUse
 /**
