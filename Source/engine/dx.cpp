@@ -126,7 +126,6 @@ void dx_init()
 {
 	hd::SetPackPath(GetOptions().Graphics.hdPack, paths::ConfigPath());
 	hd::Init();
-	hd::SetHeroArt(static_cast<hd::HeroArt>(*GetOptions().Graphics.heroArt));
 #ifndef USE_SDL1
 	SDL_RaiseWindow(ghMainWnd);
 	SDL_ShowWindow(ghMainWnd);
