@@ -134,6 +134,45 @@ TEST(HeroPanelsTest, TextBandSitsAtThePanelsFoot)
 	EXPECT_GT(band.position.y, panel.position.y + panel.size.height * 2 / 3) << "under the hero's feet";
 }
 
+TEST(HeroPanelsTest, StatCellsAreAsWideAsTheirText)
+{
+	// A panel of a 480-high screen: "Dexterity 20" (about 70 px) didn't fit half the band and lost its last digit
+	for (const Size screen : Screens) {
+		SCOPED_TRACE(testing::Message() << screen.width << "x" << screen.height);
+		const auto layout = LayOut(screen, 3);
+		ASSERT_FALSE(layout.panels.empty());
+		const Rectangle band = heropanels::TextBand(layout.panels[0]);
+		const std::array<int, 4> widths { 66, 52, 72, 61 };
+		const auto cells = heropanels::StatCells(band, 100, 14, widths);
+		for (int i = 0; i < 4; ++i) {
+			EXPECT_GE(cells[i].size.width, widths[i]) << i;
+			EXPECT_EQ(cells[i].size.height, 14) << i;
+			EXPECT_GE(cells[i].position.x, band.position.x) << i;
+			EXPECT_LE(cells[i].position.x + cells[i].size.width, band.position.x + band.size.width) << i;
+		}
+		EXPECT_EQ(cells[0].position.x, cells[2].position.x) << "columns";
+		EXPECT_EQ(cells[1].position.x, cells[3].position.x) << "columns";
+		EXPECT_LE(cells[0].position.x + cells[0].size.width, cells[1].position.x) << "the columns don't overlap";
+		EXPECT_EQ(cells[0].position.y, 100);
+		EXPECT_EQ(cells[2].position.y, 114);
+	}
+}
+
+TEST(HeroPanelsTest, StatCellsShareTheBandWhenTheTextCantFit)
+{
+	// (a 640 x 480 screen's panels: the text is squeezed into each column's share, the columns still apart)
+	const Rectangle band { { 10, 0 }, { 100, 64 } };
+	const auto cells = heropanels::StatCells(band, 0, 14, { 70, 60, 40, 40 });
+	EXPECT_EQ(cells[0].position.x, 10);
+	EXPECT_EQ(cells[0].size.width, 51); // the columns' widest texts, 70 and 60, share 100 - StatMinGap: 96 * 70 / 130
+	EXPECT_EQ(cells[1].position.x, 10 + 51 + heropanels::StatMinGap);
+	EXPECT_EQ(cells[1].size.width, 45);
+	// with room to spare, the two columns are centred with a gap of StatGap
+	const auto roomy = heropanels::StatCells(band, 0, 14, { 30, 20, 30, 20 });
+	EXPECT_EQ(roomy[1].position.x - (roomy[0].position.x + roomy[0].size.width), heropanels::StatGap);
+	EXPECT_EQ(roomy[0].position.x - band.position.x, band.position.x + band.size.width - (roomy[1].position.x + roomy[1].size.width));
+}
+
 TEST(HeroPanelsTest, NameEntryKeepsTheChosenPanelBesideTheField)
 {
 	for (const Size screen : Screens) {

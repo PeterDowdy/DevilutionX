@@ -81,6 +81,27 @@ Rectangle TextBand(Rectangle panel)
 	return { { panel.position.x + inset, panel.position.y + panel.size.height - band - inset }, { std::max(0, panel.size.width - 2 * inset), band } };
 }
 
+std::array<Rectangle, 4> StatCells(Rectangle band, int top, int rowHeight, const std::array<int, 4> &widths)
+{
+	int left = std::max(widths[0], widths[2]);
+	int right = std::max(widths[1], widths[3]);
+	int gap = std::clamp(band.size.width - left - right, StatMinGap, StatGap);
+	if (left + right + gap > band.size.width) { // (too narrow: each column its share of the band, its text squeezed into it)
+		const int room = std::max(0, band.size.width - gap);
+		const int total = std::max(1, left + right);
+		left = room * left / total;
+		right = room - left;
+	}
+	const int x0 = band.position.x + (band.size.width - left - gap - right) / 2;
+	const int x1 = x0 + left + gap;
+	return { {
+		{ { x0, top }, { left, rowHeight } },
+		{ { x1, top }, { right, rowHeight } },
+		{ { x0, top + rowHeight }, { left, rowHeight } },
+		{ { x1, top + rowHeight }, { right, rowHeight } },
+	} };
+}
+
 std::string HeroShotPath(std::string_view classKey)
 {
 	return std::string("ui/heroselect/") + std::string(classKey) + ".png";

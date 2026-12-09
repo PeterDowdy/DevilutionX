@@ -6,6 +6,7 @@
  * Pure functions of the screen size, so tests can check them for any window (hero_panels_test).
  */
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -50,6 +51,20 @@ std::size_t MoveFocus(std::size_t current, int delta, std::size_t count, bool wr
 
 /** The text band at the bottom of ``panel`` (inset from its frame): class name above, stats below. */
 Rectangle TextBand(Rectangle panel);
+
+/**
+ * Where a panel's four starting stats go under its class name (strength, magic in the first row; dexterity, vitality in the second), from the
+ * width of each one's text (``widths``, screen pixels, in that order): two columns, each as wide as its widest text, side by side with a gap
+ * of StatMinGap to StatGap and centred in ``band``, rows ``rowHeight`` apart from ``top``. A cell is never narrower than its text unless the
+ * band can't hold both columns and the smallest gap; then each column gets its share of the band (the caller squeezes the text's spacing).
+ * Two halves of the band cut "Dexterity 20" to "Dexterity 2" on panels of a 480-high screen: the text wrapped and its second line fell
+ * outside the cell.
+ */
+std::array<Rectangle, 4> StatCells(Rectangle band, int top, int rowHeight, const std::array<int, 4> &widths);
+
+/** Most and least space between the two columns of StatCells. */
+inline constexpr int StatGap = 12;
+inline constexpr int StatMinGap = 4;
 
 /** The pack path of a class's hero shot ("warrior" -> "ui/heroselect/warrior.png"). */
 std::string HeroShotPath(std::string_view classKey);
