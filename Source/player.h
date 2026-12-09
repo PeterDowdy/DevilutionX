@@ -370,6 +370,8 @@ public:
 	uint8_t pDungMsgs2;
 	bool pOriginalCathedral;
 	uint8_t pDiabloKillLevel;
+	/** @brief Town id of the current town (matches TownConfig::townId; 0 = Tristram) */
+	uint8_t _pCurrentTownId;
 	uint16_t wReflections;
 	ItemSpecialEffectHf pDamAcFlags;
 	/** @brief Remaining game ticks before the block animation can play again. */
@@ -873,13 +875,8 @@ public:
 
 	[[nodiscard]] uint32_t getNextExperienceThreshold() const;
 
-	/** @brief Checks if the player is on the same level as the local player (MyPlayer). */
-	bool isOnActiveLevel() const
-	{
-		if (setlevel)
-			return isOnLevel(setlvlnum);
-		return isOnLevel(currlevel);
-	}
+	/** @brief Checks if the player is on the same level as the local player (MyPlayer); in town, also in the same town. */
+	bool isOnActiveLevel() const;
 
 	/** @brief Checks if the player is on the corresponding level. */
 	bool isOnLevel(uint8_t level) const

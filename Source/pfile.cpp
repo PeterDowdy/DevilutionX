@@ -27,6 +27,7 @@
 #include "engine/render/primitive_render.hpp"
 #include "game_mode.hpp"
 #include "hd_showcase.h"
+#include "levels/town_data.h"
 #include "loadsave.h"
 #include "menu.h"
 #include "mods/mod_identity.h"
@@ -115,6 +116,10 @@ bool GetSaveNames(uint8_t index, std::string_view prefix, char *out)
 	else if (index < giNumberOfLevels * 2) {
 		index -= giNumberOfLevels;
 		suf = 's';
+	} else if (index < giNumberOfLevels * 2 + MaxTownId) {
+		// The towns other than Tristram ("tempt01".."tempt99", loadsave.cpp GetLevelNames)
+		index = index - giNumberOfLevels * 2 + 1;
+		suf = 't';
 	} else {
 		return false;
 	}
@@ -234,11 +239,11 @@ bool GetFileName(uint8_t lvl, char *dst)
 	if (GetPermSaveNames(lvl, dst)) {
 		return true;
 	}
-	if (lvl == giNumberOfLevels * 2) {
+	if (lvl == giNumberOfLevels * 2 + MaxTownId) {
 		memcpy(dst, "game", 5);
 		return true;
 	}
-	if (lvl == giNumberOfLevels * 2 + 1) {
+	if (lvl == giNumberOfLevels * 2 + MaxTownId + 1) {
 		memcpy(dst, "hero", 5);
 		return true;
 	}

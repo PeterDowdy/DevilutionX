@@ -30,11 +30,13 @@
 #include "engine/backbuffer_state.hpp"
 #include "engine/displacement.hpp"
 #include "engine/dx.h"
+#include "engine/palette.h"
 #include "engine/player_colors.hpp"
 #include "engine/point.hpp"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/dun_render.hpp"
 #include "engine/render/hd.hpp"
+#include "engine/render/hd_perf.hpp"
 #include "engine/render/light_render.hpp"
 #include "engine/render/text_render.hpp"
 #include "engine/trn.hpp"
@@ -58,7 +60,6 @@
 #include "panels/charpanel.hpp"
 #include "panels/console.hpp"
 #include "panels/partypanel.hpp"
-#include "score/score.h"
 #include "panels/quest_log.hpp"
 #include "panels/spell_list.hpp"
 #include "plrmsg.h"
@@ -69,6 +70,7 @@
 #include "qol/stash.h"
 #include "qol/visual_store.h"
 #include "qol/xpbar.h"
+#include "score/score.h"
 #include "stores.h"
 #include "towners.h"
 #include "utils/attributes.h"
@@ -560,6 +562,7 @@ static void DrawDungeon(const Surface & /*out*/, const Lightmap & /*lightmap*/, 
 void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, Point targetBufferPosition, int lightTableIndex)
 {
 	const uint16_t levelPieceId = dPiece[tilePosition.x][tilePosition.y];
+	if (levelPieceId >= MAXTILES) return;
 	if (hd::HasProps() && hd::PropFloorOnly(levelPieceId)) return; // what stands on it is the HD pack's props (DrawHdProps); its floor is drawn with the floor
 	const MICROS *pMap = &DPieceMicros[levelPieceId];
 	const hd::PillarScope hdPillar(out, targetBufferPosition, levelPieceId, MicroTileLen / 2, tilePosition);
@@ -711,6 +714,7 @@ void DrawFloorTile(const Surface &out, const Lightmap &lightmap, Point tilePosit
 #endif
 
 	const uint16_t levelPieceId = dPiece[tilePosition.x][tilePosition.y];
+	if (levelPieceId >= MAXTILES) return;
 	const hd::PillarScope hdPillar(out, targetBufferPosition, levelPieceId, MicroTileLen / 2, tilePosition);
 	{
 		const LevelCelBlock levelCelBlock { DPieceMicros[levelPieceId].mt[0] };
@@ -1237,6 +1241,7 @@ void Zoom(const Surface &out)
 	const int srcHeight = (out.h() + 1) / 2;
 	const int doubleableHeight = out.h() / 2;
 
+	hd::BeforeZoom(out, { { 0, 0 }, { srcWidth, srcHeight } }); // (the HD layer keeps the half-size view, to show it in HD at twice its size)
 	uint8_t *src = out.at(srcWidth - 1, srcHeight - 1);
 	uint8_t *dst = out.at(viewportOffsetX + viewportWidth - 1, out.h() - 1);
 	const bool oddViewportWidth = (viewportWidth % 2) == 1;
@@ -1267,6 +1272,7 @@ void Zoom(const Surface &out)
 	if ((out.h() % 2) == 1) {
 		memcpy(dst - out.pitch() + 1, dst + 1, viewportWidth);
 	}
+	hd::AfterZoom(out, { { viewportOffsetX, 0 }, { viewportWidth, out.h() } });
 }
 
 Displacement tileOffset;
@@ -1603,6 +1609,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	hd::SetLightTables(LightTables[0].data(), sizeof(LightTables));
 	const PaletteRange cycled = CycledColors(leveltype);
 	hd::SetCycledColors(cycled.first, cycled.last);
+	hd::SetLevelColours(logical_palette.data(), static_cast<int>(leveltype));
 	GatherHdDynamicLighting(position, offset);
 
 	// Draw areas moving in and out of the screen
@@ -1649,7 +1656,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 
 	if (*GetOptions().Graphics.zoom) {
 		Zoom(fullOut.subregionY(0, gnViewportHeight));
-		hd::NewScene(); // the view was drawn at half size and doubled: effect layers have no place in it
+		hd::NewScene(); // the view was drawn at half size and doubled: its effect layers went with its half-size picture (hd::BeforeZoom)
 	}
 
 #ifdef DUN_RENDER_STATS
@@ -2240,7 +2247,14 @@ void DrawAndBlit()
 	nthread_UpdateProgressToNextGameTick();
 
 	this_sdl_thread::yield();
+	using PerfClock = std::chrono::steady_clock;
+	PerfClock::time_point perfAt;
+	if (hd::perf::On) perfAt = PerfClock::now();
 	DrawView(out, ViewPosition);
+	if (hd::perf::On) {
+		hd::perf::Add(hd::perf::DrawView, perfAt);
+		perfAt = PerfClock::now();
+	}
 	if (drawCtrlPan) {
 		DrawMainPanel(out);
 	}
@@ -2280,8 +2294,12 @@ void DrawAndBlit()
 
 	lua::GameDrawComplete();
 
+	if (hd::perf::On) hd::perf::Add(hd::perf::DrawUi, perfAt);
 	this_sdl_thread::yield();
-	DrawMain(hgt, drawInfoBox, drawHealth, drawMana, drawBelt, drawControlButtons);
+	{
+		const hd::perf::Timer timer(hd::perf::DrawMain);
+		DrawMain(hgt, drawInfoBox, drawHealth, drawMana, drawBelt, drawControlButtons);
+	}
 
 #ifdef _DEBUG
 	DrawConsole(out);

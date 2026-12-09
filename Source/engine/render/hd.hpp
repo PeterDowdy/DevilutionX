@@ -42,6 +42,14 @@
  * without the rounding to the palette. Before this the pair (art, blended index) entered the grades: art of colours of its own (anything not
  * the 1997 palette) came out speckled yellow and purple, and the wall drawn whole, not see-through. A pixel blended over a blended pixel keeps
  * that one as its art drawn opaque (one layer deep).
+ *
+ * See-through boxes (Tint): a dialogue's backdrop (a store, a towner's or a quest's text, the help, chat, messages, the score board, the info
+ * boxes, the minimap) is no art, only the pixels behind it blended half with a colour (black: paletteTransparencyLookup[0], once or a few
+ * times over). The index it writes held nothing the layer drew, so the box showed the 1997 picture, darkened, over the HD one. Such a pixel
+ * keeps what was behind it (as a blended one does) and how often the box went over it (``light``); it is composed as the HD block of what was
+ * behind, blended half with the box's colour (``source``) that many times. A draw over the box (its text, a sprite) keeps the box as what is
+ * behind it, and the box's own behind one layer further (as for free silhouettes), so art transparent there still shows the darkened HD
+ * picture. Without a pack, or on any other surface, the game's pixels are written exactly as before.
  *   - "minbright a <0..1>" in hd.txt (or DEVILUTIONX_HD_MINBRIGHT="a:<0..1>") keeps monsters readable in dim light: after the grade, no channel
  *     of a monster's art is darker than its own unlit value times that strength. It fades out over light levels 12-15, so a monster lit to
  *     black stays black. Off without the line.
@@ -122,6 +130,9 @@
  * where it is transparent inside the footprint what was behind the sprite shows instead of the original pixel,
  * HD art of whatever was behind included (one layer deep). Without the line, art shows only where the original
  * sprite has pixels, and transparent art shows the original pixel. Pillars (tiles) are not affected.
+ * The art of the game world (monsters, heroes, towners, items, objects, missiles, level sprites) is drawn wherever it is opaque within its
+ * rectangle (the sprite's, or its box), however far from the sprite's own pixels; the panels' and menus' art only within 6 original pixels
+ * of them (24 over a figure drawn earlier).
  *
  * Effect layers ("fx/..."): light that a frame's art gives off, drawn in true colour over the composed frame wherever the sprite is drawn in
  * the game view. The file holds two pictures side by side: the left half is laid over the frame by its alpha, the right half is added to it
@@ -132,6 +143,13 @@
  * makes it. A frame with an effect layer is also free of the limit on how far outside the original footprint its art may be drawn
  * (silhouette free), since a cast's pose is not bound to the original's. A palette swap's art ("sprite/<path>@<swap>/...") may have a layer
  * of its own ("fx/<path>@<swap>/...", with its own "hdfx"), which then replaces the body's for that swap; a swap without one shows the body's.
+ *
+ * Marked shadows: the ground shadow baked into a world sprite's art is opaque pure black, as are the figure's darkest tones, so the hover
+ * outline has to guess which black is which (OutlineMask). Art may say exactly: the baker writes its shadow pixels as pure black of alpha
+ * 254 (ShadowMarkAlpha; lossless through indexed PNGs and img8, whose palettes are ARGB), and art that has any such pixel is marked. Its
+ * shadow pixels are drawn opaque; the outline goes over them and never round them, and every other pixel, black or not, is
+ * the figure's (the engine keeps which pixels were marked aside and draws them as opaque black, exactly as unmarked art). Art without the
+ * mark (none of the world's art before it has a pixel of alpha 254) is drawn and outlined as before.
  *
  * Art larger than its sprite ("hdbox"): a sprite frame's picture may cover a rectangle other than the sprite's own, so that a figure that
  * reaches past the original's canvas (a raised sword's tip, a foot) is drawn whole instead of being cut at it. Its tEXt chunk "hdbox" =
@@ -170,6 +188,29 @@
  * through the light table. See-through: a prop is drawn half over what is behind it while its pillar would be (a wall near the hero), else
  * opaque. A tileset without any "prop/" file or "propfloor" line draws exactly as before.
  *
+ * Preloading: a level's pillars and props (SetTileset) and every frame of a monster type, towner, object or missile the game loads, with its
+ * effect layer (RegisterSprites; a monster type's own palette swap alone: RegisterMonsterSprites) are loaded up front, so that their first draws don't
+ * load them (DEVILUTIONX_HD_PRELOAD=0: not). The level loader's preloads are done before its loading screen ends, and while it shows the last
+ * level's art nothing holds any more is let go of at once (the heroes' aside) and the heap trimmed: the loading screen swaps the art. A
+ * monster type the game loads while a level runs (a spawn) is preloaded in the background, on its own threads (DEVILUTIONX_HD_PRELOAD_THREADS,
+ * default half the cores, at most 8; DEVILUTIONX_HD_PRELOAD_ASYNC=0: before RegisterSprites returns, as before), and its frames drawn before
+ * that load as they are drawn. Preloaded images count against the budget: above it, images preloaded and not drawn since go first, images
+ * nothing holds go without waiting out their grace, and a preload in the background stops. On glibc the memory of images let go of is given
+ * back to the system (malloc_trim, on a thread of its own; DEVILUTIONX_HD_TRIM=0: not). An image keeps only the rows between its first and
+ * its last that aren't wholly clear (a pillar's picture is mostly clear above its floor; DEVILUTIONX_HD_CROP=0: all rows).
+ * Loading in the background: while the game is played (DecodeInBackground), a picture of the game world (or an effect layer) the main thread
+ * draws and isn't loaded (not preloaded, or let go of since) is not loaded by the draw: the draw shows its sprite's other art meanwhile (a hero's set art for its held
+ * art), else the 1997 sprite, and the Decoder loads it on threads of its own (DEVILUTIONX_HD_DECODE_THREADS, default 2; 0: the draw loads it,
+ * as before), so that no frame waits for art (in a multiplayer game a long frame holds every player's game up: "Player X is timing out!").
+ * Props are loaded by their draw still (a pillar without its prop would show a hole). The level loader also loads the heroes' art ahead
+ * (PreloadHeroArt: the frames of every animation the game loaded for a hero on the level, with what it holds), and a hero frame drawn on the
+ * main thread has the Decoder load the other frames of its sprite file ahead. Where the loading happens, what the image works out on its first
+ * draws (its reach, its histogram, its blocks' brightness) is worked out too. Each level logs how many of its first 300 views drew some
+ * picture without its art yet (and DEVILUTIONX_HD_MEMLOG the counts).
+ * Low memory: every 30 presents the system's available memory is looked at (Linux MemAvailable, Windows ullAvailPhys); below
+ * DEVILUTIONX_HD_LOW_MEMORY_MB (default 1536; 0: never) the art not drawn in this frame and not on screen is let go of, what was preloaded and
+ * never drawn first, then the longest undrawn, until that much is back (and 256 MB more), and the heap trimmed. It is loaded again when drawn.
+ *
  * Memory: an image is loaded when a sprite frame (or pillar) is first drawn with it, and belongs to the sprite data it was registered for
  * (RegisterSprites): when the game frees that data (a hero's graphics swapped for another weapon or armour, a level's monsters, missiles),
  * the images only it held are let go, as soon as no pixel of the screen (or of a tracked off-screen buffer, or an effect layer) still shows
@@ -179,8 +220,13 @@
  * 8-bit indices into a palette of their own colours, a quarter of the memory; others in full colour. Either way every pixel draws exactly as
  * it would from full colour. DEVILUTIONX_HD_UNLOAD=0 and DEVILUTIONX_HD_INDEXED=0 turn the two off (for comparisons);
  * DEVILUTIONX_HD_MEMLOG=<file> logs what the images take every 300 presents.
+ *
+ * Pipelining: with a renderer, Present copies what composing the frame reads and composes it on a thread of its own while the game draws the
+ * next frame, and shows it at the next present (one present later; each frame exactly as before). DEVILUTIONX_HD_PIPELINE=0 composes every
+ * frame in place, as before; DEVILUTIONX_HD_COMPOSE_THREADS=<n> sets how many threads compose (default one per core, at most 16).
  */
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -191,6 +237,14 @@
 #include "engine/point.hpp"
 #include "engine/rectangle.hpp"
 #include "engine/surface.hpp"
+
+/**
+ * Whether this build has the HD layer: it needs SDL 2 and the C++ thread library (std::thread, std::mutex, std::condition_variable).
+ * SDL 1 and SDL 3 builds, and toolchains without threads (the MinGW that targets Windows XP), get hd.cpp's no-op stubs instead.
+ */
+#if !defined(USE_SDL1) && !defined(USE_SDL3) && (!defined(__GLIBCXX__) || defined(_GLIBCXX_HAS_GTHREADS))
+#define DEVILUTIONX_HD_LAYER
+#endif
 
 struct SDL_Surface;
 #ifndef USE_SDL1
@@ -208,26 +262,30 @@ enum class HeroArt : uint8_t {
 };
 
 struct PixelProvenance {
-	uint32_t image;  ///< 1-based HD image id, 0 when the pixel was drawn by art without HD
-	int16_t left;    ///< where the image's top-left was, in PalSurface coordinates
+	uint32_t image; ///< 1-based HD image id, 0 when the pixel was drawn by art without HD
+	int16_t left;   ///< where the image's top-left was, in PalSurface coordinates
 	int16_t top;
-	uint8_t source;  ///< the art's own colour index, before lighting, TRN or blending
-	uint8_t written; ///< the index written to the PalSurface
-	uint8_t free : 2;  ///< drawn with a free silhouette: what was under the pixel is kept (see hd.cpp); 2 = added outside the sprite's footprint
-	uint8_t under : 1; ///< drawn as foliage (TrackUnder): ground cover, which effect layers stay on top of
-	uint8_t shade : 2; ///< how the art is graded (see the top of this file): 0 per draw, 1 over the pixels of its draw nearby, 2 per pixel,
-	                   ///< 3 by light level (pillars)
-	uint8_t light : 4; ///< the light level the game lit the pixel with (0 full light .. 15 dark), where the draw knows it (pillars)
-	uint8_t blend : 1; ///< drawn half over what was behind it (see "See-through" at the top of this file; MarkBlend)
+	uint8_t source;      ///< the art's own colour index, before lighting, TRN or blending
+	uint8_t written;     ///< the index written to the PalSurface
+	uint8_t free : 2;    ///< drawn with a free silhouette: what was under the pixel is kept (see hd.cpp); 2 = added outside the sprite's footprint
+	uint8_t under : 1;   ///< drawn as foliage (TrackUnder): ground cover, which effect layers stay on top of
+	uint8_t shade : 2;   ///< how the art is graded (see the top of this file): 0 per draw, 1 over the pixels of its draw nearby, 2 per pixel,
+	                     ///< 3 by light level (pillars)
+	uint8_t light : 4;   ///< the light level the game lit the pixel with (0 full light .. 15 dark), where the draw knows it (pillars);
+	                     ///< for a see-through box's pixel (Tint): how many times the box went over it
+	uint8_t blend : 1;   ///< drawn half over what was behind it (see "See-through" at the top of this file; MarkBlend)
 	uint8_t outline : 1; ///< drawn with an HD-alpha outline around the art (text outlines; OutlineScope)
 	uint8_t floor : 1;   ///< drawn during the floor pass (FloorPassScope): eligible to receive Tier 1 ground shadows
-	uint32_t serial;   ///< which draw wrote the pixel
+	uint32_t serial;     ///< which draw wrote the pixel
 };
 
 /**
- * Set while a tracked draw into the PalSurface runs: the plane, and the PalSurface pixel it starts at. Per thread: the
- * loading thread draws art into surfaces of its own (the virtual gamepad's potions) while the main thread draws and
- * presents the loading screen, and a draw on the loader must never be recorded in the main thread's plane.
+ * Set while a tracked draw into the PalSurface runs: the plane, and the PalSurface pixel it starts at (TrackBaseSize: the
+ * tracked surface's size in bytes). The main thread's (SetTarget's thread): the loading thread draws art into surfaces of its
+ * own while the main thread draws and presents the loading screen. Mark records nothing outside the tracked surface, so a
+ * draw on the loader never lands in the main thread's plane; the loader's draws into a tracked off-screen buffer (the panel
+ * and flasks, InitMainPanel) are recorded through OffThreadTracking instead. (Not thread_local: on MinGW that is a call per
+ * access.)
  */
 extern PixelProvenance *TrackPlane;
 extern const uint8_t *TrackBase;
@@ -254,13 +312,24 @@ extern uint8_t TrackFloor;
 /** PixelProvenance::shade of a draw graded by light level: it alone needs each pixel's light level (MarkLights, LightLevelOf). */
 constexpr uint8_t ShadeByLevel = 3;
 
+/**
+ * Set while a thread other than the main thread has a tracked draw open into one of the tracked off-screen buffers (TrackOffscreen): the
+ * level loader composing the panel and the flasks. Mark, MarkLights and MarkFill hand MarkOffThread what they don't record for the main thread.
+ */
+extern std::atomic<bool> OffThreadTracking;
+
+/** Mark (``src``, ``light``), MarkLights (``lights``) or MarkFill (``src`` null: every pixel ``color``) for another thread's draw (OffThreadTracking). */
+void MarkOffThread(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t light, const uint8_t *lights, uint8_t color);
+
 /** Record ``n`` pixels just written at ``dst`` from the art indices ``src``, lit with the light level ``light`` (0 when not known). */
 inline void Mark(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t light = 0)
 {
 	PixelProvenance *plane = TrackPlane;
-	if (plane == nullptr) return;
 	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase);
-	if (off >= TrackBaseSize) return;
+	if (plane == nullptr || off >= TrackBaseSize) {
+		if (OffThreadTracking.load(std::memory_order_relaxed)) MarkOffThread(dst, src, n, light, nullptr, 0);
+		return;
+	}
 	PixelProvenance *p = plane + off;
 	const uint32_t img = TrackImage;
 	const int16_t left = TrackLeft, top = TrackTop;
@@ -279,9 +348,11 @@ inline void Mark(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t lig
 inline void MarkLights(const uint8_t *dst, const uint8_t *src, unsigned n, const uint8_t *lights)
 {
 	PixelProvenance *plane = TrackPlane;
-	if (plane == nullptr) return;
 	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase);
-	if (off >= TrackBaseSize) return;
+	if (plane == nullptr || off >= TrackBaseSize) {
+		if (OffThreadTracking.load(std::memory_order_relaxed)) MarkOffThread(dst, src, n, 0, lights, 0);
+		return;
+	}
 	PixelProvenance *p = plane + off;
 	const uint32_t img = TrackImage;
 	const int16_t left = TrackLeft, top = TrackTop;
@@ -303,9 +374,11 @@ uint8_t LightLevelOf(const uint8_t *table);
 inline void MarkFill(const uint8_t *dst, uint8_t color, unsigned n)
 {
 	PixelProvenance *plane = TrackPlane;
-	if (plane == nullptr) return;
 	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase);
-	if (off >= TrackBaseSize) return;
+	if (plane == nullptr || off >= TrackBaseSize) {
+		if (OffThreadTracking.load(std::memory_order_relaxed)) MarkOffThread(dst, nullptr, n, 0, nullptr, color);
+		return;
+	}
 	PixelProvenance *p = plane + off;
 	const uint32_t img = TrackImage;
 	const int16_t left = TrackLeft, top = TrackTop;
@@ -338,8 +411,32 @@ inline void BeforeBlend(const uint8_t *dst, unsigned n)
 /** The ``n`` pixels at ``dst`` just marked were blended (see BeforeBlend); ``lit``: the index each would have been drawn as opaque. */
 void MarkBlend(const uint8_t *dst, const uint8_t *lit, unsigned n);
 
+/**
+ * Blends the pixels of ``rect`` (in ``out``'s coordinates, inside it) half with the colour ``color``, ``lut`` being paletteTransparencyLookup[color],
+ * as a see-through box without art draws them (DrawHalfTransparentRectTo), and keeps the HD picture under them (see "See-through boxes" at the
+ * top of this file). False, having written nothing, when ``out`` isn't the PalSurface or no pack is loaded: the caller blends as before.
+ */
+bool Tint(const Surface &out, Rectangle rect, uint8_t color, const uint8_t *lut);
+
+/**
+ * Zoom: the game draws the view at half size into the top-left of the PalSurface (``src``, in ``out``'s coordinates) and doubles it in place
+ * over ``dst``. BeforeZoom, before the doubling, keeps what the half-size view is (its indices, provenance, what is behind its pixels and its
+ * effect layers); AfterZoom marks the doubled view's pixels. At presentation the half-size view is composed in HD as a frame of its own, and
+ * each pixel of the doubled view that still holds what the doubling wrote shows that picture at twice its size (each HD pixel 2 x 2), so the
+ * zoomed view is the HD picture enlarged, not the 1997 one; what is drawn over it later (the panels, boxes, the cursor) as usual. Kept until
+ * the view is drawn anew (ForgetView). Without a pack, nothing.
+ */
+void BeforeZoom(const Surface &out, Rectangle src);
+void AfterZoom(const Surface &out, Rectangle dst);
+
 /** Whether an HD pack is loaded. */
 bool Enabled();
+
+/**
+ * Whether the loaded pack has art for the game's cursor (objcurs frame 0, the hand): the hardware cursor is then left off (it is made from
+ * the 1x sprite and never shows the pack's art), so the cursor is drawn into the frame with its HD art like any sprite.
+ */
+bool HasCursorArt();
 
 /** Loads the pack PackPath names (DEVILUTIONX_HD_PACK, else diablo.ini's "HD Pack"), if any. */
 void Init();
@@ -379,6 +476,11 @@ int UniqueMonsterLight(std::string_view spritePath, std::string_view trnFile, st
  */
 void RegisterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner = nullptr);
 void RegisterSpriteList(std::string_view path, uint16_t group, ClxSpriteList list, const void *owner = nullptr);
+/**
+ * RegisterSprites for a monster type's sprites, drawn through its TRN ``trnFile`` (monstdat's, "" for none): its preload takes the art of
+ * that palette swap alone (and of the unique monsters on top of it), not every swap the pack has for the sprite file.
+ */
+void RegisterMonsterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner, std::string_view trnFile);
 
 /**
  * The game frees the sprite data registered with ``owner``: forgets its sprites, and lets go of the HD images only they held (see "Memory" at
@@ -386,14 +488,34 @@ void RegisterSpriteList(std::string_view path, uint16_t group, ClxSpriteList lis
  */
 void ForgetSprites(const void *owner);
 
+/** Waits until the preloads in the background (see "Preloading" at the top of this file) are done. */
+void WaitForPreloads();
+
+/**
+ * The game is played (true) or not: while it is, the main thread's draws of the game world don't load art, the Decoder does (see "Loading in
+ * the background" at the top of this file).
+ */
+void DecodeInBackground(bool on);
+
+/** What the Decoder did, and the draws that showed something else meanwhile (see "Loading in the background" at the top of this file). */
+struct DecodeUse {
+	uint32_t decoded = 0;            ///< images the Decoder loaded
+	uint32_t pendingDraws = 0;       ///< draws that showed something else while their art loaded
+	uint32_t framesWithout = 0;      ///< game views with any such draw
+	uint32_t levelFrames = 0;        ///< game views of the level being played (since SetTileset)
+	uint32_t levelFramesWithout = 0; ///< of them, with any such draw
+	uint32_t levelLastWithout = 0;   ///< the last of those (1: its first view; 0: none)
+};
+DecodeUse Decoding();
+
 /** What the HD images take (see "Memory" at the top of this file). */
 struct MemoryUse {
-	size_t bytes = 0;      ///< the loaded images' pixels (and free-silhouette reach) now
-	size_t peak = 0;       ///< the most they took at once
-	uint32_t images = 0;   ///< images loaded now
-	uint32_t indexed = 0;  ///< of those, kept as 8-bit indices
-	uint32_t loads = 0;    ///< images loaded since the pack loaded (again after being let go included)
-	uint32_t unloads = 0;  ///< images let go since the pack loaded
+	size_t bytes = 0;     ///< the loaded images' pixels (and free-silhouette reach) now
+	size_t peak = 0;      ///< the most they took at once
+	uint32_t images = 0;  ///< images loaded now
+	uint32_t indexed = 0; ///< of those, kept as 8-bit indices
+	uint32_t loads = 0;   ///< images loaded since the pack loaded (again after being let go included)
+	uint32_t unloads = 0; ///< images let go since the pack loaded
 };
 MemoryUse Memory();
 /** The same for the pack image ``file`` alone ("sprite/<path>/<group>.<frame>.png"): all 0 when it isn't loaded. */
@@ -482,6 +604,14 @@ public:
 void LetGoOfHeldArt(const void *who);
 
 /**
+ * The art a hero holding ``weapon`` and ``shield`` (as for HeldItem) draws the frames of its animations ``sheets`` with (those the game loaded
+ * for it), loaded ahead of their first draws (see "Loading in the background" at the top of this file): on the level loader's thread before
+ * the loading screen ends, on the main thread by the Decoder. Which picture each frame draws is worked out as SpriteScope does (held or pair
+ * art, else the set's).
+ */
+void PreloadHeroArt(HeldPiece weapon, HeldPiece shield, const std::vector<ClxSpriteSheet> &sheets);
+
+/**
  * The art the hero ``who`` was last noted holding (HeldItem), the most specific the pack has any of: "c057+c083" (a pair's),
  * "c057~doombringer", "c057", or nothing (the set's art).
  */
@@ -543,6 +673,13 @@ void SetCycledColors(uint8_t first, uint8_t last);
 void SetLightTables(const uint8_t *tables, size_t size);
 
 /**
+ * The colours of the level being played (``palette``: its palette as loaded, before fades and gamma; ``levelType``: the dungeon type, 0 for
+ * the town). Art whose reference palette is town.pal takes the level type's colours 1..127 (the pack's lN_1.pal, else ``palette``) as its
+ * reference there: town.pal's are the town's own, unrelated colours.
+ */
+void SetLevelColours(const SDL_Color *palette, int levelType);
+
+/**
  * Tracks the pixels a CLX sprite draw writes (when it draws into the PalSurface). ``drawTrn``: the TRN the draw maps through. ``local``: the
  * draw's pixels don't share one light (lit by the per-pixel lightmap), so they are graded locally. A blended draw is graded as the same draw
  * opaque (see "See-through" at the top of this file).
@@ -558,6 +695,24 @@ public:
 	/** For art of the draw's own swap: record the pixels' indices through ``drawTrn``, which the art already shows. */
 	const uint8_t *marks = nullptr;
 };
+
+/**
+ * The HD-alpha outline of an ARGB8888 picture (``w`` x ``h``, row by row) at ``scale`` HD pixels per original pixel: the alpha (0-255) of the
+ * outline at each pixel of the picture padded by ``scale`` pixels on every side ((w + 2 scale) x (h + 2 scale), row by row).
+ * The outline is ``scale`` pixels wide round the figure's outer silhouette and drawn only outside the figure, never into it. With
+ * ``skipShadow`` (world sprites, whose baked ground shadow is opaque pure black, as are their darkest tones):
+ * - art whose shadow is marked (``shadowAlpha`` = ShadowMarkAlpha, see "Marked shadows" above): the pixels of exactly that alpha are the
+ *   ground shadow, every other opaque pixel is the figure, pure black included;
+ * - otherwise (art from before the mark) pure-black pixels within 4 scale of the coloured figure's closing are the figure's (dark armour,
+ *   ink, crevice shading), the others its ground shadow, which the outline goes over but not round;
+ * - gaps in the figure narrower than about 4 scale (between an arm and the body, notches) are bridged: no outline in them;
+ * - a hole enclosed by the figure is outlined like the outside only when it is (8 scale)^2 pixels or larger; smaller ones are left alone.
+ * Without ``skipShadow`` (font glyphs) every transparent pixel is outside and gets the outline.
+ */
+/** The alpha of a marked baked shadow's pixels (pure black): see "Marked shadows" above. */
+constexpr uint8_t ShadowMarkAlpha = 254;
+
+std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, bool skipShadow, uint8_t shadowAlpha = 0);
 
 /**
  * While it lives, a sprite drawn into ``out`` with ``enabled`` true gets its outline (palette index ``color``) from the HD
@@ -603,9 +758,9 @@ public:
 struct Prop {
 	std::string file;
 	int dx = 0, dy = 0, w = 0, h = 0; ///< the rectangle its picture covers, original pixels from the top-left of its pillar's picture
-	int footX = 0, footY = 0;          ///< the point it stands on, the same way
-	Displacement foot;                 ///< the square under that point, from the pillar's own square (dPiece coordinates)
-	bool keep = false;                 ///< the pillar is drawn as well
+	int footX = 0, footY = 0;         ///< the point it stands on, the same way
+	Displacement foot;                ///< the square under that point, from the pillar's own square (dPiece coordinates)
+	bool keep = false;                ///< the pillar is drawn as well
 };
 
 /** Reads "hdprop" text (see "Props" at the top of this file) for a pillar of ``rows`` rows. False when it doesn't say where the prop goes. */
@@ -767,5 +922,15 @@ bool DrawPackIcon(const Surface &out, std::string_view packPath, Rectangle dest)
  * per game tick differs from run to run, so only a number tied to the game itself (the demo's tick) lets frames of two builds be compared.
  */
 bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep = -1);
+
+/** After the frame was presented: the frame timers' line (DEVILUTIONX_PERF_LOG, hd_perf.hpp). */
+void PerfEndFrame();
+
+/**
+ * Finishes the frame still being composed (DEVILUTIONX_HD_PIPELINE: with a renderer, Present hands each frame to a thread of its own, which
+ * composes it while the game draws the next, and shows it at the next present): waits for it, writes its dumps and lets go of its texture
+ * without showing it. Call before the renderer goes away.
+ */
+void Flush();
 
 } // namespace devilution::hd

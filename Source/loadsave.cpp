@@ -27,6 +27,7 @@
 #include "game_mode.hpp"
 #include "inv.h"
 #include "levels/dun_tile.hpp"
+#include "levels/town_data.h"
 #include "lighting.h"
 #include "menu.h"
 #include "missiles.h"
@@ -635,7 +636,9 @@ void LoadPlayer(LoadHelper &file, Player &player)
 	}
 	file.Skip(2); // Available bytes
 	player.wReflections = file.NextLE<uint16_t>();
-	file.Skip(14); // Available bytes
+	// Added for multi-town support
+	player._pCurrentTownId = file.NextLE<uint8_t>();
+	file.Skip(13); // Available bytes
 
 	player.pDiabloKillLevel = file.NextLE<uint32_t>();
 	sgGameInitInfo.nDifficulty = static_cast<_difficulty>(file.NextLE<uint32_t>());
@@ -1038,7 +1041,12 @@ void LoadPortal(LoadHelper *file, int i)
 	pPortal->open = file->NextBool32();
 	pPortal->position.x = file->NextLE<int32_t>();
 	pPortal->position.y = file->NextLE<int32_t>();
-	pPortal->level = file->NextLE<int32_t>();
+	// The level, and the town the portal's town end is in in bits 8-15 (0 in saves from before towns: Tristram)
+	const auto levelAndTown = file->NextLE<int32_t>();
+	pPortal->level = levelAndTown & 0xFF;
+	pPortal->townId = static_cast<uint8_t>((levelAndTown >> 8) & 0xFF);
+	if (pPortal->townId > MaxTownId)
+		pPortal->townId = TristramTownId;
 	pPortal->ltype = static_cast<dungeon_type>(file->NextLE<int32_t>());
 	pPortal->setlvl = file->NextBool32();
 	if (!pPortal->setlvl)
@@ -1052,6 +1060,10 @@ void GetLevelNames(std::string_view prefix, char *out)
 	if (setlevel) {
 		suf = 's';
 		num = static_cast<uint8_t>(setlvlnum);
+	} else if (currlevel == 0 && GetCurrentTownId() != TristramTownId) {
+		// Every town is level 0; a town other than Tristram keeps its state under its own name ("tempt07")
+		suf = 't';
+		num = GetCurrentTownId();
 	} else {
 		suf = 'l';
 		num = currlevel;
@@ -1067,6 +1079,19 @@ void GetTempLevelNames(char *szTemp)
 void GetPermLevelNames(char *szPerm)
 {
 	return GetLevelNames("perm", szPerm);
+}
+
+bool LevelFileSaved()
+{
+	char szName[MaxMpqPathSize];
+	const std::optional<SaveReader> archive = OpenSaveArchive(gSaveNumber);
+	if (!archive)
+		return false;
+	GetTempLevelNames(szName);
+	if (archive->HasFile(szName))
+		return true;
+	GetPermLevelNames(szName);
+	return archive->HasFile(szName);
 }
 
 bool LevelFileExists(SaveWriter &archive)
@@ -1485,7 +1510,10 @@ void SavePlayer(SaveHelper &file, const Player &player)
 	file.WriteLE<uint8_t>(player.pOriginalCathedral ? 1 : 0);
 	file.Skip(2); // Available bytes
 	file.WriteLE<uint16_t>(player.wReflections);
-	file.Skip(14); // Available bytes
+
+	// Added for multi-town support
+	file.WriteLE<uint8_t>(player._pCurrentTownId);
+	file.Skip(13); // Available bytes
 
 	file.WriteLE<uint32_t>(player.pDiabloKillLevel);
 	file.WriteLE<uint32_t>(sgGameInitInfo.nDifficulty);
@@ -1820,7 +1848,7 @@ void SavePortal(SaveHelper *file, int i)
 	file->WriteLE<uint32_t>(pPortal->open ? 1 : 0);
 	file->WriteLE<int32_t>(pPortal->position.x);
 	file->WriteLE<int32_t>(pPortal->position.y);
-	file->WriteLE<int32_t>(pPortal->level);
+	file->WriteLE<int32_t>(pPortal->level | (pPortal->townId << 8));
 	file->WriteLE<int32_t>(pPortal->setlvl ? pPortal->ltype : getHellfireLevelType(pPortal->ltype));
 	file->WriteLE<uint32_t>(pPortal->setlvl ? 1 : 0);
 }
@@ -2159,6 +2187,22 @@ std::expected<void, std::string> ConvertLevels(SaveWriter &saveWriter)
 		SaveLevel(saveWriter, &levelConversionData);
 	}
 
+	// Towns other than Tristram (level 0 under their own names)
+	const uint8_t tmpTown = GetCurrentTownId();
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	for (const uint8_t townId : GetTownRegistry().GetTownIds()) {
+		if (townId == TristramTownId)
+			continue;
+		GetTownRegistry().SetCurrentTown(townId);
+		if (!LevelFileExists(saveWriter))
+			continue;
+		LevelConversionData levelConversionData;
+		RETURN_IF_ERROR(LoadLevel(&levelConversionData));
+		SaveLevel(saveWriter, &levelConversionData);
+	}
+	GetTownRegistry().SetCurrentTown(tmpTown);
+
 	setlevel = true; // Convert quest levels
 	for (auto &quest : Quests) {
 		if (quest._qactive == QUEST_NOTAVAIL) {
@@ -2479,6 +2523,11 @@ std::expected<void, std::string> LoadGame(bool firstflag)
 {
 	FreeGameMem();
 
+	// Ensure Tristram is always registered before any level asset loading.
+	// For new games this is done by InitLevels() before RunGameLoop, but the
+	// load-game path skips that block, so we must initialize here.
+	InitializeTristram();
+
 	LoadHelper file(OpenSaveArchive(gSaveNumber), "game");
 	if (!file.IsValid()) {
 		return std::unexpected(std::string(_("Unable to open save file archive")));
@@ -2530,6 +2579,16 @@ std::expected<void, std::string> LoadGame(bool firstflag)
 	Player &myPlayer = *MyPlayer;
 
 	LoadPlayer(file, myPlayer);
+
+	// Restore current town from player save data
+	if (GetTownRegistry().HasTown(myPlayer._pCurrentTownId)) {
+		GetTownRegistry().SetCurrentTown(myPlayer._pCurrentTownId);
+	} else {
+		if (myPlayer._pCurrentTownId != TristramTownId)
+			LogWarn("LoadGame: unknown town id {}, defaulting to Tristram", myPlayer._pCurrentTownId);
+		GetTownRegistry().SetCurrentTown(TristramTownId);
+		myPlayer._pCurrentTownId = TristramTownId;
+	}
 
 	if (sgGameInitInfo.nDifficulty < DIFF_NORMAL || sgGameInitInfo.nDifficulty > DIFF_HELL)
 		sgGameInitInfo.nDifficulty = DIFF_NORMAL;
@@ -2954,6 +3013,11 @@ void SaveLevel(SaveWriter &saveWriter)
 std::expected<void, std::string> LoadLevel()
 {
 	return LoadLevel(nullptr);
+}
+
+bool LevelSaveExists()
+{
+	return LevelFileSaved();
 }
 
 } // namespace devilution

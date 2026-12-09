@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "engine/point.hpp"
+#include "engine/render/hd.hpp"
 #include "engine/size.hpp"
 #include "engine/surface.hpp"
 #include "utils/palette_blending.hpp"
@@ -181,6 +182,7 @@ void DrawHalfTransparentRectTo(const Surface &out, int sx, int sy, int width, in
 		height = out.h() - sy;
 	}
 
+	if (hd::Tint(out, { { sx, sy }, { width, height } }, 0, paletteTransparencyLookup[0])) return; // (the HD picture under it kept)
 	DrawHalfTransparentBlendedRectTo(out, sx, sy, width, height);
 }
 
@@ -209,12 +211,14 @@ void DrawHalfTransparentRectTo(const Surface &out, int sx, int sy, int width, in
 		height = out.h() - sy;
 	}
 
+	if (hd::Tint(out, { { sx, sy }, { width, height } }, color, paletteTransparencyLookup[color])) return; // (the HD picture under it kept)
 	DrawHalfTransparentUnalignedBlendedRectTo(out, sx, sy, width, height, color);
 }
 
 void SetHalfTransparentPixel(const Surface &out, Point position, uint8_t color)
 {
 	if (out.InBounds(position)) {
+		if (hd::Tint(out, { position, { 1, 1 } }, color, paletteTransparencyLookup[color])) return; // (the HD picture under it kept)
 		uint8_t *pix = out.at(position.x, position.y);
 		const auto &lookupTable = paletteTransparencyLookup[color];
 		*pix = lookupTable[*pix];

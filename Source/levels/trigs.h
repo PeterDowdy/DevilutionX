@@ -11,7 +11,8 @@
 
 namespace devilution {
 
-#define MAXTRIGGERS 7
+/** Tristram has 6 (the stairs and 5 town warps); room for the links a mod adds to other towns. */
+#define MAXTRIGGERS 16
 
 struct TriggerStruct {
 	WorldTilePosition position;

@@ -16,6 +16,7 @@ set(tests
   assets_test
   automap_test
   cursor_test
+  custom_towns_test
   dead_test
   diablo_test
   drlg_common_test
@@ -40,6 +41,7 @@ set(tests
   stores_test
   tile_properties_test
   timedemo_test
+  town_registry_test
   townerdat_test
   writehero_test
   vendor_test
@@ -111,6 +113,9 @@ foreach(test_target ${tests})
   target_link_libraries(${test_target} PRIVATE test_main)
 endforeach()
 
+# custom_towns_test checks the example mod's room (mods/risingsun) from the source tree
+target_compile_definitions(custom_towns_test PRIVATE DEVILUTIONX_RISINGSUN_DIR="${PROJECT_SOURCE_DIR}/mods/risingsun")
+
 foreach(test_target ${standalone_tests})
   target_link_libraries(${test_target} PRIVATE GTest::gtest_main)
   target_include_directories(${test_target} PRIVATE "${PROJECT_SOURCE_DIR}/Source")
@@ -164,7 +169,7 @@ target_link_dependencies(dun_render_benchmark
 target_link_dependencies(file_util_test PRIVATE libdevilutionx_file_util app_fatal_for_testing)
 target_link_dependencies(format_int_test PRIVATE libdevilutionx_format_int language_for_testing)
 if(NOT USE_SDL1 AND NOT USE_SDL3)
-  target_link_dependencies(hd_test PRIVATE libdevilutionx_clx_render libdevilutionx_surface DevilutionX::SDL app_fatal_for_testing language_for_testing)
+  target_link_dependencies(hd_test PRIVATE libdevilutionx_clx_render libdevilutionx_primitive_render libdevilutionx_surface DevilutionX::SDL app_fatal_for_testing language_for_testing)
 endif()
 target_link_dependencies(ini_test PRIVATE libdevilutionx_ini app_fatal_for_testing)
 target_link_dependencies(mod_identity_test PRIVATE libdevilutionx_mod_identity app_fatal_for_testing)

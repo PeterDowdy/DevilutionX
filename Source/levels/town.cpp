@@ -1,17 +1,20 @@
 #include "levels/town.h"
 
 #include <cstdint>
+#include <utility>
 
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
 #include "engine/world_tile.hpp"
 #include "game_mode.hpp"
 #include "levels/drlg_l1.h"
+#include "levels/town_data.h"
 #include "levels/trigs.h"
 #include "multi.h"
 #include "player.h"
 #include "quests.h"
 #include "utils/endian_swap.hpp"
+#include "utils/log.hpp"
 
 namespace devilution {
 
@@ -23,7 +26,7 @@ namespace {
  * @param xi upper left destination
  * @param yy upper left destination
  */
-void FillSector(const char *path, int xi, int yy)
+void FillSector(const char *path, int xi, int yy, uint16_t emptyPiece)
 {
 	auto dunData = LoadFileInMem<uint16_t>(path);
 
@@ -33,10 +36,10 @@ void FillSector(const char *path, int xi, int yy)
 	for (WorldTileCoord j = 0; j < size.height; j++) {
 		int xx = xi;
 		for (WorldTileCoord i = 0; i < size.width; i++) {
-			int v1 = 218;
-			int v2 = 218;
-			int v3 = 218;
-			int v4 = 218;
+			int v1 = emptyPiece;
+			int v2 = emptyPiece;
+			int v3 = emptyPiece;
+			int v4 = emptyPiece;
 
 			const int tileId = Swap16LE(tileLayer[(j * size.width) + i]) - 1;
 			if (tileId >= 0) {
@@ -190,63 +193,104 @@ void InitTownPieces()
  */
 void DrlgTPass3()
 {
+	const TownConfig *config = GetCurrentTownConfig();
+	if (config == nullptr) {
+		LogError("DrlgTPass3: current town not registered");
+		return;
+	}
+
 	for (int yy = 0; yy < MAXDUNY; yy += 2) {
 		for (int xx = 0; xx < MAXDUNX; xx += 2) {
-			dPiece[xx][yy] = 426;
-			dPiece[xx + 1][yy] = 426;
-			dPiece[xx][yy + 1] = 426;
-			dPiece[xx + 1][yy + 1] = 426;
+			dPiece[xx][yy] = config->fillPiece;
+			dPiece[xx + 1][yy] = config->fillPiece;
+			dPiece[xx][yy + 1] = config->fillPiece;
+			dPiece[xx + 1][yy + 1] = config->fillPiece;
 		}
 	}
 
-	FillSector("levels\\towndata\\sector1s.dun", 46, 46);
-	FillSector("levels\\towndata\\sector2s.dun", 46, 0);
-	FillSector("levels\\towndata\\sector3s.dun", 0, 46);
-	FillSector("levels\\towndata\\sector4s.dun", 0, 0);
-
-	auto dunData = LoadFileInMem<uint16_t>("levels\\towndata\\automap.dun");
-	PlaceDunTiles(dunData.get(), { 0, 0 });
-
-	if (!IsWarpOpen(DTYPE_CATACOMBS)) {
-		dungeon[20][7] = 10;
-		dungeon[20][6] = 8;
-		FillTile(48, 20, 320);
+	for (const auto &sector : config->sectors) {
+		FillSector(sector.filePath.c_str(), sector.x, sector.y, config->emptyPiece);
 	}
-	if (!IsWarpOpen(DTYPE_CAVES)) {
-		dungeon[4][30] = 8;
-		FillTile(16, 68, 332);
-		FillTile(16, 70, 331);
+	ApplyTownQuestPieces(*config);
+
+	if (!config->automapPath.empty()) {
+		auto dunData = LoadFileInMem<uint16_t>(config->automapPath.c_str());
+		PlaceDunTiles(dunData.get(), config->automapOrigin);
 	}
-	if (!IsWarpOpen(DTYPE_HELL)) {
-		dungeon[15][35] = 7;
-		dungeon[16][35] = 7;
-		dungeon[17][35] = 7;
-		for (int x = 36; x < 46; x++) {
-			FillTile(x, 78, PickRandomlyAmong({ 1, 2, 3, 4 }));
+
+	const std::optional<uint8_t> currentTown = GetTownRegistry().GetCurrentTown();
+	if (currentTown.has_value() && *currentTown == TristramTownId) {
+		if (!IsWarpOpen(DTYPE_CATACOMBS)) {
+			dungeon[20][7] = 10;
+			dungeon[20][6] = 8;
+			FillTile(48, 20, 320);
 		}
-	}
-	if (gbIsHellfire) {
-		if (IsWarpOpen(DTYPE_NEST)) {
-			TownOpenHive();
+		if (!IsWarpOpen(DTYPE_CAVES)) {
+			dungeon[4][30] = 8;
+			FillTile(16, 68, 332);
+			FillTile(16, 70, 331);
+		}
+		if (!IsWarpOpen(DTYPE_HELL)) {
+			dungeon[15][35] = 7;
+			dungeon[16][35] = 7;
+			dungeon[17][35] = 7;
+			for (int x = 36; x < 46; x++) {
+				FillTile(x, 78, PickRandomlyAmong({ 1, 2, 3, 4 }));
+			}
+		}
+
+		if (gbIsHellfire) {
+			if (IsWarpOpen(DTYPE_NEST)) {
+				TownOpenHive();
+			} else {
+				TownCloseHive();
+			}
+			if (IsWarpOpen(DTYPE_CRYPT))
+				TownOpenGrave();
+			else
+				TownCloseGrave();
+		}
+
+		if (Quests[Q_PWATER]._qactive != QUEST_DONE && Quests[Q_PWATER]._qactive != QUEST_NOTAVAIL) {
+			FillTile(60, 70, 342);
 		} else {
-			TownCloseHive();
+			FillTile(60, 70, 71);
 		}
-		if (IsWarpOpen(DTYPE_CRYPT))
-			TownOpenGrave();
-		else
-			TownCloseGrave();
 	}
 
-	if (Quests[Q_PWATER]._qactive != QUEST_DONE && Quests[Q_PWATER]._qactive != QUEST_NOTAVAIL) {
-		FillTile(60, 70, 342);
-	} else {
-		FillTile(60, 70, 71);
-	}
-
-	InitTownPieces();
+	// The tree-leaf specials belong to Tristram's pieces
+	if (config->assets.pieceMinPath == GetTownRegistry().GetTown(TristramTownId).assets.pieceMinPath)
+		InitTownPieces();
 }
 
 } // namespace
+
+std::optional<int8_t> ParseTownQuestName(std::string_view name)
+{
+	// Diablo's quests (tables/questdat.hpp quest_id), by the names a mod uses
+	static constexpr std::pair<std::string_view, quest_id> Names[] = {
+		{ "rock", Q_ROCK }, { "mushroom", Q_MUSHROOM }, { "garbud", Q_GARBUD }, { "gharbad", Q_GARBUD }, { "zhar", Q_ZHAR },
+		{ "veil", Q_VEIL }, { "lachdanan", Q_VEIL }, { "diablo", Q_DIABLO }, { "butcher", Q_BUTCHER }, { "ltbanner", Q_LTBANNER },
+		{ "snotspill", Q_LTBANNER }, { "blind", Q_BLIND }, { "blood", Q_BLOOD }, { "anvil", Q_ANVIL }, { "warlord", Q_WARLORD },
+		{ "skeletonking", Q_SKELKING }, { "leoric", Q_SKELKING }, { "pwater", Q_PWATER }, { "schamb", Q_SCHAMB },
+		{ "betrayer", Q_BETRAYER }, { "lazarus", Q_BETRAYER },
+	};
+	for (const auto &[n, q] : Names) {
+		if (n == name)
+			return q;
+	}
+	return std::nullopt;
+}
+
+void ApplyTownQuestPieces(const TownConfig &config)
+{
+	for (const TownQuestPiece &qp : config.questPieces) {
+		if (qp.quest < 0 || qp.quest >= MAXQUESTS || !InDungeonBounds(qp.position))
+			continue;
+		if (Quests[qp.quest]._qactive == QUEST_DONE)
+			dPiece[qp.position.x][qp.position.y] = qp.piece;
+	}
+}
 
 bool OpensHive(Point position)
 {
@@ -358,30 +402,14 @@ void CleanTownFountain()
 
 void CreateTown(lvl_entry entry)
 {
-	dminPosition = { 10, 10 };
-	dmaxPosition = { 84, 84 };
-
-	if (entry == ENTRY_MAIN) { // New game
-		ViewPosition = { 75, 68 };
-	} else if (entry == ENTRY_PREV) { // Cathedral
-		ViewPosition = { 25, 31 };
-	} else if (entry == ENTRY_TWARPUP) {
-		if (TWarpFrom == 5) {
-			ViewPosition = { 49, 22 };
-		}
-		if (TWarpFrom == 9) {
-			ViewPosition = { 18, 69 };
-		}
-		if (TWarpFrom == 13) {
-			ViewPosition = { 41, 81 };
-		}
-		if (TWarpFrom == 21) {
-			ViewPosition = { 36, 25 };
-		}
-		if (TWarpFrom == 17) {
-			ViewPosition = { 79, 62 };
-		}
+	const TownConfig *config = GetCurrentTownConfig();
+	if (config == nullptr) {
+		LogError("CreateTown: current town not registered");
+		return;
 	}
+	dminPosition = config->dminPosition;
+	dmaxPosition = config->dmaxPosition;
+	ViewPosition = config->GetEntryPoint(entry, TWarpFrom);
 
 	DrlgTPass3();
 }

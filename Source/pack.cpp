@@ -11,6 +11,7 @@
 #include "engine/random.hpp"
 #include "game_mode.hpp"
 #include "items/validation.h"
+#include "levels/town_data.h"
 #include "loadsave.h"
 #include "plrmsg.h"
 #include "stores.h"
@@ -284,6 +285,7 @@ void PackNetPlayer(PlayerNetPack &packed, const Player &player)
 	packed.pIFMaxDam = Swap32LE(player._pIFMaxDam);
 	packed.pILMinDam = Swap32LE(player._pILMinDam);
 	packed.pILMaxDam = Swap32LE(player._pILMaxDam);
+	packed.townId = player._pCurrentTownId;
 }
 
 void UnPackItem(const ItemPack &packedItem, const Player &player, Item &item, bool isHellfire)
@@ -498,6 +500,8 @@ bool UnPackNetPlayer(const PlayerNetPack &packed, Player &player)
 	player._pdir = static_cast<Direction>(packed.pdir);
 	player.plrlevel = packed.plrlevel;
 	player.plrIsOnSetLevel = packed.isOnSetLevel != 0;
+	ValidateField(packed.townId, packed.townId <= MaxTownId);
+	player._pCurrentTownId = packed.townId;
 	player._pMaxHPBase = baseHpMax;
 	player._pHPBase = baseHp;
 	player._pMaxHP = baseHpMax;

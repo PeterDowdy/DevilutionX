@@ -5,6 +5,7 @@
  */
 #include "portal.h"
 
+#include "levels/town_data.h"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "missiles.h"
@@ -16,6 +17,7 @@
 namespace devilution {
 
 static_assert(MAXPORTAL == MAX_PLRS, "one town portal per player");
+static_assert(NumTownPortalSlots == MAXPORTAL, "a town has a portal spot per portal");
 
 /** In-game state of portals. */
 Portal Portals[MAXPORTAL];
@@ -27,24 +29,17 @@ size_t portalindex;
 
 } // namespace
 
-Point GetPortalTownPosition(size_t playerId)
-{
-	// Rows of four, two squares apart: players 1-4 on the original row (57..63, 40), players 5-8 three rows
-	// further south (57..63, 43), where the squares and the arrival squares one down and right are open floor.
-	const int column = static_cast<int>(playerId % 4);
-	const int row = static_cast<int>(playerId / 4);
-	return { 57 + (2 * column), 40 + (3 * row) };
-}
-
 void InitPortals()
 {
 	for (auto &portal : Portals) {
 		portal.open = false;
+		portal.townId = TristramTownId;
 	}
 }
 
-void SetPortalStats(int i, bool o, Point position, int lvl, dungeon_type lvltype, bool isSetLevel)
+void SetPortalStats(int i, bool o, Point position, int lvl, dungeon_type lvltype, bool isSetLevel, uint8_t townId)
 {
+	Portals[i].townId = townId;
 	Portals[i].open = o;
 	Portals[i].position = position;
 	Portals[i].level = lvl;
@@ -71,9 +66,10 @@ void SyncPortals()
 		if (!Portals[i].open)
 			continue;
 		const Player &player = Players[i];
-		if (leveltype == DTYPE_TOWN)
-			AddPortalMissile(player, GetPortalTownPosition(i), true);
-		else {
+		if (leveltype == DTYPE_TOWN) {
+			if (PortalInCurrentTown(i))
+				AddPortalMissile(player, GetPortalTownPosition(i), true);
+		} else {
 			int lvl = currlevel;
 			if (setlevel)
 				lvl = setlvlnum;
@@ -108,7 +104,7 @@ void AddPortalInTown(const Player &player)
 	AddPortalMissile(player, GetPortalTownPosition(player.getId()), false);
 }
 
-void ActivatePortal(const Player &player, Point position, int lvl, dungeon_type dungeonType, bool isSetLevel)
+void ActivatePortal(const Player &player, Point position, int lvl, dungeon_type dungeonType, bool isSetLevel, uint8_t townId)
 {
 	Portal &portal = Portals[player.getId()];
 	portal.open = true;
@@ -118,7 +114,13 @@ void ActivatePortal(const Player &player, Point position, int lvl, dungeon_type 
 		portal.level = lvl;
 		portal.ltype = dungeonType;
 		portal.setlvl = isSetLevel;
+		portal.townId = townId;
 	}
+}
+
+bool PortalInCurrentTown(size_t portalIndex)
+{
+	return Portals[portalIndex].townId == GetCurrentTownId();
 }
 
 void DeactivatePortal(const Player &player)
@@ -132,7 +134,7 @@ bool PortalOnLevel(const Player &player)
 	if (portal.setlvl == setlevel && portal.level == (setlevel ? static_cast<int>(setlvlnum) : currlevel))
 		return true;
 
-	return leveltype == DTYPE_TOWN;
+	return leveltype == DTYPE_TOWN && portal.townId == GetCurrentTownId();
 }
 
 void RemovePortalMissile(const Player &player)
@@ -163,6 +165,10 @@ void GetPortalLevel()
 		currlevel = 0;
 		MyPlayer->setLevel(0);
 		leveltype = DTYPE_TOWN;
+		// Arrive in the town the portal was opened from
+		const uint8_t townId = GetTownRegistry().HasTown(Portals[portalindex].townId) ? Portals[portalindex].townId : TristramTownId;
+		GetTownRegistry().SetCurrentTown(townId);
+		MyPlayer->_pCurrentTownId = townId;
 		return;
 	}
 

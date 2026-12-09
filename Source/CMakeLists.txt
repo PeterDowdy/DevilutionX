@@ -119,6 +119,7 @@ set(libdevilutionx_SRCS
   lua/modules/render.cpp
   lua/modules/system.cpp
   lua/modules/towners.cpp
+  lua/modules/towns.cpp
   lua/repl.cpp
 
   monsters/validation.cpp
@@ -232,6 +233,7 @@ target_link_dependencies(libdevilutionx_cl2_to_clx
 if(USE_SDL1 OR USE_SDL3)
   add_devilutionx_object_library(libdevilutionx_hd
     engine/render/hd.cpp
+    engine/render/hd_perf.cpp
   )
   target_link_dependencies(libdevilutionx_hd PUBLIC
     DevilutionX::SDL
@@ -241,6 +243,8 @@ else()
   add_devilutionx_object_library(libdevilutionx_hd
     engine/render/hd.cpp
     engine/render/hd_archive.cpp
+    engine/render/hd_perf.cpp
+    engine/render/hd_sysmem.cpp
   )
   target_link_dependencies(libdevilutionx_hd PUBLIC
     DevilutionX::SDL
@@ -355,6 +359,7 @@ add_devilutionx_object_library(libdevilutionx_primitive_render
 )
 target_link_dependencies(libdevilutionx_primitive_render
   PUBLIC
+  libdevilutionx_hd
   libdevilutionx_palette_blending
   libdevilutionx_surface
 )
@@ -422,6 +427,13 @@ target_link_dependencies(libdevilutionx_game_mode PRIVATE
   libdevilutionx_options
 )
 
+add_devilutionx_object_library(libdevilutionx_town_data
+  levels/town_data.cpp
+)
+target_link_dependencies(libdevilutionx_town_data PUBLIC
+  libdevilutionx_log
+)
+
 add_devilutionx_object_library(libdevilutionx_dun_tile_data
   levels/dun_tile_data.cpp
   levels/reencode_dun_cels.cpp
@@ -430,9 +442,11 @@ target_link_dependencies(libdevilutionx_dun_tile_data PUBLIC
   tl
   unordered_dense::unordered_dense
   libdevilutionx_assets
+  libdevilutionx_town_data
   PRIVATE
   libdevilutionx_format_int
   libdevilutionx_sdl2_to_1_2_backports
+  libdevilutionx_strings
 )
 
 add_devilutionx_object_library(libdevilutionx_parse_dungeon_type

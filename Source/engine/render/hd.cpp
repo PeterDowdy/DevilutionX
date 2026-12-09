@@ -1,6 +1,6 @@
 #include "engine/render/hd.hpp"
 
-#if !defined(USE_SDL1) && !defined(USE_SDL3)
+#ifdef DEVILUTIONX_HD_LAYER
 
 #include <algorithm>
 #include <array>
@@ -19,8 +19,8 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
-#include <thread>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -31,7 +31,13 @@
 #include <SDL.h>
 #endif
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 #include "engine/render/hd_archive.hpp"
+#include "engine/render/hd_perf.hpp"
+#include "engine/render/hd_sysmem.hpp"
 #include "utils/file_util.h"
 #include "utils/log.hpp"
 #include "utils/png.h"
@@ -49,10 +55,11 @@ uint32_t TrackSerial = 0;
 uint8_t TrackUnder = 0;
 uint8_t TrackShade = 0;
 bool TrackBlend = false;
-uint8_t TrackOutline = 0;       ///< 0 none, 1 HD-alpha outline active (OutlineScope)
-uint8_t TrackOutlineColor = 0;  ///< palette index of the HD-alpha outline colour (OutlineScope)
+uint8_t TrackOutline = 0;            ///< 0 none, 1 HD-alpha outline active (OutlineScope)
+uint8_t TrackOutlineColor = 0;       ///< palette index of the HD-alpha outline colour (OutlineScope)
 bool TrackOutlineSkipShadow = false; ///< exclude pure-black baked shadow pixels from outline mask
-uint8_t TrackFloor = 0;         ///< 1 while DrawFloor draws ground floor tiles (FloorPassScope)
+uint8_t TrackFloor = 0;              ///< 1 while DrawFloor draws ground floor tiles (FloorPassScope)
+std::atomic<bool> OffThreadTracking { false };
 
 namespace {
 
@@ -62,51 +69,78 @@ constexpr bool Supported = true;
 constexpr bool Supported = false;
 #endif
 
+/**
+ * What ExtendFootprint worked out for the last draw of an image: the part of its rectangle the draw covered (from the art's top-left), how
+ * it reached (whole, outlined, outlined without the shadow: ``mode``), which pixels the sprite drew (1, 2 near black, 0 not) and the pixels
+ * it added, each with the drawn pixel it took after (in pairs, indices into that part).
+ */
+struct ExtendCache {
+	int ox = 0, oy = 0, w = 0, h = 0;
+	uint8_t mode = 0xFF;
+	std::vector<uint8_t> drawn;
+	std::vector<uint32_t> added;
+};
+
 struct HdImage {
 	int w = 0; ///< HD size
 	int h = 0;
 	int loW = 0; ///< the original's size, which the HD art covers
 	int loH = 0;
-	std::vector<uint32_t> px;     ///< 0xAARRGGBB, for art of more than 256 colours (empty otherwise: see idx)
-	std::vector<uint8_t> idx;     ///< art of 256 colours or fewer: per pixel, where its colour is in ``colours`` (StorePixels; read with Pixel)
+	std::vector<uint32_t> px;      ///< 0xAARRGGBB, for art of more than 256 colours (empty otherwise: see idx)
+	std::vector<uint8_t> idx;      ///< art of 256 colours or fewer: per pixel, where its colour is in ``colours`` (StorePixels; read with Pixel)
 	std::vector<uint32_t> colours; ///< 0xAARRGGBB
+	int storedTop = 0;             ///< the HD rows ``px`` / ``idx`` hold: storedTop .. storedTop + storedRows; every other row is clear (CropRows)
+	int storedRows = 0;
+	bool cropped = false;         ///< storedTop, storedRows aren't 0, h
 	std::array<uint8_t, 768> ref; ///< the palette the art was authored against
 	bool hasRef = false;
-	uint32_t palette = 0; ///< which reference palette (PaletteKeys): pillars are graded by light level and palette
-	bool world = false;   ///< art of the game world (monsters, heroes, towners, items, objects, missiles, levels), not of the panels and menus
-	bool figure = false;  ///< a monster's, hero's or towner's art (OverEarlierFigure)
-	bool monster = false; ///< a monster's art (MinBright)
-	bool font = false;    ///< a font glyph's art ("sprite/fonts/"): graded per draw even through a text-colour TRN
-	bool isTile = false;  ///< a dungeon tile/pillar ("tile/...")
-	bool isProp = false;  ///< a 3D prop ("prop/...")
-	bool hasShadow2 = false; ///< PNG tEXt "hdextras" contains "shadow2" (baked ground ellipse beneath feet)
-	std::vector<uint8_t> normalRgba; ///< optional companion normal+roughness map (w*h*4 linear RGBA: R=enc(Nx), G=enc(Ny), B=roughness, A=mask)
-	std::vector<uint8_t> reach; ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
+	bool townRef = false;              ///< ``ref`` is town.pal: in a dungeon its level colours (1..127) are the level's own (RefOf)
+	uint32_t palette = 0;              ///< which reference palette (PaletteKeys): pillars are graded by light level and palette
+	bool world = false;                ///< art of the game world (monsters, heroes, towners, items, objects, missiles, levels), not of the panels and menus
+	bool figure = false;               ///< a monster's, hero's or towner's art (OverEarlierFigure)
+	bool monster = false;              ///< a monster's art (MinBright)
+	bool font = false;                 ///< a font glyph's art ("sprite/fonts/"): graded per draw even through a text-colour TRN
+	bool isTile = false;               ///< a dungeon tile/pillar ("tile/...")
+	bool isProp = false;               ///< a 3D prop ("prop/...")
+	bool hasShadow2 = false;           ///< PNG tEXt "hdextras" contains "shadow2" (baked ground ellipse beneath feet)
+	std::vector<uint8_t> normalRgba;   ///< optional companion normal+roughness map (w*h*4 linear RGBA: R=enc(Nx), G=enc(Ny), B=roughness, A=mask)
+	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
-	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: outlineAlpha is non-zero in its block
+	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: the art (reach) or outlineAlpha is in its block
+	std::vector<uint32_t> lumaHist;    ///< its opaque pixels' channels, 256 bins (LumaHistogram; made the first time a draw is graded by it)
+	std::vector<uint16_t> blockSum;    ///< per original pixel: the mean r+g+b of the opaque pixels of its block, 0xFFFF where none (BlockSums: local ArtMatch)
 	bool outlineSkipShadow = false;    ///< whether outlineAlpha excluded pure-black baked shadow pixels
-	std::vector<uint8_t> propSource; ///< a prop's: per original pixel, the reference palette's colour nearest its art there, 0 where it has none (PropSource)
-	uint32_t fx = 0;            ///< a sprite frame's effect layer ("fx/..."), an image of its own; looked up when the frame is first drawn into the game view
+	bool shadowMarked = false;         ///< its baked shadow is marked (MarkedShadow): drawn opaque, told apart by shadowIndex / shadowMask
+	int16_t shadowIndex = -1;          ///< marked indexed art: the entry of ``colours`` the shadow's pixels use (now opaque black)
+	std::vector<uint8_t> shadowMask;   ///< marked art of more than 256 colours: per pixel, 1 where it is the shadow (now opaque black)
+	std::vector<uint8_t> propSource;   ///< a prop's: per original pixel, the reference palette's colour nearest its art there, 0 where it has none (PropSource)
+	uint32_t fx = 0;                   ///< a sprite frame's effect layer ("fx/..."), an image of its own; looked up when the frame is first drawn into the game view
 	bool fxLooked = false;
 	int fxDx = 0; ///< an effect layer: where its rectangle (loW x loH original pixels) starts, relative to its sprite's top-left
 	int fxDy = 0;
 	bool boxed = false; ///< a sprite frame whose art covers more than the sprite ("hdbox"): loW x loH is then the art's rectangle
 	int boxDx = 0;      ///< where that rectangle starts, relative to the sprite's top-left
 	int boxDy = 0;
-	std::string file;   ///< the pack file the picture was loaded from: a palette swap's art finds its own effect layer by it (FxOf)
-	bool resident = false; ///< its pixels are loaded: ImageId loads them, Collect lets go of them (the rest stays, so the id stays the file's)
-	bool pending = false;  ///< in PendingRelease
-	uint32_t refs = 0;     ///< what holds it: registered sprite frames that drew it (SpriteEntry::images), the tileset (TileHeld), the art whose effect layer it is
-	uint32_t lastUse = 0;  ///< UseClock when it was last drawn
-	uint32_t letGoView = 0;    ///< ViewClock and UseClock when the last holder let go of it (Collect waits a little: GraceViews)
+	std::string file;       ///< the pack file the picture was loaded from: a palette swap's art finds its own effect layer by it (FxOf)
+	bool resident = false;  ///< its pixels are loaded: ImageId loads them, Collect lets go of them (the rest stays, so the id stays the file's)
+	bool pending = false;   ///< in PendingRelease
+	bool queued = false;    ///< asked of the Decoder and not loaded yet (QueueDecode)
+	bool failed = false;    ///< the Decoder couldn't load it: drawn as art without HD until a pack is loaded again
+	uint32_t refs = 0;      ///< what holds it: registered sprite frames that drew it (SpriteEntry::images), the tileset (TileHeld), the art whose effect layer it is
+	uint32_t lastUse = 0;   ///< UseClock when it was last drawn
+	bool untouched = false; ///< preloaded and not drawn since: the budget may let go of it however recently it was loaded (Collect)
+	uint32_t letGoView = 0; ///< ViewClock and UseClock when the last holder let go of it (Collect waits a little: GraceViews)
 	uint32_t letGoPresent = 0;
-	size_t bytes = 0;      ///< what its pixels and reach take (ResidentBytes)
+	size_t bytes = 0;        ///< what its pixels and reach take (ResidentBytes)
+	ExtendCache extendCache; ///< (ExtendFootprint)
 };
 
 struct SpriteEntry {
 	std::string stem;  ///< "sprite/<path>"
 	std::string frame; ///< "/<group>.<frame>.png"
 	uint32_t check = 0;
+	int w = 0; ///< the sprite's size: what its art covers (unless boxed)
+	int h = 0;
 	std::string recolour;          ///< the named TRN ClxApplyTrans applied ("bluered"), if any
 	bool swapArt = false;          ///< the pack has this frame's "@<recolour>" art, which already shows it
 	bool pending = false;          ///< between BeforeRecolour and AfterRecolour
@@ -115,8 +149,8 @@ struct SpriteEntry {
 	mutable const void *uniqueFor = nullptr; ///< the last unique item's art (UniqueItemArt) looked for, and what it found (ItemGraphic scopes)
 	mutable uint32_t uniqueGeneration = 0;
 	mutable uint32_t uniqueImage = 0;
-	const void *owner = nullptr;  ///< the data the game frees the sprite with (RegisterSpriteList, ForgetSprites)
-	std::vector<uint32_t> images; ///< the images its draws used, which it holds (HdImage::refs)
+	const void *owner = nullptr;   ///< the data the game frees the sprite with (RegisterSpriteList, ForgetSprites)
+	std::vector<uint32_t> images;  ///< the images its draws used, which it holds (HdImage::refs)
 	const void *heldFor = nullptr; ///< the held item (HeldChoice) last looked for while a HeldItem lived, for the hero heldWho
 	const void *heldWho = nullptr;
 	uint32_t heldGeneration = 0;
@@ -136,8 +170,8 @@ struct NamedTrn {
 };
 
 bool Active = false;
-std::string PackDir;   ///< DEVILUTIONX_HD_PACK: a folder, or one archive (OpenPack)
-std::string NormalDir; ///< DEVILUTIONX_HD_NORMAL_DIR: optional external companion normal/ directory override
+std::string PackDir;                              ///< DEVILUTIONX_HD_PACK: a folder, or one archive (OpenPack)
+std::string NormalDir;                            ///< DEVILUTIONX_HD_NORMAL_DIR: optional external companion normal/ directory override
 std::atomic<bool> DynamicLightingOption { true }; ///< Graphics option "Dynamic Lighting"
 int DynamicLightingEnv = -1;                      ///< DEVILUTIONX_HD_DYNAMIC_LIGHT override (-1 = unset, 0 = off, 1 = on)
 bool LooseFiles = true; ///< the pack is a folder: its loose files are read, and win over its archives
@@ -146,27 +180,85 @@ std::vector<std::unique_ptr<Archive>> Archives;
 std::string ArchivesOf; ///< the pack the archives were opened for (OpenPack keeps them while they are unchanged)
 int Scale = 4;
 std::unordered_map<std::string, std::string> Manifest; ///< image file -> palette file
-std::unordered_map<std::string, int> MonsterLights;   ///< "monsters/<path>[@<trn>]" -> light radius ("light" lines of hd.txt)
-std::vector<HdImage> Images(1);                         ///< id 0: none; reserved for the whole manifest when the pack loads, so it never
-                                                        ///< reallocates while Compose reads it (the level loader thread adds images)
+using ManifestEntry = std::pair<const std::string, std::string>;
+/** The manifest's entries in name order (Init), for the files under a path (ForManifestPrefix) without going through all of them. */
+std::vector<const ManifestEntry *> ManifestOrder;
+
+/** Calls ``f`` with each entry of the manifest whose file starts with ``prefix``, in name order. */
+template <typename F>
+void ForManifestPrefix(std::string_view prefix, const F &f)
+{
+	auto it = std::lower_bound(ManifestOrder.begin(), ManifestOrder.end(), prefix,
+	    [](const ManifestEntry *e, std::string_view p) { return std::string_view(e->first) < p; });
+	for (; it != ManifestOrder.end() && std::string_view((*it)->first).substr(0, prefix.size()) == prefix; ++it)
+		f(**it);
+}
+std::unordered_map<std::string, int> MonsterLights; ///< "monsters/<path>[@<trn>]" -> light radius ("light" lines of hd.txt)
+std::vector<HdImage> Images(1);                     ///< id 0: none; reserved for the whole manifest when the pack loads, so it never
+                                                    ///< reallocates while Compose reads it (the level loader thread adds images)
 /**
  * The main and the level loader thread look up, add and load images, register, recolour and forget sprites: Images (but the pixels of the
  * images the PalSurface shows, which only the main thread composes, draws into and lets go of: Collect), ImageIds, Sprites, Owners, TrnNames,
  * TileHeld and PendingRelease are used under it.
  */
 std::mutex ImagesMutex;
-std::unordered_map<std::string, uint32_t> ImageIds;     ///< image file -> id (0: no image)
+std::unordered_map<std::string, uint32_t> ImageIds; ///< image file -> id (0: no image)
+/** Waits until the frame being composed on the pipeline's thread is composed (main thread; see PipelineOn). */
+void WaitForCompose();
 std::unordered_map<const uint8_t *, SpriteEntry> Sprites;
 std::unordered_map<const void *, std::vector<const uint8_t *>> Owners; ///< RegisterSpriteList's owner -> its sprites with art (ForgetSprites)
-std::unordered_set<uint32_t> TileHeld;     ///< the pillars' images of the tileset in use, which it holds (SetTileset lets go of them)
-std::vector<uint32_t> PendingRelease;      ///< images nothing holds any more: Collect lets go of their pixels once nothing on screen shows them
-bool UnloadArt = true;                     ///< DEVILUTIONX_HD_UNLOAD=0: images are kept once loaded, as before
-bool PreloadTiles = true;                  ///< DEVILUTIONX_HD_PRELOAD=0: load level tiles/props lazily on first draw instead of up front
-bool IndexedArt = true;                    ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
-size_t BudgetBytes = 0;                    ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
+std::unordered_set<uint32_t> TileHeld;                                 ///< the pillars' images of the tileset in use, which it holds (SetTileset lets go of them)
+std::vector<uint32_t> PendingRelease;                                  ///< images nothing holds any more: Collect lets go of their pixels once nothing on screen shows them
+bool UnloadArt = true;                                                 ///< DEVILUTIONX_HD_UNLOAD=0: images are kept once loaded, as before
+uint32_t CollectEvery = 30;                                            ///< DEVILUTIONX_HD_COLLECT_EVERY: Collect looks for images to let go of every Nth present (1: each)
+bool PreloadTiles = true;                                              ///< DEVILUTIONX_HD_PRELOAD=0: load level tiles/props lazily on first draw instead of up front
+bool PreloadInBackground = true;                                       ///< DEVILUTIONX_HD_PRELOAD_ASYNC=0: the main thread's preloads (spawns) run before RegisterSprites returns, as before
+size_t PreloadThreads = 4;                                             ///< DEVILUTIONX_HD_PRELOAD_THREADS: threads loading a preload in the background (Preloader)
+/**
+ * DecodeInBackground: while the game is played, art of the game world that the main thread draws and isn't loaded is loaded by the Decoder,
+ * not by the draw (a frame that waited for it held the game's network turns up: the "timing out" warning); the draw shows what it has meanwhile.
+ */
+std::atomic<bool> DecodeAsync { false };
+size_t DecodeThreads = 2;                     ///< DEVILUTIONX_HD_DECODE_THREADS: the Decoder's threads (0: the draw loads it, as before)
+std::atomic<uint32_t> DecodeGeneration { 1 }; ///< changes when the Decoder's work is dropped (CancelPreloads): what it was loading then is let go of
+std::atomic<uint32_t> DecodedCount { 0 };     ///< images the Decoder loaded
+uint32_t PendingDraws = 0;                    ///< draws of the frame being drawn that showed something else while their art loads (main thread)
+std::atomic<uint32_t> LevelEpoch { 0 };       ///< SetTileset: the art of another level follows (LevelArt)
+uint32_t TotalPendingDraws = 0;               ///< PendingDraws of the frames presented so far
+uint32_t FramesWithout = 0;                   ///< game views presented with any of them
+/** The game views of the level being played (main thread): how many showed something else while their art loaded (Present). */
+struct LevelArtUse {
+	uint32_t epoch = 0;
+	uint32_t view = 0;
+	uint32_t frames = 0;  ///< game views drawn since the level was set
+	uint32_t without = 0; ///< of them, with draws missing their art
+	uint32_t last = 0;    ///< the last of those (1: the first view)
+	uint32_t draws = 0;   ///< such draws
+	bool logged = false;
+};
+LevelArtUse LevelArt;
+/** A picture to load ahead of its draws (PreloadHeroArt, HeroAhead): its pack file, the sprite's size, and the frame (Sprites key) that holds it. */
+struct AheadFile {
+	std::string file;
+	int loW = 0;
+	int loH = 0;
+	const uint8_t *key = nullptr;
+};
+bool TrimHeap = true;                                                  ///< DEVILUTIONX_HD_TRIM=0: the C library keeps the memory images let go of (glibc's malloc_trim)
+size_t UntrimmedBytes = 0;                                             ///< what images let go of since the heap was last trimmed (Collect)
+uint64_t LowMemoryBytes = uint64_t { 1536 } << 20;                     ///< DEVILUTIONX_HD_LOW_MEMORY_MB: below this much system memory available, Collect lets go of art (0: never)
+constexpr uint32_t LowMemoryEvery = 30;                                ///< presents between looks at the system's memory
+uint32_t LastMemoryCheck = 0;
+uint32_t LowMemoryEvents = 0; ///< times memory was found low (MemLog)
+/** A level is loading (SetTileset) and its game view not drawn yet (ViewClock != LevelSwitchView): Collect swaps the art (see Collect). */
+std::atomic<bool> LevelSwitch { false };
+std::atomic<uint32_t> LevelSwitchView { 0 };
+bool CropArt = true;    ///< DEVILUTIONX_HD_CROP=0: every row of an image kept, the clear ones too (CropRows)
+bool IndexedArt = true; ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
+size_t BudgetBytes = 0; ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
 constexpr size_t DefaultBudgetMb = 4096;
-constexpr uint32_t IdlePresents = 600;     ///< how long an image must go undrawn before the budget lets go of it
-std::atomic<uint32_t> UseClock { 0 };      ///< counts presents: HdImage::lastUse
+constexpr uint32_t IdlePresents = 600; ///< how long an image must go undrawn before the budget lets go of it
+std::atomic<uint32_t> UseClock { 0 };  ///< counts presents: HdImage::lastUse
 /**
  * Counts the game view's draws (ForgetView). An image nothing holds is let go of only once the view has been drawn GraceViews times since (or,
  * without a game view, after GracePresents presents): the game frees sprites and loads the same ones again (a hero's graphics on every level
@@ -181,14 +273,14 @@ std::atomic<size_t> ResidentBytes { 0 };
 std::atomic<size_t> PeakBytes { 0 };
 std::atomic<uint32_t> LoadCount { 0 };
 std::atomic<uint32_t> UnloadCount { 0 };
-std::string MemLog;                        ///< DEVILUTIONX_HD_MEMLOG
-double ComposeMs = 0;                      ///< time spent composing, for MemLog
+std::string MemLog;   ///< DEVILUTIONX_HD_MEMLOG
+double ComposeMs = 0; ///< time spent composing, for MemLog
 double CollectMs = 0, LockMs = 0, UnlockMs = 0, BetweenMs = 0;
 std::chrono::steady_clock::time_point LastPresentEnd {};
 std::atomic<uint64_t> LoadMicros { 0 };    ///< time spent loading images (LoadImage), for MemLog
 std::atomic<uint32_t> LoadMaxMicros { 0 }; ///< the longest single image load, for MemLog
-std::unordered_set<std::string> ArtStems; ///< "sprite/<path>" with art for any frame, its own or a swap's
-std::string RecolourName;                 ///< the TRN ClxApplyTrans is applying, while a NamedRecolour lives
+std::unordered_set<std::string> ArtStems;  ///< "sprite/<path>" with art for any frame, its own or a swap's
+std::string RecolourName;                  ///< the TRN ClxApplyTrans is applying, while a NamedRecolour lives
 std::unordered_map<const uint8_t *, NamedTrn> TrnNames;
 std::string Tileset;
 std::unordered_map<std::string, int> TilePeriods; ///< hd.txt "tileperiod <tileset> <P>": pillars may have art per position modulo P
@@ -212,13 +304,13 @@ std::string ItemArt; ///< "c057" while an ItemGraphic lives: the dropped item's 
 /** One unique item's art: the pack file name it is under, worked out when the item is first drawn (and again if its table entry changed). */
 struct UniqueItemArt {
 	int cursor = -1;
-	std::string source;  ///< the table name it was worked out from
-	std::string name;    ///< "c057~the-butcher-s-cleaver"; empty when the pack has no art of this unique's own
+	std::string source; ///< the table name it was worked out from
+	std::string name;   ///< "c057~the-butcher-s-cleaver"; empty when the pack has no art of this unique's own
 };
 std::unordered_set<std::string> ItemUniqueNames; ///< the "c<NNN>~<slug>" names the pack has art under
 std::deque<UniqueItemArt> ItemUniqueArts;        ///< by unique item index (stable addresses)
 uint32_t ItemUniqueGeneration = 1;               ///< changes whenever one of them is worked out again
-const UniqueItemArt *ItemUnique = nullptr; ///< the unique item's art while an ItemGraphic for it lives
+const UniqueItemArt *ItemUnique = nullptr;       ///< the unique item's art while an ItemGraphic for it lives
 
 /** One sprite file's frames drawn holding one item ("plrgfx/warrior/wls/wlsas" in a held folder's render.json). */
 struct HeldKit {
@@ -227,17 +319,17 @@ struct HeldKit {
 };
 /** A folder of hero renders: "held <dir>" (one weapon each) or "pairs <dir>" (a weapon and a shield each, or a shield alone). */
 struct HeroArtFolder {
-	std::string prefix; ///< what the pack files of its frames start with: "held/", "pairs/"
-	std::string dir;    ///< <dir>/<key>/render.json and its frames; empty: none
-	std::string rel;    ///< the same folder in the pack's archives ("held"); empty when the hd.txt line (or variable) gave an absolute path
+	std::string prefix;                                                             ///< what the pack files of its frames start with: "held/", "pairs/"
+	std::string dir;                                                                ///< <dir>/<key>/render.json and its frames; empty: none
+	std::string rel;                                                                ///< the same folder in the pack's archives ("held"); empty when the hd.txt line (or variable) gave an absolute path
 	std::unordered_map<std::string, std::unordered_map<std::string, HeldKit>> kits; ///< "c057", "c057~doombringer", "c057+c083" -> sprite path -> its kit
 	uint32_t kitCount = 0;
 };
 HeroArtFolder HeldFolder { "held/", {}, {}, {}, 0 };  ///< DEVILUTIONX_HD_HELD
 HeroArtFolder PairFolder { "pairs/", {}, {}, {}, 0 }; ///< DEVILUTIONX_HD_PAIRS
-std::string HeldPalette;     ///< the reference palette of held art whose weapon set's frame the pack lacks: that of the pack's hero art
-uint32_t HeldGeneration = 1; ///< changes whenever a pack is loaded
-size_t HeldImageCount = 0;   ///< images of held art: not in the manifest, so Images is kept that much larger than the manifest (ImageId)
+std::string HeldPalette;                              ///< the reference palette of held art whose weapon set's frame the pack lacks: that of the pack's hero art
+uint32_t HeldGeneration = 1;                          ///< changes whenever a pack is loaded
+size_t HeldImageCount = 0;                            ///< images of held art: not in the manifest, so Images is kept that much larger than the manifest (ImageId)
 /** What one hero holds: the folders its art may be in, most specific first ("pairs/c057+c083", "held/c057~doombringer", "held/c057"). */
 struct HeldChoice {
 	std::vector<std::string> folders;
@@ -253,6 +345,11 @@ const HeldChoice *HeldNow = nullptr; ///< while a HeldItem with held art lives
 HeroHeld *HeldHero = nullptr;
 const void *HeldWho = nullptr;
 std::atomic<HeroArt> HeroArtLevel { HeroArt::UniqueWeaponsAndShields }; ///< SetHeroArt; changed under ImagesMutex
+
+/** The held choices (nullptr: the set's art) whose art was asked for ahead (HeroAhead, PreloadHeroArt), by the sprite data they are of. */
+std::unordered_map<const void *, std::vector<const HeldChoice *>> AheadOwners;
+void HeroFrameFiles(const HeldChoice *choice, const std::vector<const uint8_t *> &keys, std::vector<AheadFile> &out);
+void LoadAhead(const std::vector<AheadFile> &files);
 
 /** Whether HD art is currently shown (pack loaded and Graphics option is not "Original"). */
 bool ShowHd()
@@ -282,6 +379,34 @@ const uint8_t *LightTablesEnd = nullptr;
 std::atomic<uint16_t> CycledRange { 0x0001 };
 /** The indices of CycledRange as the frame being composed sees them (Compose sets it before its threads start). */
 std::array<bool, 256> Cycled {};
+/** town.pal as the art referencing it was loaded with (the first such image's ``ref``). */
+std::array<uint8_t, 768> TownPal {};
+std::once_flag TownPalOnce;
+std::atomic<bool> HaveTownPal { false };
+/**
+ * SetLevelColours: town.pal with the level colours 1..127 of the level type being played: the pack's lN_1.pal (the palette the level art is
+ * authored against, so a darker random variant of it still grades the art darker, as it does the 1997 pixels), else the palette as loaded.
+ * Art whose reference palette is town.pal and that the game draws in level colours (a unique monster's TRN into them, doors, the succubus'
+ * swap) is graded against these, not against the town's unrelated colours at those indices (a line through unrelated pairs graded
+ * Shadowbite to black).
+ */
+std::array<uint8_t, 768> TownRefLevel {};
+bool TownRefInDungeon = false;
+
+/**
+ * DEVILUTIONX_HD_ARTMATCH (default on; "0" = off): a draw graded as a whole keeps the brightness the game's light gave the 1997 pixels
+ * relative to their unlit colours ON THE HD ART, not on the reference colours. The grade's line (dark colours reach black first) is fitted on
+ * the 1997 pairs; its offset was then matched on the reference colours, so art darker or brighter than its 1997 sprite fell off with the
+ * light at another rate (12-02 anim audit: HD kept 35/26% at light 4/8 where 1997 kept 24/13%; l3 art fell faster, l2 slower). Now the
+ * offset (or, where no offset is dark enough, the slope) is solved on the art's own histogram so its mean is the game's ratio of its mean.
+ */
+bool ArtMatch = true;
+
+/** The reference palette ``img`` is graded against now (see TownRefLevel). */
+inline const uint8_t *RefOf(const HdImage &img)
+{
+	return img.townRef && TownRefInDungeon ? TownRefLevel.data() : img.ref.data();
+}
 
 /** Whether a pixel drawn from the art index ``source`` as ``index`` shows a colour the level animates (SetCycledColors). */
 bool IsCycled(uint8_t source, uint8_t index)
@@ -294,8 +419,9 @@ bool IsCycled(uint8_t source, uint8_t index)
  * "minbright a 0.20", or DEVILUTIONX_HD_MINBRIGHT="a:0.20" (the variable wins). After the grade of a monster's pixel, each channel is no darker than
  * the art's own (unlit) channel times the strength (0..1), so the art keeps its contrast and its colours, and a monster with dark art stays darker
  * than one with pale art. ("a" names the rule; anything else is off.)
- * The strength fades out with the light level the draw was lit with: full up to level 11, then 3/4, 1/2, 1/4, and none at 15 (the game draws it black),
- * so a monster at the edge of the light stays as black as it is. The game itself hides monsters on unlit tiles (IsTileLit), so nothing new is ever drawn.
+ * The strength fades out with the light level the draw was lit with: full up to level FloorFadeFrom (4), none from FloorFadeTo (6) on, linear between
+ * (Peter 2026-12-05: from about light 6 on the fall-off follows 1997, which is near black by 11; until 12-04 it was full to 11 and none at 15,
+ * which kept a 0.20 monster visible where 1997 draws black). DEVILUTIONX_HD_MINBRIGHT_FADE="from:to" overrides it ("11:15" = the old rule). The game itself hides monsters on unlit tiles (IsTileLit), so nothing new is ever drawn.
  * A draw through a TRN that isn't a light table (Infravision's red, Stone Curse's grey, a unique's colours) gets no floor: it would bring the art's
  * own colours back into the recolour.
  */
@@ -308,10 +434,14 @@ struct DrawOutlineInfo {
 std::unordered_map<uint32_t, DrawOutlineInfo> DrawOutlines; ///< by draw serial, colour and shadow mode of non-black/world HD-alpha outlines
 std::unordered_set<uint32_t> ChromaticLocalDraws;           ///< ShadeLocal draw serials that use a chromatic TRN recolour (keep per-channel grade)
 
+int FloorFadeFrom = 4;
+int FloorFadeTo = 6;
+
 uint8_t FloorWeightOfLevel(uint8_t level)
 {
-	if (level <= 11) return 255;
-	return level >= 15 ? 0 : static_cast<uint8_t>(255 - (level - 11) * 64);
+	if (level <= FloorFadeFrom) return 255;
+	if (level >= FloorFadeTo) return 0;
+	return static_cast<uint8_t>(255 - (level - FloorFadeFrom) * 255 / (FloorFadeTo - FloorFadeFrom));
 }
 /** Reference palette file -> HdImage::palette (under ImagesMutex), and how many there are. */
 std::unordered_map<std::string, uint32_t> PaletteKeys;
@@ -349,12 +479,18 @@ bool Stale(const PixelProvenance &p, int x, int y)
 	return x >= ViewX0 && x < ViewX1 && y >= ViewY0 && y < ViewY1 && static_cast<int32_t>(p.serial - SceneSerial) <= 0;
 }
 
+/** Whether ``p``, the provenance of a pixel that holds ``index``, is a see-through box's (Tint) that still shows: what was behind it is kept. */
+bool IsTint(const PixelProvenance &p, uint8_t index)
+{
+	return p.blend != 0 && p.image == 0 && p.written == index;
+}
+
 /** The effect layer of a sprite drawn into the game view since NewScene: composed over the frame (ComposeOverlays). */
 struct Overlay {
 	uint32_t fx;
-	int left, top;      ///< where the layer's rectangle starts, in PalSurface coordinates
-	int x0, y0, x1, y1; ///< the part of it inside the surface the sprite was drawn into
-	uint32_t serial;    ///< the sprite's draw: pixels drawn later cover the layer
+	int left, top;             ///< where the layer's rectangle starts, in PalSurface coordinates
+	int x0, y0, x1, y1;        ///< the part of it inside the surface the sprite was drawn into
+	uint32_t serial;           ///< the sprite's draw: pixels drawn later cover the layer
 	std::vector<uint8_t> seen; ///< the PalSurface in x0..x1, y0..y1 as the sprite's draw left it: art without HD leaves no other trace of drawing later
 };
 std::vector<Overlay> Overlays;
@@ -376,6 +512,79 @@ struct QueuedIcon {
 	int h = 0;
 };
 std::vector<QueuedIcon> QueuedIcons;
+
+/**
+ * Zoom (BeforeZoom, AfterZoom): the game draws the view at half size into the top-left of the PalSurface, then doubles it in place. What the
+ * half-size view was (its indices, the plane and what is kept behind it, its effect layers) is kept here, composed in HD on its own at each
+ * present (ZoomFrame), and the doubled view's pixels (marked FreeZoomed) show that picture at twice its size.
+ */
+constexpr uint8_t FreeZoomed = 3; ///< PixelProvenance::free of a pixel of the doubled view (image 0)
+struct ZoomCapture {
+	uint32_t gen = 0;      ///< which capture (TakeSnapshot copies a new one)
+	int pitch = 0, rows = 0; ///< the rows 0 .. rows of the PalSurface, its pitch and width
+	int width = 0;
+	int srcX = 0, srcY = 0, srcW = 0, srcH = 0; ///< the half-size view
+	int dstX = 0, dstY = 0, dstW = 0, dstH = 0; ///< the doubled view
+	std::vector<uint8_t> pixels, behindIdx, behind2Idx, blendLit;
+	std::vector<PixelProvenance> plane, behind, behind2;
+	std::vector<Overlay> overlays;
+	SDL_Surface *pal = nullptr; ///< over ``pixels`` (made when composed)
+};
+ZoomCapture ZoomLive;
+/** The half-size view composed in HD (ComposeZoom), rows 0 .. rows, the PalSurface's width times Scale wide; ZoomReady while the frame's main rows compose. */
+std::vector<uint32_t> ZoomFrame;
+bool ZoomReady = false;
+
+/** Whether ``p``, the provenance of a pixel that holds ``index``, is a pixel of the doubled view (Zoom) that still shows. */
+bool IsZoomed(const PixelProvenance &p, uint8_t index)
+{
+	return p.image == 0 && p.free == FreeZoomed && p.written == index;
+}
+
+/**
+ * What composing a frame reads besides its PalSurface and the images: the provenance plane and what is kept behind its pixels, the game
+ * view's rectangle (Stale), the effect layers, the queued icons and the draws' notes. While Present composes the frame itself, the live ones
+ * (LiveSource); while the main thread already draws the next frame (DEVILUTIONX_HD_PIPELINE, see Present), copies of the frame's own.
+ */
+struct ComposeSource {
+	PixelProvenance *plane = nullptr; ///< (PrepareRows clears its stale pixels)
+	int pitch = 0;                    ///< PlanePitch
+	int height = 0;                   ///< PlaneHeight
+	size_t size = 0;
+	const PixelProvenance *behind = nullptr; ///< BehindProv / BehindIdx, when kept for the whole plane; else null
+	const uint8_t *behindIdx = nullptr;
+	const PixelProvenance *behind2 = nullptr; ///< Behind2Prov / Behind2Idx, the same
+	const uint8_t *behind2Idx = nullptr;
+	const uint8_t *blendLit = nullptr; ///< BlendLit, the same
+	int viewX0 = 0, viewY0 = 0, viewX1 = 0, viewY1 = 0;
+	uint32_t sceneSerial = 0;
+	const std::vector<Overlay> *overlays = nullptr;
+	const std::vector<QueuedIcon> *icons = nullptr;
+	const std::unordered_map<uint32_t, uint8_t> *drawLights = nullptr;
+	const std::unordered_map<uint32_t, DrawOutlineInfo> *drawOutlines = nullptr;
+	const std::unordered_set<uint32_t> *chromaticLocal = nullptr;
+	ZoomCapture *zoom = nullptr; ///< the zoomed view's half-size picture (ZoomLive, or the snapshot's copy)
+
+	/** Stale, for this frame's game view. */
+	[[nodiscard]] bool Stale(const PixelProvenance &p, int x, int y) const
+	{
+		return x >= viewX0 && x < viewX1 && y >= viewY0 && y < viewY1 && static_cast<int32_t>(p.serial - sceneSerial) <= 0;
+	}
+
+	/** Whether the pixel ``p`` at ``at`` of the plane was drawn blended, with what was behind it kept. */
+	[[nodiscard]] bool Blended(const PixelProvenance &p, size_t at) const
+	{
+		return p.blend != 0 && blendLit != nullptr && behind != nullptr && at < size;
+	}
+
+	/** The index the art of the pixel ``p`` at ``at`` of the plane shows (``index``: the pixel's index now): for a blended pixel, its lit index. */
+	[[nodiscard]] uint8_t ShownIndex(const PixelProvenance &p, size_t at, uint8_t index) const
+	{
+		return p.blend != 0 && blendLit != nullptr && at < size ? blendLit[at] : index;
+	}
+};
+/** What the frame being composed reads: set before its threads start, read-only until they are done. */
+ComposeSource Src;
 
 std::vector<uint32_t> Frame;
 SDL_Texture *FrameTextures[2] = { nullptr, nullptr };
@@ -460,10 +669,147 @@ std::string NormalizePath(std::string_view path)
 	return out;
 }
 
+/**
+ * The widest art whose clear rows are left out (CropRows), and a clear row of either kind for the rows left out: index 0 of cropped indexed
+ * art is its clear colour (0).
+ */
+constexpr int MaxCropWidth = 4096;
+const std::array<uint8_t, MaxCropWidth> ClearIndices {};
+const std::array<uint32_t, MaxCropWidth> ClearPixels {};
+
+/** The HD row ``v`` of the art's indices (indexed art), whether kept or left out. */
+inline const uint8_t *Row8(const HdImage &img, int v)
+{
+	const auto r = static_cast<unsigned>(v - img.storedTop);
+	return r < static_cast<unsigned>(img.storedRows) ? &img.idx[static_cast<size_t>(r) * img.w] : ClearIndices.data();
+}
+
+/** The HD row ``v`` of the art's pixels (full-colour art), whether kept or left out. */
+inline const uint32_t *Row32(const HdImage &img, int v)
+{
+	const auto r = static_cast<unsigned>(v - img.storedTop);
+	return r < static_cast<unsigned>(img.storedRows) ? &img.px[static_cast<size_t>(r) * img.w] : ClearPixels.data();
+}
+
+/** Where the art's pixel ``i`` (of the whole picture, row by row) is kept; SIZE_MAX when its row was left out (it is clear). */
+inline size_t StoredAt(const HdImage &img, size_t i)
+{
+	if (!img.cropped) return i;
+	const auto r = static_cast<unsigned>(static_cast<int>(i / img.w) - img.storedTop);
+	return r < static_cast<unsigned>(img.storedRows) ? static_cast<size_t>(r) * img.w + i % img.w : SIZE_MAX;
+}
+
+/** The art's pixel (``u``, ``v``) (0xAARRGGBB), however it is kept. */
+inline uint32_t PixelAt(const HdImage &img, int v, int u)
+{
+	const auto r = static_cast<unsigned>(v - img.storedTop);
+	if (r >= static_cast<unsigned>(img.storedRows)) return 0;
+	const size_t at = static_cast<size_t>(r) * img.w + u;
+	return img.idx.empty() ? img.px[at] : img.colours[img.idx[at]];
+}
+
 /** The art's pixel ``i`` (0xAARRGGBB), however it is kept. */
 uint32_t Pixel(const HdImage &img, size_t i)
 {
-	return img.idx.empty() ? img.px[i] : img.colours[img.idx[i]];
+	const size_t at = StoredAt(img, i);
+	if (at == SIZE_MAX) return 0;
+	return img.idx.empty() ? img.px[at] : img.colours[img.idx[at]];
+}
+
+/**
+ * BlockSums: per original pixel of art drawn at exactly Scale x its sprite, the mean r+g+b of its block's opaque pixels (0xFFFF: none), for the
+ * local grade's ArtMatch. Made on the main thread when such a draw starts (SpriteScope), before any frame that draws it is composed; kept after.
+ */
+void EnsureBlockSums(HdImage &img)
+{
+	if (!img.blockSum.empty() || !img.resident || img.loW <= 0 || img.loH <= 0 || img.w != img.loW * Scale || img.h != img.loH * Scale) return;
+	std::vector<uint16_t> sums(static_cast<size_t>(img.loW) * img.loH, 0xFFFF);
+	const int n = Scale;
+	for (int sy = 0; sy < img.loH; ++sy) {
+		for (int sx = 0; sx < img.loW; ++sx) {
+			uint32_t total = 0, count = 0;
+			for (int j = 0; j < n; ++j) {
+				for (int i = 0; i < n; ++i) {
+					const uint32_t c = PixelAt(img, sy * n + j, sx * n + i);
+					if ((c >> 24) < 128) continue;
+					total += ((c >> 16) & 0xFF) + ((c >> 8) & 0xFF) + (c & 0xFF);
+					++count;
+				}
+			}
+			if (count != 0) sums[static_cast<size_t>(sy) * img.loW + sx] = static_cast<uint16_t>(total / count);
+		}
+	}
+	img.blockSum = std::move(sums);
+}
+
+/** The channels of the art's opaque pixels (alpha 128 or more), 256 bins (three counts a pixel: the grade's line clamps each channel on its
+ * own): made once (its pixels must be loaded then), kept after. */
+const std::vector<uint32_t> &LumaHistogram(HdImage &img)
+{
+	if (img.lumaHist.empty() && img.resident) {
+		img.lumaHist.assign(256, 0);
+		for (int r = 0; r < img.storedRows; ++r) {
+			for (int u = 0; u < img.w; ++u) {
+				const uint32_t c = PixelAt(img, img.storedTop + r, u);
+				if ((c >> 24) < 128) continue;
+				++img.lumaHist[(c >> 16) & 0xFF];
+				++img.lumaHist[(c >> 8) & 0xFF];
+				++img.lumaHist[c & 0xFF];
+			}
+		}
+	}
+	return img.lumaHist;
+}
+
+/**
+ * Leaves out the art's clear rows above and below what it draws (perf-fixes-1202: a town pillar's picture is 256 x 1024 HD pixels, mostly
+ * clear above its floor; 2,922 of town's 4,960 pillars have more than 256 colours and took 1 MB each in full colour: 3.4 GB for the town's
+ * pillars, 0.7 GB without the clear rows). Every pixel draws exactly as before (Row8, Row32, Pixel). Not for effect layers, whose clear
+ * pixels keep their colour.
+ */
+void CropRows(HdImage &img, bool keepClear)
+{
+	img.storedTop = 0;
+	img.storedRows = img.h;
+	img.cropped = false;
+	if (!CropArt || keepClear || img.w <= 0 || img.w > MaxCropWidth || img.h <= 1) return;
+	const auto w = static_cast<size_t>(img.w);
+	const bool indexed = !img.idx.empty();
+	int clearIndex = -1;
+	if (indexed) {
+		const auto found = std::find(img.colours.begin(), img.colours.end(), 0U);
+		if (found == img.colours.end()) return; // (nothing clear)
+		clearIndex = static_cast<int>(found - img.colours.begin());
+	}
+	const auto rowClear = [&](int y) {
+		if (indexed) {
+			const uint8_t *row = &img.idx[static_cast<size_t>(y) * w];
+			return std::all_of(row, row + w, [clearIndex](uint8_t i) { return i == clearIndex; });
+		}
+		const uint32_t *row = &img.px[static_cast<size_t>(y) * w];
+		return std::all_of(row, row + w, [](uint32_t c) { return c == 0; });
+	};
+	int top = 0, bottom = img.h;
+	while (top < img.h - 1 && rowClear(top))
+		++top;
+	while (bottom > top + 1 && rowClear(bottom - 1))
+		--bottom;
+	if (top == 0 && bottom == img.h) return;
+	if (indexed && clearIndex != 0) { // the clear colour to index 0, which the rows left out read (ClearIndices)
+		std::swap(img.colours[0], img.colours[clearIndex]);
+		for (uint8_t &i : img.idx)
+			i = i == 0 ? static_cast<uint8_t>(clearIndex) : i == clearIndex ? 0
+			                                                                : i;
+	}
+	const size_t from = static_cast<size_t>(top) * w, to = static_cast<size_t>(bottom) * w;
+	// (copied out, not erased and shrunk: built without exceptions, libstdc++'s shrink_to_fit keeps the memory)
+	if (indexed)
+		std::vector<uint8_t>(img.idx.begin() + from, img.idx.begin() + to).swap(img.idx);
+	else
+		std::vector<uint32_t>(img.px.begin() + from, img.px.begin() + to).swap(img.px);
+	img.storedTop = top;
+	img.storedRows = bottom - top;
+	img.cropped = true;
 }
 
 /**
@@ -536,6 +882,14 @@ void AddBytes(HdImage &img, size_t n)
 	img.bytes += n;
 	const size_t now = ResidentBytes += n;
 	for (size_t peak = PeakBytes; now > peak && !PeakBytes.compare_exchange_weak(peak, now);) { }
+}
+
+/** ``n`` bytes of ``img`` let go of (of what AddBytes counted). */
+void SubBytes(HdImage &img, size_t n)
+{
+	n = std::min(n, img.bytes);
+	img.bytes -= n;
+	ResidentBytes -= n;
 }
 
 /** Where the pack file ``file`` is on disk: held art ("held/<key>/...") and pair art ("pairs/<key>/...") in their folders, the rest in the pack. */
@@ -761,6 +1115,45 @@ void LoadNormalMap(const std::string &file, HdImage &img)
 	SDL_FreeSurface(rgba);
 }
 
+/**
+ * Whether the art marks its baked ground shadow: any pixel pure black of alpha ShadowMarkAlpha (the shadow baker's mark; no unmarked art of
+ * the world has one) makes those pixels the shadow and every other opaque pixel the figure (OutlineMask). Font glyphs are never marked.
+ */
+void MarkedShadow(const std::string &file, HdImage &img)
+{
+	img.shadowMarked = false;
+	img.shadowIndex = -1;
+	std::vector<uint8_t>().swap(img.shadowMask);
+	if (file.rfind("sprite/fonts/", 0) == 0) return;
+	// The mark is only a mark: the shadow's pixels become opaque black, as the shadow was before it, so every way of drawing the art draws
+	// them as before; which pixels they are is kept aside (OutlineMask, SampleBlock)
+	constexpr uint32_t Mark = static_cast<uint32_t>(ShadowMarkAlpha) << 24;
+	if (!img.idx.empty()) {
+		const auto found = std::find(img.colours.begin(), img.colours.end(), Mark);
+		if (found == img.colours.end()) return;
+		*found = 0xFF000000U;
+		img.shadowIndex = static_cast<int16_t>(found - img.colours.begin());
+		img.shadowMarked = true;
+		return;
+	}
+	if (std::find(img.px.begin(), img.px.end(), Mark) == img.px.end()) return;
+	img.shadowMask.assign(img.px.size(), 0);
+	for (size_t i = 0; i < img.px.size(); ++i) {
+		if (img.px[i] != Mark) continue;
+		img.px[i] = 0xFF000000U;
+		img.shadowMask[i] = 1;
+	}
+	img.shadowMarked = true;
+}
+
+/** Whether the pixel ``i`` of marked art (MarkedShadow) is its shadow's. */
+bool IsMarkedShadow(const HdImage &img, size_t i)
+{
+	const size_t at = StoredAt(img, i);
+	if (at == SIZE_MAX) return false; // (a clear row)
+	return img.shadowIndex >= 0 ? img.idx[at] == static_cast<uint8_t>(img.shadowIndex) : !img.shadowMask.empty() && img.shadowMask[at] != 0;
+}
+
 /** Loads the pixels of the pack image ``file``: its loose file when there is one, else its archive entry. */
 bool LoadImage(const std::string &file, const std::string &palette, HdImage &img)
 {
@@ -811,17 +1204,80 @@ bool LoadImage(const std::string &file, const std::string &palette, HdImage &img
 		std::vector<uint8_t> pal;
 		img.hasRef = ReadPackFile(palette, pal) && pal.size() >= img.ref.size();
 		if (img.hasRef) std::copy_n(pal.begin(), img.ref.size(), img.ref.begin());
+		img.townRef = img.hasRef && palette.size() >= 8 && palette.compare(palette.size() - 8, 8, "town.pal") == 0;
+		if (img.townRef) {
+			std::call_once(TownPalOnce, [&img]() {
+				TownPal = img.ref;
+				HaveTownPal.store(true, std::memory_order_release);
+			});
+		}
 	}
+	CropRows(img, keepClear);
+	MarkedShadow(file, img);
 	img.reach.clear();
 	img.outlineAlpha.clear();
 	img.outlineReach.clear();
 	img.propSource.clear();
 	LoadNormalMap(file, img);
+	img.extendCache = {};
 	img.bytes = 0;
-	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgba.size());
+	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgba.size() + img.shadowMask.size());
 	img.resident = true;
 	++LoadCount;
 	return true;
+}
+
+void ComputeReach(HdImage &img);
+bool OnMainThread();
+bool DecodeLater(const HdImage &img);
+void QueueDecode(uint32_t id, bool urgent);
+
+/**
+ * What the first draws of an image loaded for draws to come (Decoder, LoadAhead) would work out on the main thread (its reach, its blocks'
+ * brightness), worked out where it was loaded. (Not for a level's or a monster type's preload: most of those images are never drawn.)
+ */
+void Precompute(HdImage &img)
+{
+	if (!img.resident || img.loW <= 0 || img.loH <= 0) return;
+	if (img.reach.empty()) ComputeReach(img);
+	EnsureBlockSums(img);
+}
+
+/** The pixels ``src`` loaded (LoadImage, off ImagesMutex) become those of ``dst``, which has none. Under ImagesMutex. */
+void InstallPixels(HdImage &dst, HdImage &src)
+{
+	dst.w = src.w;
+	dst.h = src.h;
+	dst.loW = src.loW;
+	dst.loH = src.loH;
+	dst.boxed = src.boxed;
+	dst.boxDx = src.boxDx;
+	dst.boxDy = src.boxDy;
+	dst.px = std::move(src.px);
+	dst.idx = std::move(src.idx);
+	dst.colours = std::move(src.colours);
+	dst.storedTop = src.storedTop;
+	dst.storedRows = src.storedRows;
+	dst.cropped = src.cropped;
+	dst.shadowMarked = src.shadowMarked;
+	dst.shadowIndex = src.shadowIndex;
+	dst.shadowMask = std::move(src.shadowMask);
+	dst.hasRef = src.hasRef;
+	dst.townRef = src.townRef;
+	dst.ref = src.ref;
+	dst.reach = std::move(src.reach);
+	dst.outlineAlpha.clear();
+	dst.outlineReach.clear();
+	dst.propSource.clear();
+	dst.extendCache = {};
+	if (dst.lumaHist.empty()) dst.lumaHist = std::move(src.lumaHist);
+	if (dst.blockSum.empty()) dst.blockSum = std::move(src.blockSum);
+	dst.bytes = src.bytes;
+	src.bytes = 0;
+	src.resident = false;
+	dst.resident = true;
+	dst.queued = false;
+	dst.failed = false;
 }
 
 /** Lets go of an image's pixels (and reach): only on the main thread, while nothing on screen shows it (Collect). */
@@ -838,6 +1294,8 @@ void Unload(HdImage &img)
 	std::vector<uint8_t>().swap(img.outlineReach);
 	std::vector<uint8_t>().swap(img.propSource);
 	std::vector<uint8_t>().swap(img.normalRgba);
+	std::vector<uint8_t>().swap(img.shadowMask);
+	img.extendCache = {};
 	img.resident = false;
 	++UnloadCount;
 }
@@ -861,7 +1319,6 @@ void LetGo(uint32_t id)
 		PendingRelease.push_back(id);
 	}
 }
-
 
 std::string ReadPngText(const std::string &path, std::string_view keyword);
 
@@ -909,57 +1366,291 @@ bool Reload(uint32_t id)
 	return false;
 }
 
-/** The image of the pack file ``file``, its pixels loaded; 0 when the pack has none. Under ImagesMutex. */
+/** An image of the pack file ``file`` (PackImage: its reference palette ``palette``) for a sprite of ``loW`` x ``loH``, its pixels not loaded. */
+HdImage DescribeImage(const std::string &file, const std::string &palette, int loW, int loH)
+{
+	HdImage img;
+	img.loW = loW;
+	img.loH = loH;
+	img.file = file;
+	const auto key = PaletteKeys.emplace(palette, static_cast<uint32_t>(PaletteKeys.size()));
+	img.palette = key.first->second;
+	PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
+	const bool held = HeroArtFile(file); // a hero's art (held or pair)
+	for (const char *world : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/", "sprite/items/", "sprite/objects/", "sprite/missiles/", "sprite/levels/", "sprite/nlevels/", "tile/", "prop/" })
+		img.world = img.world || held || file.rfind(world, 0) == 0;
+	for (const char *figure : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/" })
+		img.figure = img.figure || held || file.rfind(figure, 0) == 0;
+	img.monster = file.rfind("sprite/monsters/", 0) == 0;
+	img.font = file.rfind("sprite/fonts/", 0) == 0;
+	img.isTile = file.rfind("tile/", 0) == 0;
+	img.isProp = file.rfind("prop/", 0) == 0;
+	if (file.compare(0, 7, "sprite/") == 0 || held) {
+		ReadBox(file, img);
+		const std::string extras = PackText(file, "hdextras");
+		img.hasShadow2 = extras.find("shadow2") != std::string::npos;
+	}
+	img.lastUse = UseClock.load(std::memory_order_relaxed);
+	return img;
+}
+
+/** Whether held art can be added to Images on this thread: on any but the main thread only where it doesn't reallocate (see AddImage). */
+bool RoomForHeld()
+{
+	return OnMainThread() || Images.capacity() >= Manifest.size() + 2 + HeldImageCount;
+}
+
+/** Adds ``img`` (DescribeImage) to Images and ImageIds: its id. Under ImagesMutex. */
+uint32_t AddImage(HdImage &&img)
+{
+	if (HeroArtFile(img.file)) {
+		// Images is reserved for the manifest so that it never reallocates while Compose reads it: the level loader thread adds the
+		// manifest's images while the main thread composes the loading screen. Held art is added by the main thread drawing a hero in the game
+		// view, which grows Images here keeping room for the whole manifest besides, and by the level loader only where that room is left
+		// (RoomForHeld)
+		++HeldImageCount;
+		const size_t need = Manifest.size() + 1 + HeldImageCount;
+		if (Images.capacity() < need) {
+			WaitForCompose(); // (it reads Images)
+			Images.reserve(need + 16384);
+		}
+	}
+	const std::string file = img.file;
+	Images.push_back(std::move(img));
+	const auto id = static_cast<uint32_t>(Images.size() - 1);
+	ImageIds.emplace(file, id);
+	if (DumpIds) std::ofstream(DumpDir + "/ids.txt", std::ios::app) << id << ' ' << file << '\n';
+	return id;
+}
+
+/**
+ * The image of the pack file ``file``, its pixels loaded; 0 when the pack has none. Under ImagesMutex. On the main thread during play its
+ * pixels may be loading in the background instead (DecodeLater): the draw then shows something else (EnsureResident).
+ */
 uint32_t ImageId(const std::string &file, int loW, int loH)
 {
 	const auto found = ImageIds.find(file);
 	if (found != ImageIds.end()) {
 		const uint32_t known = found->second;
-		if (known != 0 && !Images[known].resident && !Reload(known)) return 0;
-		if (known != 0) Images[known].lastUse = UseClock.load(std::memory_order_relaxed);
+		if (known != 0 && !Images[known].resident) {
+			if (Images[known].failed) return 0;
+			if (DecodeLater(Images[known])) {
+				QueueDecode(known, true);
+				return known;
+			}
+			if (!Reload(known)) return 0;
+		}
+		if (known != 0) {
+			Images[known].lastUse = UseClock.load(std::memory_order_relaxed);
+			Images[known].untouched = false;
+		}
 		return known;
 	}
 	uint32_t id = 0;
 	std::string palette;
 	if (PackImage(file, palette)) {
-		HdImage img;
-		if (LoadImage(file, palette, img)) {
-			img.loW = loW;
-			img.loH = loH;
-			img.file = file;
-			const auto key = PaletteKeys.emplace(palette, static_cast<uint32_t>(PaletteKeys.size()));
-			img.palette = key.first->second;
-			PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
-			const bool held = HeroArtFile(file); // a hero's art (held or pair)
-			for (const char *world : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/", "sprite/items/", "sprite/objects/", "sprite/missiles/", "sprite/levels/", "sprite/nlevels/", "tile/", "prop/" })
-				img.world = img.world || held || file.rfind(world, 0) == 0;
-			for (const char *figure : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/" })
-				img.figure = img.figure || held || file.rfind(figure, 0) == 0;
-			img.monster = file.rfind("sprite/monsters/", 0) == 0;
-			img.font = file.rfind("sprite/fonts/", 0) == 0;
-			img.isTile = file.rfind("tile/", 0) == 0;
-			img.isProp = file.rfind("prop/", 0) == 0;
-			if (file.compare(0, 7, "sprite/") == 0 || held) {
-				ReadBox(file, img);
-				const std::string extras = PackText(file, "hdextras");
-				img.hasShadow2 = extras.find("shadow2") != std::string::npos;
-			}
-			img.lastUse = UseClock.load(std::memory_order_relaxed);
-			if (held) {
-				// Images is reserved for the manifest so that it never reallocates while Compose reads it: the level loader thread adds the
-				// manifest's images while the main thread composes the loading screen. Held art is added only by the main thread drawing a hero
-				// in the game view (never while a level loads), so it grows Images here, keeping room for the whole manifest besides
-				++HeldImageCount;
-				const size_t need = Manifest.size() + 1 + HeldImageCount;
-				if (Images.capacity() < need) Images.reserve(need + 4096);
-			}
-			Images.push_back(std::move(img));
-			id = static_cast<uint32_t>(Images.size() - 1);
-			if (DumpIds) std::ofstream(DumpDir + "/ids.txt", std::ios::app) << id << ' ' << file << '\n';
+		HdImage img = DescribeImage(file, palette, loW, loH);
+		const bool later = DecodeLater(img);
+		if (later || LoadImage(file, palette, img)) {
+			id = AddImage(std::move(img));
+			if (later) QueueDecode(id, true);
+			return id;
 		}
 	}
 	ImageIds.emplace(file, id);
 	return id;
+}
+
+/**
+ * Whether the pixels of the image ``id`` are loaded, loading them if not: now, or, on the main thread during play (DecodeLater), by the
+ * Decoder, the draw showing something else meanwhile (its sprite's other art, else the 1997 sprite). Under ImagesMutex.
+ */
+bool EnsureResident(uint32_t id)
+{
+	HdImage &img = Images[id];
+	if (img.resident) return true;
+	if (img.failed) return false;
+	if (DecodeLater(img)) {
+		QueueDecode(id, true);
+		++PendingDraws;
+		return false;
+	}
+	return Reload(id);
+}
+
+/** A picture the Decoder loads: Images[id], asked for while DecodeGeneration was ``generation``. */
+struct DecodeJob {
+	uint32_t id = 0;
+	uint32_t generation = 0;
+};
+
+/**
+ * Loads the pictures the main thread's draws find missing during play (EnsureResident: first, in the order asked) and those asked for ahead of
+ * their draws (LoadAhead: after), on threads of its own (DEVILUTIONX_HD_DECODE_THREADS), so that no frame waits for an image to load.
+ */
+struct Decoder {
+	std::mutex mtx;
+	std::condition_variable cv;
+	std::condition_variable idle;
+	std::deque<DecodeJob> urgent;
+	std::deque<DecodeJob> ahead;
+	size_t busy = 0;
+	bool stop = false;
+	std::vector<std::thread> threads;
+
+	explicit Decoder(size_t n)
+	{
+		for (size_t i = 0; i < n; ++i) {
+			threads.emplace_back([this]() {
+				// below the game's threads: what the main thread and the compose threads need comes first
+#ifdef USE_SDL3
+				SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
+#else
+				SDL_SetThreadPriority(SDL_THREAD_PRIORITY_LOW);
+#endif
+				Loop();
+			});
+		}
+	}
+
+	void Add(DecodeJob job, bool first)
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			(first ? urgent : ahead).push_back(job);
+		}
+		cv.notify_one();
+	}
+
+	void Loop()
+	{
+		for (;;) {
+			DecodeJob job;
+			bool isAhead = false;
+			{
+				std::unique_lock<std::mutex> lk(mtx);
+				cv.wait(lk, [&]() { return stop || !urgent.empty() || !ahead.empty(); });
+				if (stop) return;
+				isAhead = urgent.empty();
+				std::deque<DecodeJob> &from = isAhead ? ahead : urgent;
+				job = from.front();
+				from.pop_front();
+				++busy;
+			}
+			Decode(job, isAhead);
+			{
+				const std::lock_guard<std::mutex> lk(mtx);
+				--busy;
+			}
+			idle.notify_all();
+		}
+	}
+
+	static void Decode(const DecodeJob &job, bool isAhead)
+	{
+		std::string file;
+		std::string palette;
+		HdImage loaded;
+		{
+			const std::lock_guard<std::mutex> lock(ImagesMutex);
+			if (job.id >= Images.size()) return;
+			HdImage &img = Images[job.id];
+			if (!img.queued) return;
+			if (job.generation != DecodeGeneration.load()) {
+				img.queued = false;
+				return;
+			}
+			// ahead of its draws, only within the budget (beyond it, it loads when drawn)
+			if (img.resident || (isAhead && BudgetBytes != 0 && ResidentBytes.load(std::memory_order_relaxed) > BudgetBytes) || !PackImage(img.file, palette)) {
+				img.queued = false;
+				return;
+			}
+			file = img.file;
+			loaded.loW = img.loW;
+			loaded.loH = img.loH;
+			loaded.boxed = img.boxed;
+			loaded.boxDx = img.boxDx;
+			loaded.boxDy = img.boxDy;
+		}
+		const bool ok = LoadImage(file, palette, loaded);
+		if (ok) Precompute(loaded);
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		if (job.id >= Images.size()) {
+			if (ok) Unload(loaded);
+			return;
+		}
+		HdImage &img = Images[job.id];
+		img.queued = false;
+		const bool current = job.generation == DecodeGeneration.load();
+		if (!current || img.resident || !ok) {
+			if (ok) Unload(loaded);
+			if (!ok && current && !img.resident) {
+				img.failed = true;
+				img.w = img.h = 0; // drawn as art without HD
+			}
+			return;
+		}
+		InstallPixels(img, loaded);
+		img.lastUse = UseClock.load(std::memory_order_relaxed);
+		img.untouched = isAhead;
+		++DecodedCount;
+	}
+
+	/** Drops what isn't started (returned), and waits for what is. */
+	std::vector<DecodeJob> Drop()
+	{
+		std::vector<DecodeJob> dropped;
+		std::unique_lock<std::mutex> lk(mtx);
+		dropped.assign(urgent.begin(), urgent.end());
+		dropped.insert(dropped.end(), ahead.begin(), ahead.end());
+		urgent.clear();
+		ahead.clear();
+		idle.wait(lk, [&]() { return busy == 0; });
+		return dropped;
+	}
+
+	~Decoder()
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			urgent.clear();
+			ahead.clear();
+			stop = true;
+		}
+		cv.notify_all();
+		for (std::thread &t : threads)
+			t.join();
+	}
+};
+
+std::atomic<Decoder *> TheDecoder { nullptr }; ///< made at the first QueueDecode
+
+Decoder &GetDecoder()
+{
+	static Decoder decoder(std::max<size_t>(1, DecodeThreads));
+	TheDecoder = &decoder;
+	return decoder;
+}
+
+/** Asks the Decoder for the pixels of the image ``id`` (once; ``urgent``: a draw is missing them, else ahead of its draws). Under ImagesMutex. */
+void QueueDecode(uint32_t id, bool urgent)
+{
+	HdImage &img = Images[id];
+	if (img.queued || img.resident || img.failed) return;
+	img.queued = true;
+	GetDecoder().Add(DecodeJob { id, DecodeGeneration.load() }, urgent);
+}
+
+/** Drops the Decoder's work (Init: a pack is loaded again), waiting for what it is loading. */
+void CancelDecodes()
+{
+	Decoder *decoder = TheDecoder.load();
+	if (decoder == nullptr) return;
+	++DecodeGeneration;
+	const std::vector<DecodeJob> dropped = decoder->Drop();
+	const std::lock_guard<std::mutex> lock(ImagesMutex);
+	for (const DecodeJob &job : dropped)
+		if (job.id < Images.size()) Images[job.id].queued = false;
 }
 
 /** The text of the PNG's tEXt chunk ``keyword`` (ahead of the pixel data), or nothing. */
@@ -996,8 +1687,9 @@ uint32_t FxOf(uint32_t image, const SpriteEntry &entry)
 	if (Images[image].fxLooked) {
 		const uint32_t fx = Images[image].fx;
 		if (fx == 0) return 0;
-		if (!Images[fx].resident && !Reload(fx)) return 0; // let go of by the budget while its art was held
+		if (!EnsureResident(fx) || Images[fx].w < 2) return 0; // let go of by the budget while its art was held (or loading)
 		Images[fx].lastUse = UseClock.load(std::memory_order_relaxed);
+		Images[fx].untouched = false;
 		return fx;
 	}
 	Images[image].fxLooked = true;
@@ -1015,12 +1707,12 @@ uint32_t FxOf(uint32_t image, const SpriteEntry &entry)
 		return 0;
 	}
 	const uint32_t fx = ImageId(file, w, h);
-	if (fx == 0 || Images[fx].w < 2) return 0;
+	if (fx == 0 || (Images[fx].resident && Images[fx].w < 2)) return 0;
 	Images[fx].fxDx = dx;
 	Images[fx].fxDy = dy;
 	Images[image].fx = fx;
 	Hold(fx); // until the art it lights is let go of
-	return fx;
+	return EnsureResident(fx) && Images[fx].w >= 2 ? fx : 0;
 }
 
 /** The sprite frame ``entry`` drew with the image ``id``: it holds it until the game frees the sprite. */
@@ -1080,16 +1772,35 @@ bool EnsurePlane()
 	return true;
 }
 
-/** Whether the pixel ``p`` at ``at`` of the plane was drawn blended, with what was behind it kept (BlendLit, BehindProv / BehindIdx). */
-bool Blended(const PixelProvenance &p, size_t at)
+/** What composing the frame on screen now reads: the live plane and notes (see ComposeSource). */
+ComposeSource LiveSource()
 {
-	return p.blend != 0 && BlendLit.size() == Plane.size() && BehindProv.size() == Plane.size() && at < BlendLit.size();
-}
-
-/** The index the art of the pixel ``p`` at ``at`` of the plane shows (``index``: the pixel's index now): for a blended pixel, its lit index. */
-uint8_t ShownIndex(const PixelProvenance &p, size_t at, uint8_t index)
-{
-	return p.blend != 0 && at < BlendLit.size() ? BlendLit[at] : index;
+	ComposeSource s;
+	s.plane = Plane.data();
+	s.pitch = PlanePitch;
+	s.height = PlaneHeight;
+	s.size = Plane.size();
+	if (!Plane.empty() && BehindProv.size() == Plane.size()) {
+		s.behind = BehindProv.data();
+		s.behindIdx = BehindIdx.data();
+	}
+	if (!Plane.empty() && Behind2Prov.size() == Plane.size()) {
+		s.behind2 = Behind2Prov.data();
+		s.behind2Idx = Behind2Idx.data();
+	}
+	if (!Plane.empty() && BlendLit.size() == Plane.size()) s.blendLit = BlendLit.data();
+	s.viewX0 = ViewX0;
+	s.viewY0 = ViewY0;
+	s.viewX1 = ViewX1;
+	s.viewY1 = ViewY1;
+	s.sceneSerial = SceneSerial;
+	s.overlays = &Overlays;
+	s.icons = &QueuedIcons;
+	s.drawLights = &DrawLights;
+	s.drawOutlines = &DrawOutlines;
+	s.chromaticLocal = &ChromaticLocalDraws;
+	s.zoom = &ZoomLive;
+	return s;
 }
 
 struct SavedTrack {
@@ -1106,13 +1817,44 @@ struct SavedTrack {
 std::thread::id MainThreadId {};
 SavedTrack Saved;
 
+/** Whether this is the main thread (SetTarget's), which alone draws into the PalSurface; before SetTarget, any thread is. */
+bool OnMainThread()
+{
+	return MainThreadId == std::thread::id {} || std::this_thread::get_id() == MainThreadId;
+}
+
+/**
+ * Whether the main thread, drawing ``img`` during play (DecodeInBackground), leaves loading it to the Decoder: art of the game world and its
+ * effect layers (a brazier's glow: drawn without it meanwhile), but a prop's (a pillar without its prop would leave a hole).
+ */
+bool DecodeLater(const HdImage &img)
+{
+	return DecodeAsync.load(std::memory_order_relaxed) && DecodeThreads != 0 && (img.world || img.file.compare(0, 3, "fx/") == 0)
+	    && img.file.compare(0, 5, "prop/") != 0 && MainThreadId != std::thread::id {} && std::this_thread::get_id() == MainThreadId;
+}
+
+/** Another thread's tracked draw into a tracked off-screen buffer (see OffThreadTracking): only ever one at a time, under OffThreadMutex. */
+struct OffThreadDraw {
+	PixelProvenance *plane = nullptr;
+	const uint8_t *base = nullptr;
+	size_t baseSize = 0;
+	uint32_t image = 0;
+	int16_t left = 0, top = 0;
+	uint8_t shade = 0;
+	uint32_t serial = 0;
+};
+std::recursive_mutex OffThreadMutex; ///< held by the other thread from Begin to End (each of its draws, tracked or not)
+std::thread::id OffThreadId;         ///< the thread OffThread belongs to
+OffThreadDraw OffThread;
+std::vector<OffThreadDraw> OffThreadSaved; ///< the draws OffThread interrupted (nested scopes)
+
 /** The draw in progress, when its art has a free silhouette: where it may draw (the art's rectangle, clipped to the surface). */
 struct FreeDraw {
 	bool on = false;
 	uint32_t image = 0;
 	int left = 0, top = 0;
 	int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-	bool whole = false; ///< no limit on how far from the sprite's own pixels its art is drawn (art with an effect layer, or a box of its own)
+	bool whole = false;  ///< no limit on how far from the sprite's own pixels its art is drawn (art with an effect layer, or a box of its own)
 	uint32_t serial = 0; ///< the draw's serial: the pixels it wrote carry it
 };
 FreeDraw Free;
@@ -1179,10 +1921,39 @@ void CopyProvenance(const Surface &src, SDL_Rect r, const Surface &dst, Point at
 	}
 }
 
+/** Begin on another thread than the main thread: tracked only into a tracked off-screen buffer, recorded through MarkOffThread. */
+void BeginOffThread(const Surface &out, uint32_t image, int left, int top)
+{
+	OffThreadMutex.lock(); // (EndOffThread unlocks it)
+	OffThreadSaved.push_back(OffThread);
+	OffThread = {};
+	Offscreen *off = out.surface != Target ? FindOffscreen(out.surface) : nullptr;
+	if (off == nullptr) {
+		OffThreadTracking.store(false, std::memory_order_relaxed);
+		return;
+	}
+	OffThread = { off->plane.data(), static_cast<const uint8_t *>(out.surface->pixels), static_cast<size_t>(out.surface->pitch) * out.surface->h, image,
+		static_cast<int16_t>(left), static_cast<int16_t>(top), PixelShading ? ShadePixel : ShadeDraw, ++NextSerial };
+	OffThreadId = std::this_thread::get_id();
+	OffThreadTracking.store(true, std::memory_order_relaxed);
+}
+
+void EndOffThread()
+{
+	if (OffThreadSaved.empty()) return; // (not this thread's: Begin didn't run while the layer was active)
+	OffThread = OffThreadSaved.back();
+	OffThreadSaved.pop_back();
+	OffThreadTracking.store(OffThread.plane != nullptr, std::memory_order_relaxed);
+	OffThreadMutex.unlock();
+}
+
 void Begin(const Surface &out, uint32_t image, int left, int top, bool free = false)
 {
 	if (!Active) return;
-	if (MainThreadId != std::thread::id {} && std::this_thread::get_id() != MainThreadId) return;
+	if (!OnMainThread()) {
+		BeginOffThread(out, image, left, top);
+		return;
+	}
 	Saved = { TrackPlane, TrackBase, TrackBaseSize, TrackImage, TrackLeft, TrackTop, TrackFree, TrackShade, TrackBlend, TrackSerial };
 	TrackShade = PixelShading ? ShadePixel : ShadeDraw;
 	TrackBlend = false;
@@ -1250,7 +2021,7 @@ void ComputeReach(HdImage &img)
 				bool hit = false;
 				if (!indexed) {
 					for (int j = 0; j < n && !hit; ++j) {
-						const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+						const uint32_t *src = Row32(img, v0 + j) + u0;
 						for (int i = 0; i < n; ++i) {
 							if ((src[i] >> 24) >= 32) {
 								hit = true;
@@ -1260,7 +2031,7 @@ void ComputeReach(HdImage &img)
 					}
 				} else {
 					for (int j = 0; j < n && !hit; ++j) {
-						const uint8_t *src = &img.idx[static_cast<size_t>(v0 + j) * img.w + u0];
+						const uint8_t *src = Row8(img, v0 + j) + u0;
 						for (int i = 0; i < n; ++i) {
 							if ((cols[src[i]] >> 24) >= 32) {
 								hit = true;
@@ -1280,7 +2051,7 @@ void ComputeReach(HdImage &img)
 					const int v = std::min(img.h - 1, (ly * n + j) * img.h / (img.loH * n));
 					for (int i = 0; i < n; ++i) {
 						const int u = std::min(img.w - 1, (lx * n + i) * img.w / (img.loW * n));
-						best = std::max(best, Pixel(img, static_cast<size_t>(v) * img.w + u) >> 24);
+						best = std::max(best, PixelAt(img, v, u) >> 24);
 					}
 				}
 				img.reach[static_cast<size_t>(ly) * img.loW + lx] = best >= 32 ? 1 : 0;
@@ -1291,14 +2062,94 @@ void ComputeReach(HdImage &img)
 }
 
 /**
- * Dilates the HD sprite's alpha channel into a smooth anti-aliased outline mask padded by Scale HD pixels (1 original pixel)
- * on each side, plus per-original-pixel reach over [-1, loW] x [-1, loH]. With ``skipShadow`` true, pure-black baked shadow
- * pixels (RGB == 0) are excluded so hover/pickup outlines trace the item or monster itself rather than its ground shadow.
+ * Chamfer distance (5-7-11: 5 per pixel, within about 2% of the Euclidean) from every cell of a ``w`` x ``h`` grid to the nearest cell where
+ * ``mask`` is non-zero, in two passes; FarDistance where the mask has none.
+ */
+constexpr int32_t FarDistance = 1 << 28;
+void ChamferDistances(const std::vector<uint8_t> &mask, int w, int h, std::vector<int32_t> &out)
+{
+	// (cells within 2 of the grid's edge keep 0 or FarDistance: the grids here leave them free and out of reach)
+	out.resize(static_cast<size_t>(w) * h);
+	for (size_t i = 0; i < out.size(); ++i)
+		out[i] = mask[i] != 0 ? 0 : FarDistance;
+	if (w < 5 || h < 5) return;
+	const ptrdiff_t step[8] = { -1, -w, -w - 1, -w + 1, -w - 2, -w + 2, -2 * w - 1, -2 * w + 1 };
+	constexpr int32_t Cost[8] = { 5, 5, 7, 7, 11, 11, 11, 11 };
+	int32_t *d = out.data();
+	for (int y = 2; y < h - 2; ++y) {
+		for (ptrdiff_t i = static_cast<ptrdiff_t>(y) * w + 2, end = static_cast<ptrdiff_t>(y) * w + w - 2; i < end; ++i) {
+			int32_t v = d[i];
+			if (v == 0) continue;
+			for (int k = 0; k < 8; ++k)
+				v = std::min(v, d[i + step[k]] + Cost[k]);
+			d[i] = v;
+		}
+	}
+	for (int y = h - 3; y >= 2; --y) {
+		for (ptrdiff_t i = static_cast<ptrdiff_t>(y) * w + w - 3, end = static_cast<ptrdiff_t>(y) * w + 2; i >= end; --i) {
+			int32_t v = d[i];
+			if (v == 0) continue;
+			for (int k = 0; k < 8; ++k)
+				v = std::min(v, d[i - step[k]] + Cost[k]);
+			d[i] = v;
+		}
+	}
+}
+
+/**
+ * ``mask`` closed by a disk of radius ``r`` + 1/2 (dilated, then eroded) into ``closed``; the grid must leave more than ``r`` + 1 cells free round
+ * the mask. (The half keeps a notch's last row closed and a straight edge where it is.)
+ */
+void CloseMask(const std::vector<uint8_t> &mask, int w, int h, int r, std::vector<uint8_t> &closed, std::vector<int32_t> &dist)
+{
+	const int32_t reach = 5 * r + 2; // (in chamfer units: r + 1/2 pixels)
+	ChamferDistances(mask, w, h, dist);
+	std::vector<uint8_t> outside(mask.size());
+	for (size_t i = 0; i < mask.size(); ++i)
+		outside[i] = dist[i] > reach ? 1 : 0;
+	ChamferDistances(outside, w, h, dist);
+	closed.resize(mask.size());
+	for (size_t i = 0; i < mask.size(); ++i)
+		closed[i] = dist[i] > reach ? 1 : 0;
+}
+
+/**
+ * CloseMask on the grid at half resolution (each cell a 2 x 2 block: set where ``all`` / any of its cells is), radius ``r`` / 2, read back at
+ * full resolution: four times less work, for closings that only decide which side of the line a region falls (r of 4 or more).
+ */
+void CloseMaskCoarse(const std::vector<uint8_t> &mask, int w, int h, int r, bool all, std::vector<uint8_t> &closed, std::vector<int32_t> &dist)
+{
+	if (r < 4) {
+		CloseMask(mask, w, h, r, closed, dist);
+		return;
+	}
+	const int hw = (w + 1) / 2, hh = (h + 1) / 2;
+	std::vector<uint8_t> half(static_cast<size_t>(hw) * hh, all ? 1 : 0);
+	for (int y = 0; y < hh * 2; ++y) {
+		for (int x = 0; x < hw * 2; ++x) {
+			const uint8_t v = x < w && y < h ? mask[static_cast<size_t>(y) * w + x] : 0;
+			uint8_t &b = half[static_cast<size_t>(y / 2) * hw + x / 2];
+			b = all ? (b & (v != 0 ? 1 : 0)) : (b | (v != 0 ? 1 : 0));
+		}
+	}
+	std::vector<uint8_t> closedHalf;
+	CloseMask(half, hw, hh, r / 2, closedHalf, dist);
+	closed.resize(mask.size());
+	for (int y = 0; y < h; ++y)
+		for (int x = 0; x < w; ++x)
+			closed[static_cast<size_t>(y) * w + x] = closedHalf[static_cast<size_t>(y / 2) * hw + x / 2];
+}
+
+/**
+ * The HD sprite's outline mask (OutlineMask: round the figure's outer silhouette, padded by Scale HD pixels = 1 original pixel on each
+ * side), plus per-original-pixel reach over [-1, loW] x [-1, loH]. With ``skipShadow`` true the baked ground shadow is left out, so hover/pickup
+ * outlines trace the item or monster itself.
  */
 void ComputeOutline(HdImage &img, bool skipShadow)
 {
+	if (!img.outlineAlpha.empty() && img.outlineSkipShadow == skipShadow) return;
+	WaitForCompose(); // (a frame being composed may read the outline)
 	if (!img.outlineAlpha.empty()) {
-		if (img.outlineSkipShadow == skipShadow) return;
 		const size_t oldBytes = img.outlineAlpha.size() + img.outlineReach.size();
 		if (img.bytes >= oldBytes) img.bytes -= oldBytes;
 		if (ResidentBytes >= oldBytes) ResidentBytes -= oldBytes;
@@ -1306,86 +2157,17 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 		img.outlineReach.clear();
 	}
 	img.outlineSkipShadow = skipShadow;
+	if (img.reach.empty()) ComputeReach(img);
 	const int n = Scale;
+	std::vector<uint32_t> argb(static_cast<size_t>(img.w) * img.h);
+	for (int y = 0; y < img.h; ++y) {
+		for (int x = 0; x < img.w; ++x) {
+			const size_t i = static_cast<size_t>(y) * img.w + x;
+			argb[i] = img.shadowMarked && IsMarkedShadow(img, i) ? static_cast<uint32_t>(ShadowMarkAlpha) << 24 : PixelAt(img, y, x);
+		}
+	}
+	img.outlineAlpha = OutlineMask(argb.data(), img.w, img.h, n, skipShadow, img.shadowMarked ? ShadowMarkAlpha : 0);
 	const int ow = img.w + 2 * n;
-	const int oh = img.h + 2 * n;
-	img.outlineAlpha.assign(static_cast<size_t>(ow) * oh, 0);
-	// Flood-fill the exterior background from the n-pixel border ring so that enclosed dark/pure-black
-	// interior areas (e.g. dark armor crevices) are treated as part of the sprite body and never receive
-	// an internal outline, while exterior-connected ground shadows are still excluded when skipShadow is true.
-	std::vector<uint8_t> exterior(static_cast<size_t>(ow) * oh, 0);
-	std::vector<int> bfs;
-	bfs.reserve(static_cast<size_t>(ow + oh) * 4);
-	auto isPassable = [&](int ox, int oy) -> bool {
-		const int sx = ox - n;
-		const int sy = oy - n;
-		if (sx < 0 || sy < 0 || sx >= img.w || sy >= img.h) return true;
-		const uint32_t px = Pixel(img, static_cast<size_t>(sy) * img.w + sx);
-		const uint32_t a = px >> 24;
-		return a == 0 || (skipShadow && (px & 0x00FFFFFFU) == 0);
-	};
-	auto pushExt = [&](int ox, int oy) {
-		const size_t idx = static_cast<size_t>(oy) * ow + ox;
-		if (exterior[idx] != 0) return;
-		if (!isPassable(ox, oy)) return;
-		exterior[idx] = 1;
-		bfs.push_back(static_cast<int>(idx));
-	};
-	for (int ox = 0; ox < ow; ++ox) {
-		pushExt(ox, 0);
-		pushExt(ox, oh - 1);
-	}
-	for (int oy = 1; oy < oh - 1; ++oy) {
-		pushExt(0, oy);
-		pushExt(ow - 1, oy);
-	}
-	for (size_t head = 0; head < bfs.size(); ++head) {
-		const int cur = bfs[head];
-		const int ox = cur % ow;
-		const int oy = cur / ow;
-		if (ox > 0) pushExt(ox - 1, oy);
-		if (ox + 1 < ow) pushExt(ox + 1, oy);
-		if (oy > 0) pushExt(ox, oy - 1);
-		if (oy + 1 < oh) pushExt(ox, oy + 1);
-	}
-	const float radius = std::max(1.0F, static_cast<float>(n) - 0.5F);
-	struct Tap {
-		int dx, dy;
-		uint32_t weight; // 0..256
-	};
-	std::vector<Tap> kernel;
-	for (int dy = -n; dy <= n; ++dy) {
-		for (int dx = -n; dx <= n; ++dx) {
-			const float d = std::sqrt(static_cast<float>(dx * dx + dy * dy));
-			const float w = std::clamp(radius + 0.5F - d, 0.0F, 1.0F);
-			if (w > 0.0F) kernel.push_back({ dx, dy, static_cast<uint32_t>(w * 256.0F + 0.5F) });
-		}
-	}
-	for (int sy = 0; sy < img.h; ++sy) {
-		for (int sx = 0; sx < img.w; ++sx) {
-			const int cy = sy + n;
-			const int cx = sx + n;
-			if (exterior[static_cast<size_t>(cy) * ow + cx] != 0) continue;
-			const uint32_t px = Pixel(img, static_cast<size_t>(sy) * img.w + sx);
-			const uint32_t a = px >> 24;
-			// Enclosed interior pixels (including pure-black dark armor crevices) are solid body for outline dilation.
-			const uint32_t solidA = a > 0 ? a : 255U;
-			for (const Tap &t : kernel) {
-				const uint8_t v = static_cast<uint8_t>((solidA * t.weight + 128U) >> 8);
-				uint8_t &dst = img.outlineAlpha[static_cast<size_t>(cy + t.dy) * ow + (cx + t.dx)];
-				if (v > dst) dst = v;
-			}
-		}
-	}
-	// Ensure no outline halo is ever drawn inside opaque interior body pixels (including enclosed dark crevices).
-	for (int sy = 0; sy < img.h; ++sy) {
-		for (int sx = 0; sx < img.w; ++sx) {
-			const size_t oidx = static_cast<size_t>(sy + n) * ow + (sx + n);
-			if (exterior[oidx] != 0) continue;
-			const uint32_t a = Pixel(img, static_cast<size_t>(sy) * img.w + sx) >> 24;
-			if (a == 255) img.outlineAlpha[oidx] = 0;
-		}
-	}
 	const int rw = img.loW + 2;
 	const int rh = img.loH + 2;
 	img.outlineReach.assign(static_cast<size_t>(rw) * rh, 0);
@@ -1393,41 +2175,57 @@ void ComputeOutline(HdImage &img, bool skipShadow)
 		for (int lx = -1; lx <= img.loW; ++lx) {
 			uint8_t best = 0;
 			for (int j = 0; j < n; ++j) {
-				const int ov = ly < 0 ? j : ly >= img.loH ? img.h + n + j : n + std::min(img.h - 1, (ly * n + j) * img.h / (img.loH * n));
+				const int ov = ly < 0 ? j : ly >= img.loH ? img.h + n + j
+				                                          : n + std::min(img.h - 1, (ly * n + j) * img.h / (img.loH * n));
 				for (int i = 0; i < n; ++i) {
-					const int ou = lx < 0 ? i : lx >= img.loW ? img.w + n + i : n + std::min(img.w - 1, (lx * n + i) * img.w / (img.loW * n));
+					const int ou = lx < 0 ? i : lx >= img.loW ? img.w + n + i
+					                                          : n + std::min(img.w - 1, (lx * n + i) * img.w / (img.loW * n));
 					best = std::max(best, img.outlineAlpha[static_cast<size_t>(ov) * ow + ou]);
 				}
 			}
-			img.outlineReach[static_cast<size_t>(ly + 1) * rw + (lx + 1)] = best >= 8 ? 1 : 0;
+			// (the art's own blocks too: outlineAlpha is clear on the figure, and an outlined draw extends the art by this alone)
+			const bool art = lx >= 0 && ly >= 0 && lx < img.loW && ly < img.loH && img.reach[static_cast<size_t>(ly) * img.loW + lx] != 0;
+			img.outlineReach[static_cast<size_t>(ly + 1) * rw + (lx + 1)] = best >= 8 || art ? 1 : 0;
 		}
 	}
 	AddBytes(img, img.outlineAlpha.size() + img.outlineReach.size());
 }
 
-/**
- * ExtendFootprint for art with an effect layer (a spell cast) or a box of its own ("hdbox"): no limit on how far from the sprite's own pixels
- * the art is drawn, since its pose is not bound to the original's. Two passes over the art's rectangle give each pixel its nearest drawn pixel by chessboard
- * distance (a near-black one counts as 3 further away, as below).
- */
-void ExtendWholeArt(const HdImage &img)
+/** DEVILUTIONX_HD_EXTEND_CACHE=0: ExtendFootprint works every draw out anew (for comparisons). */
+bool ExtendCacheOn = true;
+
+/** The pixel ``i`` of Free's rectangle (``w`` wide): where it is in the plane. */
+inline size_t FreeAt(size_t i, int w)
 {
-	const int w = Free.x1 - Free.x0, h = Free.y1 - Free.y0;
-	std::vector<int> dist(static_cast<size_t>(w) * h, 1 << 20);
-	std::vector<int> donor(dist.size(), -1); // the drawn pixel a pixel takes after, as an index into the rectangle
-	bool any = false;
-	for (int y = 0; y < h; ++y) {
-		for (int x = 0; x < w; ++x) {
-			const PixelProvenance &q = Plane[static_cast<size_t>(Free.y0 + y) * PlanePitch + Free.x0 + x];
-			if (q.serial != TrackSerial) continue;
-			const uint8_t *ref = &img.ref[q.source * 3];
-			const size_t i = static_cast<size_t>(y) * w + x;
-			dist[i] = img.hasRef && ref[0] + ref[1] + ref[2] < 90 ? 3 : 0;
-			donor[i] = static_cast<int>(i);
-			any = true;
-		}
+	return static_cast<size_t>(Free.y0 + static_cast<int>(i / w)) * PlanePitch + Free.x0 + static_cast<int>(i % w);
+}
+
+/** Whether the art reaches the pixel ``i`` of Free's rectangle (``w`` wide): it is opaque somewhere in its block, or its outline is. */
+inline bool FreeReached(const HdImage &img, size_t i, int w)
+{
+	const int x = Free.x0 + static_cast<int>(i % w), y = Free.y0 + static_cast<int>(i / w);
+	return TrackOutline != 0
+	    ? img.outlineReach[static_cast<size_t>(y - (Free.top - 1)) * (img.loW + 2) + (x - (Free.left - 1))] != 0
+	    : img.reach[static_cast<size_t>(y - Free.top) * img.loW + (x - Free.left)] != 0;
+}
+
+/**
+ * ExtendFootprint for the art of the game world, art with an effect layer (a spell cast) or a box of its own ("hdbox"): no limit on how far
+ * from the sprite's own pixels the art is drawn, since its pose is not bound to the original's. Two passes over the art's rectangle give each pixel its nearest drawn pixel by chessboard
+ * distance (a near-black one counts as 3 further away, as below). ``drawn``: per pixel of Free's rectangle (``w`` x ``h``), 0 not drawn by
+ * the sprite, 1 drawn, 2 drawn near black; ``added`` gets each pixel to add and the drawn pixel it takes after, in pairs (indices into the
+ * rectangle).
+ */
+void ExtendWholeArt(const HdImage &img, const std::vector<uint8_t> &drawn, int w, int h, std::vector<uint32_t> &added)
+{
+	static std::vector<int> dist, donor; // (main thread only: kept, not made anew for every draw)
+	dist.assign(static_cast<size_t>(w) * h, 1 << 20);
+	donor.assign(dist.size(), -1); // the drawn pixel a pixel takes after, as an index into the rectangle
+	for (size_t i = 0; i < drawn.size(); ++i) {
+		if (drawn[i] == 0) continue;
+		dist[i] = drawn[i] == 2 ? 3 : 0;
+		donor[i] = static_cast<int>(i);
 	}
-	if (!any) return; // the sprite drew nothing here (clipped away)
 	const auto take = [&](size_t i, int qx, int qy) {
 		if (qx < 0 || qx >= w || qy < 0 || qy >= h) return;
 		const size_t q = static_cast<size_t>(qy) * w + qx;
@@ -1454,27 +2252,11 @@ void ExtendWholeArt(const HdImage &img)
 			take(i, x - 1, y + 1);
 		}
 	}
-	struct Extension {
-		size_t at;
-		PixelProvenance donor;
-	};
-	std::vector<Extension> extend; // applied after the scan, as below
-	for (int y = 0; y < h; ++y) {
-		for (int x = 0; x < w; ++x) {
-			const size_t at = static_cast<size_t>(Free.y0 + y) * PlanePitch + Free.x0 + x;
-			const int d = donor[static_cast<size_t>(y) * w + x];
-			if (d < 0 || Plane[at].serial == TrackSerial) continue;
-			const bool reached = TrackOutline != 0
-			    ? img.outlineReach[static_cast<size_t>(Free.y0 + y - (Free.top - 1)) * (img.loW + 2) + (Free.x0 + x - (Free.left - 1))] != 0
-			    : img.reach[static_cast<size_t>(Free.y0 + y - Free.top) * img.loW + (Free.x0 + x - Free.left)] != 0;
-			if (!reached) continue;
-			extend.push_back({ at, Plane[static_cast<size_t>(Free.y0 + d / w) * PlanePitch + Free.x0 + d % w] });
-		}
-	}
-	auto *pixels = static_cast<uint8_t *>(Target->pixels);
-	for (const Extension &e : extend) {
-		pixels[e.at] = e.donor.written;
-		Plane[e.at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), e.donor.source, e.donor.written, 2, 0, TrackShade, e.donor.light, 0, TrackOutline, 0, TrackSerial };
+	for (size_t i = 0; i < drawn.size(); ++i) {
+		const int d = donor[i];
+		if (d < 0 || drawn[i] != 0 || !FreeReached(img, i, w)) continue;
+		added.push_back(static_cast<uint32_t>(i));
+		added.push_back(static_cast<uint32_t>(d));
 	}
 }
 
@@ -1491,67 +2273,119 @@ bool OverEarlierFigure(size_t at)
 }
 
 /**
+ * ExtendFootprint for the panels' and menus' art: each pixel the art reaches takes after the nearest pixel the sprite drew within 6 original
+ * pixels (24 over a figure drawn earlier), preferring one that isn't near black. ``drawn``, ``added``: as for ExtendWholeArt.
+ */
+void ExtendNearArt(const HdImage &img, const std::vector<uint8_t> &drawn, int w, int h, std::vector<uint32_t> &added)
+{
+	constexpr int Radius = 6;
+	constexpr int FigureRadius = 24; // over a figure drawn earlier (OverEarlierFigure)
+	for (int y = 0; y < h; ++y) {
+		for (int x = 0; x < w; ++x) {
+			const size_t i = static_cast<size_t>(y) * w + x;
+			if (drawn[i] != 0 || !FreeReached(img, i, w)) continue; // (the sprite drew it)
+			int best = -1;
+			int bestScore = 1000;
+			const int limit = img.figure && OverEarlierFigure(FreeAt(i, w)) ? FigureRadius : Radius;
+			for (int r = 1; r <= limit && r < bestScore; ++r) {
+				for (int dy = -r; dy <= r; ++dy) {
+					// the ring at chessboard distance r alone, in the order the square's scan met it: its top and bottom rows whole, else
+					// its two ends (perf-1201: scanning the whole square for its ring was O(r^3) a pixel, up to 24 over an earlier figure)
+					const int step = dy == -r || dy == r ? 1 : 2 * r;
+					for (int dx = -r; dx <= r; dx += step) {
+						const int qx = x + dx, qy = y + dy;
+						if (qx < 0 || qx >= w || qy < 0 || qy >= h) continue;
+						const size_t q = static_cast<size_t>(qy) * w + qx;
+						if (drawn[q] == 0) continue;
+						const int score = r + (drawn[q] == 2 ? 3 : 0);
+						if (score < bestScore) {
+							best = static_cast<int>(q);
+							bestScore = score;
+						}
+					}
+				}
+			}
+			if (best < 0) continue;
+			added.push_back(static_cast<uint32_t>(i));
+			added.push_back(static_cast<uint32_t>(best));
+		}
+	}
+}
+
+/**
  * Draws the art's pixels outside the sprite's footprint into the PalSurface: each takes the index, and so the lighting,
  * of the nearest pixel the sprite drew (preferring one that isn't near black), and is recorded as the sprite's own (free == 2: foliage drawn
  * later goes under it, see TrackUnder).
+ *
+ * Which pixels those are, and which drawn pixel each takes after, depends only on which pixels the sprite drew (and which of them are near
+ * black), the part of the art's rectangle the draw covers and how it reaches (its outline or not): each image keeps the last answer
+ * (ExtendCache), and a draw that draws the same pixels in the same rectangle takes it (perf-1201: two chamfer passes over every boxed sprite's
+ * rectangle at every draw were most of hd::End). Only near a figure drawn earlier (OverEarlierFigure, which looks beyond the sprite's own
+ * pixels) is it worked out every time.
  */
 void ExtendFootprint()
 {
 	HdImage &img = Images[Free.image];
 	if (img.reach.empty()) ComputeReach(img);
 	if (TrackOutline != 0) ComputeOutline(img, TrackOutlineSkipShadow);
-	if (Free.whole) {
-		ExtendWholeArt(img);
-		return;
-	}
-	auto *pixels = static_cast<uint8_t *>(Target->pixels);
-	constexpr int Radius = 6;
-	constexpr int FigureRadius = 24; // over a figure drawn earlier (OverEarlierFigure)
-	struct Extension {
-		size_t at;
-		const PixelProvenance *donor;
-	};
-	std::vector<Extension> extend;
-	for (int y = Free.y0; y < Free.y1; ++y) {
-		for (int x = Free.x0; x < Free.x1; ++x) {
-			const size_t at = static_cast<size_t>(y) * PlanePitch + x;
-			if (Plane[at].serial == TrackSerial) continue; // the sprite drew it
-			const bool reached = TrackOutline != 0
-			    ? img.outlineReach[static_cast<size_t>(y - (Free.top - 1)) * (img.loW + 2) + (x - (Free.left - 1))] != 0
-			    : img.reach[static_cast<size_t>(y - Free.top) * img.loW + (x - Free.left)] != 0;
-			if (!reached) continue;
-			const PixelProvenance *best = nullptr;
-			int bestScore = 1000;
-			const int limit = OverEarlierFigure(at) ? FigureRadius : Radius;
-			for (int r = 1; r <= limit && r < bestScore; ++r) {
-				for (int dy = -r; dy <= r; ++dy) {
-					for (int dx = -r; dx <= r; ++dx) {
-						if (std::max(std::abs(dx), std::abs(dy)) != r) continue;
-						const int qx = x + dx, qy = y + dy;
-						if (qx < Free.x0 || qx >= Free.x1 || qy < Free.y0 || qy >= Free.y1) continue;
-						const PixelProvenance &q = Plane[static_cast<size_t>(qy) * PlanePitch + qx];
-						if (q.serial != TrackSerial) continue;
-						const uint8_t *ref = &img.ref[q.source * 3];
-						const bool dark = img.hasRef && ref[0] + ref[1] + ref[2] < 90;
-						const int score = r + (dark ? 3 : 0);
-						if (score < bestScore) {
-							best = &q;
-							bestScore = score;
-						}
-					}
-				}
+	const int w = Free.x1 - Free.x0, h = Free.y1 - Free.y0;
+	static std::vector<uint8_t> drawn; // (main thread only)
+	drawn.resize(static_cast<size_t>(w) * h);
+	bool any = false;
+	for (int y = 0; y < h; ++y) {
+		const PixelProvenance *row = &Plane[static_cast<size_t>(Free.y0 + y) * PlanePitch + Free.x0];
+		uint8_t *out = &drawn[static_cast<size_t>(y) * w];
+		for (int x = 0; x < w; ++x) {
+			const PixelProvenance &q = row[x];
+			if (q.serial != TrackSerial) {
+				out[x] = 0;
+				continue;
 			}
-			if (best != nullptr) extend.push_back({ at, best });
+			const uint8_t *ref = &RefOf(img)[q.source * 3];
+			out[x] = img.hasRef && ref[0] + ref[1] + ref[2] < 90 ? 2 : 1;
+			any = true;
 		}
 	}
-	// Applied after the scan, so that pixels added here are not taken as donors in turn
-	std::vector<PixelProvenance> donors;
-	donors.reserve(extend.size());
-	for (const Extension &e : extend)
-		donors.push_back(*e.donor);
-	for (size_t i = 0; i < extend.size(); ++i) {
-		pixels[extend[i].at] = donors[i].written;
-		Plane[extend[i].at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), donors[i].source, donors[i].written, 2, 0, TrackShade, donors[i].light, 0, TrackOutline, 0, TrackSerial };
+	if (!any) return; // the sprite drew nothing here (clipped away)
+	const uint8_t mode = (Free.whole ? 1 : 0) | (TrackOutline != 0 ? 2 : 0) | (TrackOutline != 0 && TrackOutlineSkipShadow ? 4 : 0);
+	const int ox = Free.x0 - Free.left, oy = Free.y0 - Free.top;
+	const bool cacheable = ExtendCacheOn && (Free.whole || !img.figure);
+	ExtendCache &cache = img.extendCache;
+	const bool hit = cacheable && cache.mode == mode && cache.ox == ox && cache.oy == oy && cache.w == w && cache.h == h && cache.drawn == drawn;
+	static std::vector<uint32_t> fresh; // (main thread only)
+	const std::vector<uint32_t> *added = &cache.added;
+	if (!hit) {
+		fresh.clear();
+		if (Free.whole)
+			ExtendWholeArt(img, drawn, w, h, fresh);
+		else
+			ExtendNearArt(img, drawn, w, h, fresh);
+		added = &fresh;
+		if (cacheable) {
+			const size_t before = cache.drawn.capacity() + cache.added.capacity() * sizeof(uint32_t);
+			cache.mode = mode;
+			cache.ox = ox;
+			cache.oy = oy;
+			cache.w = w;
+			cache.h = h;
+			cache.drawn = drawn;
+			cache.added = fresh;
+			const size_t after = cache.drawn.capacity() + cache.added.capacity() * sizeof(uint32_t);
+			if (after > before)
+				AddBytes(img, after - before);
+			else
+				SubBytes(img, before - after);
+			added = &cache.added;
+		}
+	}
+	// Applied after the scan (the pixels added are never ones the sprite drew, which alone give)
+	auto *pixels = static_cast<uint8_t *>(Target->pixels);
+	const uint32_t *pairs = added->data();
+	for (size_t k = 0; k + 1 < added->size(); k += 2) {
+		const size_t at = FreeAt(pairs[k], w);
+		const PixelProvenance d = Plane[FreeAt(pairs[k + 1], w)];
+		pixels[at] = d.written;
+		Plane[at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), d.source, d.written, 2, 0, TrackShade, d.light, 0, TrackOutline, 0, TrackSerial };
 	}
 }
 
@@ -1588,30 +2422,39 @@ void CommitBehind()
 {
 	const size_t rowLen = static_cast<size_t>(Free.x1 - Free.x0);
 	if (BehindProv.size() != Plane.size() || SavedIdx.size() != rowLen * (Free.y1 - Free.y0) || SavedProv.size() != SavedIdx.size()) return;
-	for (int y = Free.y0; y < Free.y1; ++y)
+	const bool haveBehind2 = Behind2Prov.size() == Plane.size();
+	const bool haveBlendLit = !BlendLit.empty();
+	for (int y = Free.y0; y < Free.y1; ++y) {
+		const size_t rowAt = static_cast<size_t>(y) * PlanePitch;
+		const PixelProvenance *plane = &Plane[rowAt];
+		const PixelProvenance *savedProv = &SavedProv[(y - Free.y0) * rowLen];
+		const uint8_t *savedIdx = &SavedIdx[(y - Free.y0) * rowLen];
 		for (int x = Free.x0; x < Free.x1; ++x) {
-			const size_t at = static_cast<size_t>(y) * PlanePitch + x;
-			if (Plane[at].serial != Free.serial || Plane[at].blend != 0) continue; // (a blended pixel kept what was behind it as it drew: KeepBehind)
-			const size_t saved = (y - Free.y0) * rowLen + (x - Free.x0);
-			PixelProvenance behind = SavedProv[saved];
-			uint8_t index = SavedIdx[saved];
-			if (behind.blend != 0) { // a blended pixel behind: its art as drawn opaque (one layer deep), as KeepBehind keeps it
-				if (behind.image != 0 && behind.written == index && at < BlendLit.size()) index = behind.written = BlendLit[at];
+			if (plane[x].serial != Free.serial || plane[x].blend != 0) continue; // (a blended pixel kept what was behind it as it drew: KeepBehind)
+			const size_t at = rowAt + x;
+			PixelProvenance behind = savedProv[x - Free.x0];
+			uint8_t index = savedIdx[x - Free.x0];
+			if (behind.blend != 0 && !IsTint(behind, index)) { // a blended pixel behind: its art as drawn opaque (one layer deep), as KeepBehind keeps it
+				if (behind.image != 0 && behind.written == index && haveBlendLit && at < BlendLit.size()) index = behind.written = BlendLit[at];
 				behind.blend = 0;
 			}
-			if (behind.free != 0 && Behind2Prov.size() == Plane.size()) {
+			if ((behind.free != 0 || behind.blend != 0) && haveBehind2) { // (a see-through box behind keeps its own behind: Tint)
 				Behind2Idx[at] = BehindIdx[at];
 				Behind2Prov[at] = BehindProv[at];
 			}
 			BehindIdx[at] = index;
 			BehindProv[at] = behind;
 		}
+	}
 }
 
 void End()
 {
 	if (!Active) return;
-	if (MainThreadId != std::thread::id {} && std::this_thread::get_id() != MainThreadId) return;
+	if (!OnMainThread()) {
+		EndOffThread();
+		return;
+	}
 	if (Free.on) {
 		ExtendFootprint();
 		CommitBehind();
@@ -1768,23 +2611,30 @@ void MatchBrightness(ChannelGrade &c, uint64_t live, uint32_t n, uint64_t aboveB
  * art's, so counting is all a pixel costs; the grade is made from the 256 counts (ToGrade), not from every pixel.
  */
 struct GradeSums {
-	const uint8_t *palette = nullptr;     ///< the reference palette of the art (the first's: a draw's art shares one)
-	bool chromatic = false;               ///< font TRN tinting: keep per-channel grade; false: achromatic luma dimming (no colour pops)
-	std::array<uint32_t, 256> count {};   ///< how many pixels have each reference index
-	std::array<uint8_t, 256> written {};  ///< the index the game drew them as (the last one seen)
+	const uint8_t *palette = nullptr;    ///< the reference palette of the art (the first's: a draw's art shares one)
+	bool chromatic = false;              ///< font TRN tinting: keep per-channel grade; false: achromatic luma dimming (no colour pops)
+	std::array<uint32_t, 256> count {};  ///< how many pixels have each reference index
+	std::array<uint8_t, 256> written {}; ///< the index the game drew them as (the last one seen)
+	uint32_t art = 0;                    ///< the image the draw's pixels show (ArtMatch), when they all show one
+	bool oneArt = true;
 
-	void Add(const uint8_t *refPalette, uint8_t source, uint8_t index, bool isChromatic = false)
+	void Add(const uint8_t *refPalette, uint8_t source, uint8_t index, bool isChromatic = false, uint32_t image = 0)
 	{
 		if (palette == nullptr) palette = refPalette;
 		chromatic = chromatic || isChromatic;
 		++count[source];
 		written[source] = index;
+		if (art == 0) art = image;
+		else if (image != art) oneArt = false;
 	}
 
 	void Merge(const GradeSums &o)
 	{
 		if (palette == nullptr) palette = o.palette;
 		chromatic = chromatic || o.chromatic;
+		if (art == 0) art = o.art;
+		else if (o.art != 0 && o.art != art) oneArt = false;
+		oneArt = oneArt && o.oneArt;
 		for (int s = 0; s < 256; ++s) {
 			if (o.count[s] == 0) continue;
 			count[s] += o.count[s];
@@ -1850,9 +2700,7 @@ struct GradeSums {
 					const uint32_t c = count[s];
 					if (c == 0) continue;
 					const uint8_t *ref3 = &palette[s * 3];
-					total += c * (std::clamp(ref3[0] * sc + add, 0.0, 255.0)
-					    + std::clamp(ref3[1] * sc + add, 0.0, 255.0)
-					    + std::clamp(ref3[2] * sc + add, 0.0, 255.0));
+					total += c * (std::clamp(ref3[0] * sc + add, 0.0, 255.0) + std::clamp(ref3[1] * sc + add, 0.0, 255.0) + std::clamp(ref3[2] * sc + add, 0.0, 255.0));
 				}
 				return total;
 			};
@@ -1866,7 +2714,45 @@ struct GradeSums {
 				g.offset = std::min<int32_t>(0, g.offset + static_cast<int32_t>(std::lround((lo + hi) / 2.0)));
 			}
 		}
+		if (ArtMatch && art != 0 && oneArt && refLuma > 0) MatchOnArt(g, std::min(1.0, static_cast<double>(liveLuma) / static_cast<double>(refLuma)));
 		return { g, g, g };
+	}
+
+	/** ArtMatch: ``g`` re-solved so the art's mean comes out ``k`` times its own (offset in -255..0, else the slope up to 1 with no offset). */
+	void MatchOnArt(ChannelGrade &g, double k) const
+	{
+		if (art >= Images.size()) return;
+		const std::vector<uint32_t> &h = LumaHistogram(Images[art]);
+		if (h.size() != 256) return;
+		double total = 0;
+		for (int v = 0; v < 256; ++v)
+			total += static_cast<double>(h[v]) * v;
+		if (total <= 0) return;
+		const double target = k * total;
+		const auto predicted = [&](double sc, double add) {
+			double t = 0;
+			for (int v = 0; v < 256; ++v)
+				if (h[v] != 0) t += h[v] * std::clamp(v * sc + add, 0.0, 255.0);
+			return t;
+		};
+		double sc = g.factor / 65536.0;
+		double off = 0;
+		if (predicted(sc, 0) < target) {
+			double lo = sc, hi = 1.0;
+			for (int i = 0; i < 16; ++i) {
+				const double mid = (lo + hi) / 2;
+				(predicted(mid, 0) < target ? lo : hi) = mid;
+			}
+			sc = (lo + hi) / 2;
+		} else {
+			double lo = -255.0, hi = 0.0;
+			for (int i = 0; i < 14; ++i) {
+				const double mid = (lo + hi) / 2;
+				(predicted(sc, mid) < target ? lo : hi) = mid;
+			}
+			off = (lo + hi) / 2;
+		}
+		g = ChannelGrade::Line(sc, off);
 	}
 };
 
@@ -1892,10 +2778,19 @@ struct LocalSums {
 		++n;
 	}
 
-	inline void AddAchromatic(SDL_Color c, const uint8_t *ref3)
+	uint64_t art = 0;   ///< the art's r+g+b over the pixels' blocks (ArtMatch), when artN == n
+	uint32_t artN = 0;
+	uint16_t arts[Most]; ///< each block's art r+g+b
+
+	inline void AddAchromatic(SDL_Color c, const uint8_t *ref3, uint16_t artSum = 0xFFFF)
 	{
 		const uint32_t lv = static_cast<uint32_t>(c.r) + c.g + c.b;
 		const uint32_t rv = static_cast<uint32_t>(ref3[0]) + ref3[1] + ref3[2];
+		if (artSum != 0xFFFF) {
+			art += artSum;
+			arts[artN] = artSum;
+			++artN;
+		}
 		live[0] += lv;
 		ref[0] += rv;
 		refs[n][0] = ref3[0];
@@ -1954,6 +2849,35 @@ struct LocalSums {
 				g.offset = std::min<int32_t>(0, g.offset + static_cast<int32_t>(std::lround((lo + hi) / 2.0)));
 			}
 		}
+		if (ArtMatch && artN == n && art > 0 && refLuma > 0) {
+			// ArtMatch, locally: the art round the pixel keeps the share of its brightness the light left the 1997 pixels (the line's offset
+			// solved on the art's mean, no clamping counted; where no offset is dark enough, the slope)
+			// (each block taken as grey at its mean channel; channels clamp at black, as the grade does)
+			const double k = std::min(1.0, static_cast<double>(liveLuma) / static_cast<double>(refLuma));
+			const double target = k * static_cast<double>(art) / 3.0;
+			const auto predicted = [&](double sc, double add) {
+				double t = 0;
+				for (uint32_t i = 0; i < artN; ++i)
+					t += std::clamp(arts[i] / 3.0 * sc + add, 0.0, 255.0);
+				return t;
+			};
+			const double sc = g.factor / 65536.0;
+			if (predicted(sc, 0) < target) {
+				double lo = sc, hi = 1.0;
+				for (int i = 0; i < 12; ++i) {
+					const double mid = (lo + hi) / 2;
+					(predicted(mid, 0) < target ? lo : hi) = mid;
+				}
+				g = ChannelGrade::Line((lo + hi) / 2, 0);
+			} else {
+				double lo = -255.0, hi = 0.0;
+				for (int i = 0; i < 12; ++i) {
+					const double mid = (lo + hi) / 2;
+					(predicted(sc, mid) < target ? lo : hi) = mid;
+				}
+				g = ChannelGrade::Line(sc, (lo + hi) / 2);
+			}
+		}
 		return { g, g, g };
 	}
 };
@@ -1983,16 +2907,22 @@ bool Graded(const PixelProvenance &p, uint8_t index)
  */
 void PrepareRows(SDL_Surface *pal, int y0, int y1, BandSums *sums)
 {
-	for (int y = std::max(y0, ViewY0); y < std::min(y1, ViewY1); ++y) {
-		for (int x = ViewX0; x < ViewX1; ++x) {
-			PixelProvenance &p = Plane[static_cast<size_t>(y) * PlanePitch + x];
-			if (p.image != 0 && Stale(p, x, y)) p = {};
+	const ComposeSource &s = Src;
+	for (int y = std::max(y0, s.viewY0); y < std::min(y1, s.viewY1); ++y) {
+		for (int x = s.viewX0; x < s.viewX1; ++x) {
+			PixelProvenance &p = s.plane[static_cast<size_t>(y) * s.pitch + x];
+			if (p.image != 0 && s.Stale(p, x, y)) p = {};
 		}
 	}
 	if (sums == nullptr) return;
 	const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
-	const bool haveBehind = BehindProv.size() == Plane.size();
-	const bool haveBehind2 = Behind2Prov.size() == Plane.size();
+	const bool haveBehind = s.behind != nullptr;
+	const bool haveBehind2 = s.behind2 != nullptr;
+	const PixelProvenance *plane = s.plane;
+	const PixelProvenance *behindProv = s.behind;
+	const uint8_t *behindIdx = s.behindIdx;
+	const PixelProvenance *behind2Prov = s.behind2;
+	const uint8_t *behind2Idx = s.behind2Idx;
 	uint32_t lastSerial = 0;
 	GradeSums *last = nullptr;
 	// ``shown``: the index the art is graded by, the pixel's own but for a blended one (its lit index: the pair its draw would have made opaque)
@@ -2001,27 +2931,28 @@ void PrepareRows(SDL_Surface *pal, int y0, int y1, BandSums *sums)
 		const HdImage &img = Images[p.image];
 		if (p.shade == ShadeLevel) {
 			const size_t at = static_cast<size_t>(img.palette) * 16 + p.light;
-			if (at < sums->levels.size()) sums->levels[at].Add(img.ref.data(), p.source, shown);
+			if (at < sums->levels.size()) sums->levels[at].Add(RefOf(img), p.source, shown);
 			return;
 		}
 		if (last == nullptr || p.serial != lastSerial) {
 			last = &sums->draws[p.serial];
 			lastSerial = p.serial;
 		}
-		last->Add(img.ref.data(), p.source, shown, img.font);
+		last->Add(RefOf(img), p.source, shown, img.font, p.image);
 	};
 	for (int y = y0; y < y1; ++y) {
 		for (int x = 0; x < pal->w; ++x) {
 			const size_t at = static_cast<size_t>(y) * pal->pitch + x;
-			const PixelProvenance &p = Plane[at];
-			if (p.image == 0) continue;
-			const bool blended = p.blend != 0 && Blended(p, at);
-			add(p, pixels[at], blended ? BlendLit[at] : pixels[at]);
+			const PixelProvenance &p = plane[at];
+			const bool tint = p.image == 0 && IsTint(p, pixels[at]) && !s.Stale(p, x, y); // (a see-through box: what shows under it)
+			if (p.image == 0 && !tint) continue;
+			const bool blended = p.blend != 0 && s.Blended(p, at);
+			if (!tint) add(p, pixels[at], blended ? s.blendLit[at] : pixels[at]);
 			// what shows behind a free silhouette, or half behind a blended pixel that still shows, is graded as its own draw
-			if (haveBehind && (p.free != 0 || (blended && p.written == pixels[at])) && !Stale(BehindProv[at], x, y)) {
-				add(BehindProv[at], BehindIdx[at], BehindIdx[at]);
-				if (haveBehind2 && BehindProv[at].free != 0 && !Stale(Behind2Prov[at], x, y))
-					add(Behind2Prov[at], Behind2Idx[at], Behind2Idx[at]);
+			if (haveBehind && (p.free != 0 || tint || (blended && p.written == pixels[at])) && !s.Stale(behindProv[at], x, y)) {
+				add(behindProv[at], behindIdx[at], behindIdx[at]);
+				if (haveBehind2 && (behindProv[at].free != 0 || IsTint(behindProv[at], behindIdx[at])) && !s.Stale(behind2Prov[at], x, y))
+					add(behind2Prov[at], behind2Idx[at], behind2Idx[at]);
 			}
 		}
 	}
@@ -2054,8 +2985,8 @@ void PrepareGrades(std::vector<BandSums> &sums, const SDL_Color *live)
 /** A local grade (shade 1): the sums over the pixels of the same draw within LocalRadius of (``x``, ``y``). False when there are none. */
 bool LocalGrade(const PixelProvenance *plane, const uint8_t *idx, int pitch, int w, int h, int x, int y, uint32_t serial, const SDL_Color *live, Grade &out)
 {
-	const bool chromatic = !ChromaticLocalDraws.empty() && ChromaticLocalDraws.count(serial) != 0;
-	const bool isMainPlane = (plane == Plane.data());
+	const bool chromatic = !Src.chromaticLocal->empty() && Src.chromaticLocal->count(serial) != 0;
+	const bool isMainPlane = (plane == Src.plane);
 	const int qy0 = std::max(0, y - LocalRadius), qy1 = std::min(h - 1, y + LocalRadius);
 	const int qx0 = std::max(0, x - LocalRadius), qx1 = std::min(w - 1, x + LocalRadius);
 	LocalSums s;
@@ -2066,9 +2997,15 @@ bool LocalGrade(const PixelProvenance *plane, const uint8_t *idx, int pitch, int
 				const size_t at = rowBase + qx;
 				const PixelProvenance &q = plane[at];
 				if (q.serial != serial || !Graded(q, idx[at])) continue;
-				const uint8_t shown = isMainPlane ? ShownIndex(q, at, idx[at]) : idx[at];
+				const uint8_t shown = isMainPlane ? Src.ShownIndex(q, at, idx[at]) : idx[at];
 				if (IsCycled(q.source, shown)) continue;
-				s.AddAchromatic(live[shown], &Images[q.image].ref[q.source * 3]);
+				const HdImage &qi = Images[q.image];
+				uint16_t artSum = 0xFFFF;
+				if (ArtMatch && !qi.blockSum.empty()) {
+					const int sx = qx - q.left, sy = qy - q.top;
+					if (sx >= 0 && sy >= 0 && sx < qi.loW && sy < qi.loH) artSum = qi.blockSum[static_cast<size_t>(sy) * qi.loW + sx];
+				}
+				s.AddAchromatic(live[shown], &RefOf(qi)[q.source * 3], artSum);
 			}
 		}
 		if (s.n == 0) return false;
@@ -2081,9 +3018,9 @@ bool LocalGrade(const PixelProvenance *plane, const uint8_t *idx, int pitch, int
 			const size_t at = rowBase + qx;
 			const PixelProvenance &q = plane[at];
 			if (q.serial != serial || !Graded(q, idx[at])) continue;
-			const uint8_t shown = isMainPlane ? ShownIndex(q, at, idx[at]) : idx[at];
+			const uint8_t shown = isMainPlane ? Src.ShownIndex(q, at, idx[at]) : idx[at];
 			if (IsCycled(q.source, shown)) continue;
-			s.Add(live[shown], &Images[q.image].ref[q.source * 3]);
+			s.Add(live[shown], &RefOf(Images[q.image])[q.source * 3]);
 		}
 	}
 	if (s.n == 0) return false;
@@ -2107,7 +3044,7 @@ const Grade *GradeOf(const PixelProvenance &p, const PixelProvenance *plane, con
 	const HdImage &img = Images[p.image];
 	if (!img.hasRef) return nullptr;
 	const size_t pos = static_cast<size_t>(y) * pitch + x;
-	const uint8_t index = plane == Plane.data() ? ShownIndex(p, pos, idx[pos]) : idx[pos]; // (a blended pixel: graded by its lit index)
+	const uint8_t index = plane == Src.plane ? Src.ShownIndex(p, pos, idx[pos]) : idx[pos]; // (a blended pixel: graded by its lit index)
 	// a colour the level animates follows the animation, not the light: graded on its own, as no grade of the rest fits it
 	const bool cycled = IsCycled(p.source, index);
 	if (!cycled && p.shade == ShadeDraw) {
@@ -2123,7 +3060,7 @@ const Grade *GradeOf(const PixelProvenance &p, const PixelProvenance *plane, con
 	} else if (!cycled && p.shade == ShadeLocal && LocalGrade(plane, idx, pitch, w, h, x, y, p.serial, live, scratch)) {
 		return &scratch;
 	}
-	const uint8_t *ref = &img.ref[p.source * 3];
+	const uint8_t *ref = &RefOf(img)[p.source * 3];
 	const SDL_Color c = live[index];
 	if (p.shade == ShadePixel || cycled)
 		scratch = { ChannelGrade(ref[0], c.r), ChannelGrade(ref[1], c.g), ChannelGrade(ref[2], c.b) };
@@ -2149,8 +3086,8 @@ float FloorFactorOf(const PixelProvenance &p, FloorCache &last)
 {
 	if (MinBright <= 0 || !Images[p.image].monster) return 0;
 	if (last.serial != p.serial) {
-		const auto found = DrawLights.find(p.serial);
-		last = { p.serial, found != DrawLights.end() ? MinBright * (found->second / 255.0F) : 0 };
+		const auto found = Src.drawLights->find(p.serial);
+		last = { p.serial, found != Src.drawLights->end() ? MinBright * (found->second / 255.0F) : 0 };
 	}
 	return last.factor;
 }
@@ -2231,14 +3168,14 @@ inline bool BlockAllOpaque(const HdImage &img, const PixelProvenance &p, int x, 
 	uint32_t mask = 0xFF000000U;
 	if (img.idx.empty()) {
 		for (int j = 0; j < n; ++j) {
-			const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+			const uint32_t *src = Row32(img, v0 + j) + u0;
 			for (int i = 0; i < n; ++i)
 				mask &= src[i];
 		}
 	} else {
 		const uint32_t *cols = img.colours.data();
 		for (int j = 0; j < n; ++j) {
-			const uint8_t *src = &img.idx[static_cast<size_t>(v0 + j) * img.w + u0];
+			const uint8_t *src = Row8(img, v0 + j) + u0;
 			for (int i = 0; i < n; ++i)
 				mask &= cols[src[i]];
 		}
@@ -2251,8 +3188,43 @@ inline bool BlockAllOpaque(const HdImage &img, const PixelProvenance &p, int x, 
  * by ``grade`` (GradeOf; null: as it is). Where the art is not opaque it blends over ``under`` (n x n, packed) or, without it, over ``c``.
  * False when the pixel is outside the art.
  */
+/**
+ * One grade (and monster floor) as three tables of 256: a channel's graded value is a function of the art's value in that channel alone, the floor
+ * included, so a table gives exactly what ChannelGrade::apply and ApplyFloor give. For full-colour art (more than 256 colours: no graded palette),
+ * whose every pixel was graded with three multiplies and clamps (perf-1201: a fifth of the compose time). A few grades at once (a row crosses
+ * pillars of a few light levels and a few draws), keyed by the grade's address: only grades that stay put while the frame is composed.
+ */
+struct ChannelLutCache {
+	struct Entry {
+		const Grade *grade = nullptr;
+		float floor = -1;
+		std::array<uint8_t, 768> lut;
+	};
+	std::array<Entry, 16> entries;
+	int next = 0;
+
+	const uint8_t *For(const Grade *g, float floorFactor)
+	{
+		for (const Entry &e : entries)
+			if (e.grade == g && e.floor == floorFactor) return e.lut.data();
+		Entry &e = entries[next];
+		next = (next + 1) % static_cast<int>(entries.size());
+		for (uint32_t v = 0; v < 256; ++v) {
+			uint32_t r = g->r.apply(v), gg = g->g.apply(v), b = g->b.apply(v);
+			if (floorFactor > 0) ApplyFloor(floorFactor, v, v, v, r, gg, b);
+			e.lut[v] = static_cast<uint8_t>(r);
+			e.lut[256 + v] = static_cast<uint8_t>(gg);
+			e.lut[512 + v] = static_cast<uint8_t>(b);
+		}
+		e.grade = g;
+		e.floor = floorFactor;
+		return e.lut.data();
+	}
+};
+
 bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL_Color c, const Grade *grade, uint32_t *dst, int outW, const uint32_t *under,
-    float floorFactor = 0, const SDL_Color *live = nullptr, OutlineCache *outlineCache = nullptr, GradedPaletteCache *palCache = nullptr)
+    float floorFactor = 0, const SDL_Color *live = nullptr, OutlineCache *outlineCache = nullptr, GradedPaletteCache *palCache = nullptr,
+    const uint8_t *channelLut = nullptr)
 {
 	const int n = Scale;
 	const int sx = x - p.left;
@@ -2265,16 +3237,54 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	const bool indexed = !img.idx.empty();
 	const uint32_t *colours = img.colours.data();
 
-	// Fast path: inside art, un-outlined, exact 1:n scale (handles monsters with floorFactor > 0 too!)
-	if (inArt && !outlined && exactScale) {
+	// Fast path: inside art, un-outlined, exact 1:n scale (handles monsters with floorFactor > 0 too!). Graded indexed art needs the
+	// palette cache (without one it takes the general path below, which reads the indices)
+	if (inArt && !outlined && exactScale && (!indexed || grade == nullptr || palCache != nullptr)) {
 		const int u0 = sx * n;
 		const int v0 = sy * n;
 		const uint32_t flat = 0xFF000000U | (c.r << 16) | (c.g << 8) | c.b;
+		if (indexed && grade != nullptr && palCache == nullptr) {
+			// A grade made for this pixel alone (a local or per-pixel grade, GradeOf's scratch): grading the block's n x n pixels costs less
+			// than a graded palette of up to 256 colours, which the next pixel's grade would throw away (perf-1201). The same values as the
+			// palette's: a clear pixel shows what is under it, the rest graded, floored and blended as GradedPaletteCache does.
+			const ChannelGrade gr = grade->r, gg = grade->g, gb = grade->b;
+			const bool hasFloor = floorFactor > 0;
+			for (int j = 0; j < n; ++j) {
+				const uint8_t *src = Row8(img, v0 + j) + u0;
+				uint32_t *out = dst + static_cast<size_t>(j) * outW;
+				for (int i = 0; i < n; ++i) {
+					const uint32_t s = colours[src[i]];
+					const uint32_t a = s >> 24;
+					if (a == 0) {
+						out[i] = under != nullptr ? under[j * n + i] : flat;
+						continue;
+					}
+					const uint32_t artR = (s >> 16) & 0xFF, artG = (s >> 8) & 0xFF, artB = s & 0xFF;
+					uint32_t r = gr.apply(artR), g = gg.apply(artG), b = gb.apply(artB);
+					if (hasFloor) ApplyFloor(floorFactor, artR, artG, artB, r, g, b);
+					if (a < 255) {
+						uint32_t br = c.r, bg = c.g, bb = c.b;
+						if (under != nullptr) {
+							const uint32_t u = under[j * n + i];
+							br = (u >> 16) & 0xFF;
+							bg = (u >> 8) & 0xFF;
+							bb = u & 0xFF;
+						}
+						const uint32_t ia = 255 - a;
+						r = Div255(r * a + br * ia);
+						g = Div255(g * a + bg * ia);
+						b = Div255(b * a + bb * ia);
+					}
+					out[i] = 0xFF000000U | (r << 16) | (g << 8) | b;
+				}
+			}
+			return true;
+		}
 		if (indexed) {
 			const uint32_t *lut = (grade != nullptr && palCache != nullptr) ? palCache->Get(p.image, img, *grade, floorFactor) : colours;
 			if (grade == nullptr || palCache != nullptr) {
 				for (int j = 0; j < n; ++j) {
-					const uint8_t *src = &img.idx[static_cast<size_t>(v0 + j) * img.w + u0];
+					const uint8_t *src = Row8(img, v0 + j) + u0;
 					uint32_t *out = dst + static_cast<size_t>(j) * outW;
 					if (n == 4) {
 						const uint32_t s0 = lut[src[0]], s1 = lut[src[1]], s2 = lut[src[2]], s3 = lut[src[3]];
@@ -2314,7 +3324,7 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 		}
 		if (grade == nullptr) {
 			for (int j = 0; j < n; ++j) {
-				const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+				const uint32_t *src = Row32(img, v0 + j) + u0;
 				uint32_t *out = dst + static_cast<size_t>(j) * outW;
 				if (n == 4 && ((src[0] & src[1] & src[2] & src[3]) >= 0xFF000000U)) {
 					out[0] = src[0];
@@ -2352,7 +3362,7 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 		const ChannelGrade gr = grade->r, gg = grade->g, gb = grade->b;
 		const bool hasFloor = floorFactor > 0;
 		for (int j = 0; j < n; ++j) {
-			const uint32_t *src = &img.px[static_cast<size_t>(v0 + j) * img.w + u0];
+			const uint32_t *src = Row32(img, v0 + j) + u0;
 			uint32_t *out = dst + static_cast<size_t>(j) * outW;
 			for (int i = 0; i < n; ++i) {
 				const uint32_t s = src[i];
@@ -2364,10 +3374,17 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 				const uint32_t artR = (s >> 16) & 0xFF;
 				const uint32_t artG = (s >> 8) & 0xFF;
 				const uint32_t artB = s & 0xFF;
-				uint32_t r = gr.apply(artR);
-				uint32_t g = gg.apply(artG);
-				uint32_t b = gb.apply(artB);
-				if (hasFloor) ApplyFloor(floorFactor, artR, artG, artB, r, g, b);
+				uint32_t r, g, b;
+				if (channelLut != nullptr) { // (ChannelLutCache: the same values)
+					r = channelLut[artR];
+					g = channelLut[256 + artG];
+					b = channelLut[512 + artB];
+				} else {
+					r = gr.apply(artR);
+					g = gg.apply(artG);
+					b = gb.apply(artB);
+					if (hasFloor) ApplyFloor(floorFactor, artR, artG, artB, r, g, b);
+				}
 				if (a < 255) {
 					uint32_t br = c.r, bg = c.g, bb = c.b;
 					if (under != nullptr) {
@@ -2399,15 +3416,15 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	}
 	SDL_Color oc { 0, 0, 0, 255 };
 	bool skipShadow = false;
-	if (outlined && !DrawOutlines.empty()) {
+	if (outlined && !Src.drawOutlines->empty()) {
 		if (outlineCache != nullptr && outlineCache->serial == p.serial) {
 			if (outlineCache->valid) {
 				if (live != nullptr) oc = live[outlineCache->color];
 				skipShadow = outlineCache->skipShadow;
 			}
 		} else {
-			const auto found = DrawOutlines.find(p.serial);
-			if (found != DrawOutlines.end()) {
+			const auto found = Src.drawOutlines->find(p.serial);
+			if (found != Src.drawOutlines->end()) {
 				if (live != nullptr) oc = live[found->second.color];
 				skipShadow = found->second.skipShadow;
 				if (outlineCache != nullptr) *outlineCache = { p.serial, true, found->second.color, found->second.skipShadow };
@@ -2420,9 +3437,11 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	for (int j = 0; j < n; ++j) {
 		const int v = inArt ? (exactScale ? (sy * n + j) : std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n))) : 0;
 		const size_t rowAt = static_cast<size_t>(v) * img.w;
-		const uint32_t *row = inArt && !indexed ? &img.px[rowAt] : nullptr;
-		const uint8_t *indices = inArt && indexed ? &img.idx[rowAt] : nullptr;
-		const int ov = outlined ? (sy < 0 ? j : sy >= img.loH ? img.h + n + j : n + v) : 0;
+		const uint32_t *row = inArt && !indexed ? Row32(img, v) : nullptr;
+		const uint8_t *indices = inArt && indexed ? Row8(img, v) : nullptr;
+		const int ov = outlined ? (sy < 0 ? j : sy >= img.loH ? img.h + n + j
+		                                                      : n + v)
+		                        : 0;
 		const uint8_t *outRow = outlined ? &img.outlineAlpha[static_cast<size_t>(ov) * ow] : nullptr;
 		uint32_t *out = dst + static_cast<size_t>(j) * outW;
 		for (int i = 0; i < n; ++i) {
@@ -2431,7 +3450,10 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 			if (inArt) {
 				const uint32_t s = indexed ? colours[indices[us[i]]] : row[us[i]];
 				a = s >> 24;
-				isShadow = outlined && skipShadow && a > 0 && (s & 0x00FFFFFFU) == 0;
+				if (img.shadowMarked)
+					isShadow = outlined && skipShadow && IsMarkedShadow(img, rowAt + us[i]);
+				else
+					isShadow = outlined && skipShadow && a > 0 && (s & 0x00FFFFFFU) == 0;
 				r = (s >> 16) & 0xFF;
 				g = (s >> 8) & 0xFF;
 				b = s & 0xFF;
@@ -2454,7 +3476,8 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 					bb = u & 0xFF;
 				}
 				if (outlined) {
-					const int ou = sx < 0 ? i : sx >= img.loW ? img.w + n + i : n + us[i];
+					const int ou = sx < 0 ? i : sx >= img.loW ? img.w + n + i
+					                                          : n + us[i];
 					const uint32_t outA = outRow[ou];
 					const uint32_t fgA = isShadow ? 0 : a;
 					const uint32_t outW2 = Div255Round((255 - fgA) * outA);
@@ -3133,15 +4156,15 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 
 	SDL_Color oc { 0, 0, 0, 255 };
 	bool skipShadow = false;
-	if (outlined && !DrawOutlines.empty()) {
+	if (outlined && !Src.drawOutlines->empty()) {
 		if (outlineCache != nullptr && outlineCache->serial == p.serial) {
 			if (outlineCache->valid) {
 				if (live != nullptr) oc = live[outlineCache->color];
 				skipShadow = outlineCache->skipShadow;
 			}
 		} else {
-			const auto found = DrawOutlines.find(p.serial);
-			if (found != DrawOutlines.end()) {
+			const auto found = Src.drawOutlines->find(p.serial);
+			if (found != Src.drawOutlines->end()) {
 				if (live != nullptr) oc = live[found->second.color];
 				skipShadow = found->second.skipShadow;
 				if (outlineCache != nullptr) *outlineCache = { p.serial, true, found->second.color, found->second.skipShadow };
@@ -3371,11 +4394,23 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 bool ShouldDynamicLight(const HdImage &img, const PixelProvenance &p, int x, int y, uint8_t index)
 {
 	if (!DynamicLightingActive || !img.world) return false;
-	if (x < ViewX0 || x >= ViewX1 || y < ViewY0 || y >= ViewY1) return false;
+	if (x < Src.viewX0 || x >= Src.viewX1 || y < Src.viewY0 || y >= Src.viewY1) return false;
 	if (IsCycled(p.source, index)) return false;
 	if (p.shade == ShadePixel) return false;
-	if (p.shade == ShadeLocal && ChromaticLocalDraws.count(p.serial) != 0) return false;
+	if (p.shade == ShadeLocal && Src.chromaticLocal->count(p.serial) != 0) return false;
 	return true;
+}
+
+/** The ``count`` pixels at ``block`` blended half with ``c``, ``times`` times over (a see-through box, Tint; per channel as BlendColors). */
+void TintBlock(uint32_t *block, int count, SDL_Color c, int times)
+{
+	const uint32_t tint = (static_cast<uint32_t>(c.r) << 16) | (c.g << 8) | c.b;
+	for (int i = 0; i < count; ++i) {
+		uint32_t a = block[i] & 0xFFFFFFU;
+		for (int k = 0; k < times; ++k)
+			a = (a & tint) + (((a ^ tint) & 0xFEFEFEU) >> 1);
+		block[i] = 0xFF000000U | a;
+	}
 }
 
 void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frameStride)
@@ -3385,45 +4420,87 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	const int outW = frameStride;
 	const SDL_Color *live = pal->format->palette->colors;
 	const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
-	const bool havePlane = PlanePitch == pal->pitch && PlaneHeight == pal->h;
-	const bool haveBehind = havePlane && BehindProv.size() == Plane.size();
-	const bool haveBehind2 = haveBehind && Behind2Prov.size() == Plane.size();
+	const bool havePlane = Src.pitch == pal->pitch && Src.height == pal->h;
+	const bool haveBehind = havePlane && Src.behind != nullptr;
+	const bool haveBehind2 = haveBehind && Src.behind2 != nullptr;
 	Grade scratch, behindScratch, behind2Scratch;
 	GradeCache cache, behindCache, behind2Cache;
 	FloorCache floorCache, behindFloorCache, behind2FloorCache;
 	OutlineCache outlineCache, behindOutlineCache, behind2OutlineCache;
 	GradedPaletteCache palCache, behindPalCache, behind2PalCache;
+	// SampleBlock with a graded palette (GradedPaletteCache) only for a grade that stays put for its draw or light level, not for GradeOf's
+	// scratch, made anew for each pixel: its palette was rebuilt for nearly every block (perf-1201)
+	ChannelLutCache channelLuts;
+	const auto Sample = [&channelLuts](const HdImage &im, const PixelProvenance &pp, int px, int py, SDL_Color cc, const Grade *grade, uint32_t *d, int stride,
+	                        const uint32_t *und, float floorFactor, const SDL_Color *lv, OutlineCache *oc, GradedPaletteCache *pc, const Grade *scratchGrade) {
+		const bool stable = grade != scratchGrade;
+		const uint8_t *lut = stable && grade != nullptr && im.idx.empty() ? channelLuts.For(grade, floorFactor) : nullptr;
+		return SampleBlock(im, pp, px, py, cc, grade, d, stride, und, floorFactor, lv, oc, stable ? pc : nullptr, lut);
+	};
 	const auto sampleOne = [&](const HdImage &im, const PixelProvenance &pr, const PixelProvenance *planePtr, const uint8_t *idxPtr,
 	                           int x, int y, uint8_t idxByte, SDL_Color col, Grade &sc, GradeCache &gc, uint32_t *outPtr, int stride,
 	                           const uint32_t *underPtr, FloorCache &fc, OutlineCache &oc, GradedPaletteCache &pc) -> bool {
 		if (ShouldDynamicLight(im, pr, x, y, idxByte))
 			return SampleBlockDynamicLit(im, pr, x, y, col, outPtr, stride, underPtr, FloorFactorOf(pr, fc), live, &oc);
-		return SampleBlock(im, pr, x, y, col, GradeOf(pr, planePtr, idxPtr, pal->pitch, w, pal->h, x, y, live, sc, gc), outPtr, stride, underPtr,
-		    FloorFactorOf(pr, fc), live, &oc, &pc);
+		return Sample(im, pr, x, y, col, GradeOf(pr, planePtr, idxPtr, pal->pitch, w, pal->h, x, y, live, sc, gc), outPtr, stride, underPtr,
+		    FloorFactorOf(pr, fc), live, &oc, &pc, &sc);
+	};
+	// The HD block of a pixel of the doubled view (x, y) (IsZoomed): its half-size view's picture (ZoomFrame) at twice its size, into ``out``
+	const ZoomCapture *zoom = Src.zoom;
+	const auto zoomed = [&](const PixelProvenance &q, uint8_t index, int x, int y) {
+		return ZoomReady && IsZoomed(q, index) && !Src.Stale(q, x, y);
+	};
+	const auto zoomBlock = [&](int x, int y, uint32_t *out, int stride) {
+		const int zStride = zoom->width * n;
+		// Zoom doubles from the bottom right: an odd width or height leaves the first column or row a single pixel
+		const int d = x - zoom->dstX + (zoom->dstW & 1), r = y - zoom->dstY + (zoom->dstH & 1);
+		for (int j = 0; j < n; ++j) {
+			const int v = zoom->srcY * n + std::clamp((r * n + j) / 2, 0, zoom->srcH * n - 1);
+			const uint32_t *row = &ZoomFrame[static_cast<size_t>(v) * zStride];
+			for (int i = 0; i < n; ++i)
+				out[static_cast<size_t>(j) * stride + i] = row[zoom->srcX * n + std::clamp((d * n + i) / 2, 0, zoom->srcW * n - 1)];
+		}
 	};
 	// The HD block of what was behind the pixel at ``at`` (BehindProv / BehindIdx), graded as its own draw, or its plain colour, into ``under``
 	const auto behindBlock = [&](size_t at, int x, int y, uint32_t *under) {
-		const uint8_t behind = BehindIdx[at];
+		const uint8_t behind = Src.behindIdx[at];
 		const SDL_Color bc = live[behind];
-		const PixelProvenance &bp = BehindProv[at];
-		const HdImage *behindImg = bp.image != 0 && bp.written == behind && !Stale(bp, x, y) ? &Images[bp.image] : nullptr;
+		const PixelProvenance &bp = Src.behind[at];
+		if (zoomed(bp, behind, x, y)) { // the doubled view behind (a box or the cursor over it)
+			zoomBlock(x, y, under, n);
+			return;
+		}
+		if (haveBehind2 && IsTint(bp, behind) && !Src.Stale(bp, x, y)) { // a see-through box behind: its own behind, darkened (Tint)
+			const uint8_t b2 = Src.behind2Idx[at];
+			const SDL_Color b2c = live[b2];
+			const PixelProvenance &bp2 = Src.behind2[at];
+			const HdImage *b2Img = bp2.image != 0 && bp2.written == b2 && !Src.Stale(bp2, x, y) ? &Images[bp2.image] : nullptr;
+			if (zoomed(bp2, b2, x, y))
+				zoomBlock(x, y, under, n);
+			else if (b2Img == nullptr || b2Img->w == 0
+			    || !Sample(*b2Img, bp2, x, y, b2c, GradeOf(bp2, Src.behind2, Src.behind2Idx, pal->pitch, w, pal->h, x, y, live, behind2Scratch, behind2Cache), under, n, nullptr, FloorFactorOf(bp2, behind2FloorCache), live, &behind2OutlineCache, &behind2PalCache, &behind2Scratch))
+				FillBlock(under, n, n, 0xFF000000U | (b2c.r << 16) | (b2c.g << 8) | b2c.b);
+			TintBlock(under, n * n, live[bp.source], bp.light);
+			return;
+		}
+		const HdImage *behindImg = bp.image != 0 && bp.written == behind && !Src.Stale(bp, x, y) ? &Images[bp.image] : nullptr;
 		if (behindImg == nullptr || behindImg->w == 0) {
 			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
 			return;
 		}
 		const uint32_t *under2Ptr = nullptr;
 		uint32_t under2[64];
-		if (bp.free != 0 && haveBehind2 && (behindImg->hasShadow2 || !BlockAllOpaque(*behindImg, bp, x, y, n))) {
-			const uint8_t b2 = Behind2Idx[at];
+		if (bp.free != 0 && haveBehind2 && ((DynamicLightingActive && behindImg->hasShadow2) || !BlockAllOpaque(*behindImg, bp, x, y, n))) {
+			const uint8_t b2 = Src.behind2Idx[at];
 			const SDL_Color b2c = live[b2];
-			const PixelProvenance &bp2 = Behind2Prov[at];
-			const HdImage *b2Img = bp2.image != 0 && bp2.written == b2 && !Stale(bp2, x, y) ? &Images[bp2.image] : nullptr;
+			const PixelProvenance &bp2 = Src.behind2[at];
+			const HdImage *b2Img = bp2.image != 0 && bp2.written == b2 && !Src.Stale(bp2, x, y) ? &Images[bp2.image] : nullptr;
 			if (b2Img == nullptr || b2Img->w == 0
-			    || !sampleOne(*b2Img, bp2, Behind2Prov.data(), Behind2Idx.data(), x, y, b2, b2c, behind2Scratch, behind2Cache, under2, n, nullptr, behind2FloorCache, behind2OutlineCache, behind2PalCache))
+			    || !sampleOne(*b2Img, bp2, Src.behind2, Src.behind2Idx, x, y, b2, b2c, behind2Scratch, behind2Cache, under2, n, nullptr, behind2FloorCache, behind2OutlineCache, behind2PalCache))
 				FillBlock(under2, n, n, 0xFF000000U | (b2c.r << 16) | (b2c.g << 8) | b2c.b);
 			under2Ptr = under2;
 		}
-		if (!sampleOne(*behindImg, bp, BehindProv.data(), BehindIdx.data(), x, y, behind, bc, behindScratch, behindCache, under, n, under2Ptr, behindFloorCache, behindOutlineCache, behindPalCache))
+		if (!sampleOne(*behindImg, bp, Src.behind, Src.behindIdx, x, y, behind, bc, behindScratch, behindCache, under, n, under2Ptr, behindFloorCache, behindOutlineCache, behindPalCache))
 			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
 	};
 	for (int y = y0; y < y1; ++y) {
@@ -3433,19 +4510,32 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 			const SDL_Color c = live[index];
 			const uint32_t flat = 0xFF000000U | (c.r << 16) | (c.g << 8) | c.b;
 			uint32_t *dst = &frameBuf[static_cast<size_t>(y) * n * outW + static_cast<size_t>(x) * n];
-			const PixelProvenance *p = havePlane ? &Plane[at] : nullptr; // (PrepareRows cleared the pixels drawn before the view was drawn anew)
+			const PixelProvenance *p = havePlane ? &Src.plane[at] : nullptr; // (PrepareRows cleared the pixels drawn before the view was drawn anew)
 			const HdImage *img = p != nullptr && p->image != 0 && p->written == index ? &Images[p->image] : nullptr;
+			if (img == nullptr && p != nullptr && zoomed(*p, index, x, y)) {
+				zoomBlock(x, y, dst, outW);
+				continue;
+			}
+			if (img == nullptr && p != nullptr && haveBehind && IsTint(*p, index) && !Src.Stale(*p, x, y)) {
+				// A see-through box (Tint): the HD block of what was behind it, blended half with the box's colour as often as the box went over it
+				uint32_t under[64];
+				behindBlock(at, x, y, under);
+				TintBlock(under, n * n, live[p->source], p->light);
+				for (int j = 0; j < n; ++j)
+					std::copy_n(&under[j * n], n, dst + static_cast<size_t>(j) * outW);
+				continue;
+			}
 			if (img == nullptr || img->w == 0) {
 				FillBlock(dst, outW, n, flat);
 				continue;
 			}
-			if (p->blend != 0 && Blended(*p, at)) {
+			if (p->blend != 0 && Src.Blended(*p, at)) {
 				// See-through: the art, graded by the index it was lit to, half over what was behind it (paletteTransparencyLookup's rule, in
 				// true colour); where the art has no pixel, the pixel's own colour, as the game blended it
 				uint32_t under[64];
 				behindBlock(at, x, y, under);
-				const SDL_Color lc = live[BlendLit[at]];
-				if (!sampleOne(*img, *p, Plane.data(), pixels, x, y, BlendLit[at], lc, scratch, cache, dst, outW, under, floorCache, outlineCache, palCache)) {
+				const SDL_Color lc = live[Src.blendLit[at]];
+				if (!sampleOne(*img, *p, Src.plane, pixels, x, y, Src.blendLit[at], lc, scratch, cache, dst, outW, under, floorCache, outlineCache, palCache)) {
 					FillBlock(dst, outW, n, flat);
 					continue;
 				}
@@ -3462,17 +4552,17 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 				// Free silhouette: only sample behindBlock when the foreground block has any non-opaque pixel (or shadow2 suppression)
 				const bool needBehind = (DynamicLightingActive && img->hasShadow2) || !BlockAllOpaque(*img, *p, x, y, n);
 				if (!needBehind) {
-					if (!sampleOne(*img, *p, Plane.data(), pixels, x, y, index, c, scratch, cache, dst, outW, nullptr, floorCache, outlineCache, palCache))
+					if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, nullptr, floorCache, outlineCache, palCache))
 						FillBlock(dst, outW, n, flat);
 					continue;
 				}
 				uint32_t under[64];
 				behindBlock(at, x, y, under);
-				if (!sampleOne(*img, *p, Plane.data(), pixels, x, y, index, c, scratch, cache, dst, outW, under, floorCache, outlineCache, palCache))
+				if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, under, floorCache, outlineCache, palCache))
 					FillBlock(dst, outW, n, flat);
 				continue;
 			}
-			if (!sampleOne(*img, *p, Plane.data(), pixels, x, y, index, c, scratch, cache, dst, outW, nullptr, floorCache, outlineCache, palCache))
+			if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, nullptr, floorCache, outlineCache, palCache))
 				FillBlock(dst, outW, n, flat);
 		}
 	}
@@ -3493,22 +4583,22 @@ uint32_t FadeLevel(const SDL_Color *live)
  * adds), and no art without HD, which shows as a pixel that no longer holds what it held when the sprite had drawn (a wall in front, a
  * missile, the automap's lines, the panels, the cursor). Art without HD that writes the very index that was there goes unnoticed.
  */
-void ComposeOverlays(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
+void ComposeOverlays(SDL_Surface *pal, uint32_t *frameBuf, int frameStride, int bandY0 = 0, int bandY1 = 1 << 30)
 {
-	if (PlanePitch != pal->pitch || PlaneHeight != pal->h) return;
+	if (Src.pitch != pal->pitch || Src.height != pal->h) return;
 	const uint32_t fade = FadeLevel(pal->format->palette->colors);
 	if (fade == 0) return;
 	const int n = Scale;
 	const int outW = frameStride;
 	const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
-	for (const Overlay &o : Overlays) {
+	for (const Overlay &o : *Src.overlays) {
 		const HdImage &img = Images[o.fx];
 		const int half = img.w / 2;
-		for (int y = std::max(o.y0, 0); y < std::min(o.y1, pal->h); ++y) {
+		for (int y = std::max({ o.y0, 0, bandY0 }); y < std::min({ o.y1, pal->h, bandY1 }); ++y) { // (a band of rows per compose thread)
 			const int sy = y - o.top;
 			for (int x = std::max(o.x0, 0); x < std::min(o.x1, pal->w); ++x) {
 				const size_t at = static_cast<size_t>(y) * pal->pitch + x;
-				const PixelProvenance &p = Plane[at];
+				const PixelProvenance &p = Src.plane[at];
 				if (p.image != 0 && p.written == pixels[at] && static_cast<int32_t>(p.serial - o.serial) > 0) {
 					if (p.under == 0) continue;
 				} else if (pixels[at] != o.seen[static_cast<size_t>(y - o.y0) * (o.x1 - o.x0) + (x - o.x0)]) {
@@ -3541,21 +4631,91 @@ void ComposeOverlays(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 	}
 }
 
+/** Whether a malloc_trim runs (TrimAfterUnloads), and whether another was asked for meanwhile. */
+std::atomic<bool> Trimming { false };
+std::atomic<bool> TrimAgain { false };
+
+/**
+ * The C library's heap gives the memory of the images let go of back to the system (glibc: malloc_trim) once they took 256 MB or more since it
+ * last did: freed, the pixels of thousands of images (a level's tiles, a monster type's frames) stayed with the process (perf-1201: RSS 9 GB
+ * where the images took 2.3 GB). On a thread of its own: trimming a heap of several GB takes a quarter of a second. ``now``: whatever was let go
+ * of (after a level load, whose decoding left memory too, or with memory low).
+ */
+void TrimAfterUnloads(size_t freed, bool now = false)
+{
+	UntrimmedBytes += freed;
+#if defined(__GLIBC__)
+	if (!TrimHeap || (!now && UntrimmedBytes < (size_t { 256 } << 20))) return;
+	UntrimmedBytes = 0;
+	bool idle = false;
+	if (!Trimming.compare_exchange_strong(idle, true)) {
+		TrimAgain = true; // (the running trim goes on with it)
+		return;
+	}
+	std::thread([]() {
+		for (;;) {
+			TrimAgain = false;
+			malloc_trim(0);
+			if (!TrimAgain.load()) break;
+		}
+		Trimming = false;
+	}).detach();
+#endif
+}
+
+/** Whether ``img`` is a hero's art (the weapon set's, held or pair art): the game frees a hero's sprites and loads them again at every level. */
+bool HeroArtImage(const HdImage &img)
+{
+	return img.file.compare(0, 14, "sprite/plrgfx/") == 0 || HeroArtFile(img.file);
+}
+
+/**
+ * Low system memory (best effort): how many bytes Collect should let go of now, 0 when memory isn't low (or wasn't looked at: every
+ * LowMemoryEvery presents). Below LowMemoryBytes available (DEVILUTIONX_HD_LOW_MEMORY_MB), what brings it back above them, and 256 MB more.
+ */
+size_t LowMemoryWant(uint32_t now)
+{
+	if (LowMemoryBytes == 0 || now - LastMemoryCheck < LowMemoryEvery) return 0;
+	LastMemoryCheck = now;
+	const uint64_t available = AvailableSystemMemory();
+	if (available == 0 || available >= LowMemoryBytes) return 0;
+	++LowMemoryEvents;
+	return static_cast<size_t>(LowMemoryBytes - available) + (size_t { 256 } << 20);
+}
+
 /**
  * Before a frame is composed (main thread): lets go of the pixels of the images nothing holds any more (PendingRelease), and, above the
  * budget, of the images held but not drawn for longest. Neither while a pixel of the PalSurface, of what free silhouettes keep behind, of a
- * tracked off-screen buffer or an effect layer still shows it: those are kept for a later frame.
+ * tracked off-screen buffer or an effect layer still shows it: those are kept for a later frame. Above the budget, images nothing holds go
+ * without waiting out their grace, and images preloaded but never drawn (untouched) count as unused however recently they were loaded: the
+ * budget bounds preloads too.
+ *
+ * A level loading (SetTileset, until the game view is drawn again): every present, the last level's art nothing holds goes without waiting
+ * out its grace (but the heroes', which the new level holds again), and the heap is trimmed: the loading screen swaps the art. Memory low
+ * (LowMemoryWant): images nothing holds, then held images not drawn in this frame, untouched ones first, then the longest undrawn, until
+ * enough is let go of; then the heap is trimmed. They are loaded again when drawn.
  */
 void Collect()
 {
 	if (!UnloadArt) return;
 	const uint32_t now = UseClock.load(std::memory_order_relaxed);
-	if (now % 30 != 0) return;
+	const bool switching = LevelSwitch.load(std::memory_order_relaxed);
+	const size_t lowWant = LowMemoryWant(now);
+	if (!switching && lowWant == 0 && CollectEvery > 1 && now % CollectEvery != 0) return;
 	const std::lock_guard<std::mutex> lock(ImagesMutex);
+	size_t freed = 0;
 	const uint32_t view = ViewClock.load(std::memory_order_relaxed);
-	const auto due = [now, view](const HdImage &img) { return view - img.letGoView >= GraceViews || now - img.letGoPresent >= GracePresents; };
 	const bool over = BudgetBytes != 0 && ResidentBytes > BudgetBytes && now - LastBudgetScan >= 30;
-	if (!over && std::none_of(PendingRelease.begin(), PendingRelease.end(), [&due](uint32_t id) { return Images[id].refs == 0 && due(Images[id]); })) return;
+	const bool low = lowWant != 0;
+	const auto due = [now, view, over, low, switching](const HdImage &img) {
+		return over || low || (switching && !HeroArtImage(img)) || view - img.letGoView >= GraceViews || now - img.letGoPresent >= GracePresents;
+	};
+	const bool switched = switching && view != LevelSwitchView; // (the new level's view is drawn: this is the last sweep)
+	if (switched) LevelSwitch = false;
+	if (!over && !low && std::none_of(PendingRelease.begin(), PendingRelease.end(), [&due](uint32_t id) { return Images[id].refs == 0 && due(Images[id]); })) {
+		if (switched) TrimAfterUnloads(0, true);
+		return;
+	}
 	std::vector<uint8_t> shown(Images.size(), 0);
 	const auto mark = [&shown](const std::vector<PixelProvenance> &plane) {
 		for (const PixelProvenance &p : plane)
@@ -3564,9 +4724,9 @@ void Collect()
 	mark(Plane);
 	for (size_t i = 0; i < BehindProv.size() && i < Plane.size(); ++i) { // what is behind a pixel shows only behind a free or blended one
 		const PixelProvenance &p = BehindProv[i];
-		if (p.image != 0 && p.image < shown.size() && (Plane[i].free != 0 || Plane[i].blend != 0)) {
-			shown[p.image] = 1;
-			if (p.free != 0 && i < Behind2Prov.size()) {
+		if ((p.image != 0 || p.blend != 0) && p.image < shown.size() && (Plane[i].free != 0 || Plane[i].blend != 0)) {
+			shown[p.image] = 1; // (0 for a see-through box behind: its own behind shows)
+			if ((p.free != 0 || p.blend != 0) && i < Behind2Prov.size()) {
 				const PixelProvenance &p2 = Behind2Prov[i];
 				if (p2.image != 0 && p2.image < shown.size()) shown[p2.image] = 1;
 			}
@@ -3574,6 +4734,11 @@ void Collect()
 	}
 	for (const Offscreen &o : Offscreens)
 		mark(o.plane);
+	mark(ZoomLive.plane); // (the zoomed view's half-size picture, composed at every present)
+	mark(ZoomLive.behind);
+	mark(ZoomLive.behind2);
+	for (const Overlay &o : ZoomLive.overlays)
+		if (o.fx < shown.size()) shown[o.fx] = 1;
 	for (const Overlay &o : Overlays)
 		shown[o.fx] = 1;
 	std::vector<uint32_t> keep;
@@ -3589,24 +4754,37 @@ void Collect()
 			continue;
 		}
 		img.pending = false;
+		freed += img.bytes;
 		Unload(img);
 		if (img.fx != 0) LetGo(img.fx);
 		img.fx = 0;
 		img.fxLooked = false;
 	}
 	PendingRelease = std::move(keep);
-	if (!over) return;
-	LastBudgetScan = now;
-	std::vector<uint32_t> idle;
-	for (uint32_t id = 1; id < Images.size(); ++id) {
-		const HdImage &img = Images[id];
-		if (img.resident && shown[id] == 0 && now - img.lastUse >= IdlePresents) idle.push_back(id);
+	if (over || low) {
+		if (over) LastBudgetScan = now;
+		std::vector<uint32_t> idle;
+		for (uint32_t id = 1; id < Images.size(); ++id) {
+			const HdImage &img = Images[id];
+			if (!img.resident || shown[id] != 0) continue;
+			if (img.untouched || now - img.lastUse >= IdlePresents || (low && img.lastUse != now)) idle.push_back(id);
+		}
+		// what was preloaded and never drawn first, then the longest undrawn
+		std::sort(idle.begin(), idle.end(), [](uint32_t a, uint32_t b) {
+			return Images[a].untouched != Images[b].untouched ? Images[a].untouched : Images[a].lastUse < Images[b].lastUse;
+		});
+		for (const uint32_t id : idle) {
+			const bool overNow = over && ResidentBytes > BudgetBytes;
+			const bool lowNow = low && freed < lowWant;
+			if (!overNow && !lowNow) break;
+			HdImage &img = Images[id];
+			if (!lowNow && !img.untouched && now - img.lastUse < IdlePresents) continue; // (the budget takes idle art alone)
+			freed += img.bytes;
+			Unload(img); // still held: drawn again, it is loaded again
+		}
 	}
-	std::sort(idle.begin(), idle.end(), [](uint32_t a, uint32_t b) { return Images[a].lastUse < Images[b].lastUse; });
-	for (const uint32_t id : idle) {
-		if (ResidentBytes <= BudgetBytes) break;
-		Unload(Images[id]); // still held: drawn again, it is loaded again
-	}
+	if (low && freed != 0) LogInfo("HD: system memory low: let go of {} MB of art", freed >> 20);
+	if (freed != 0 || switched) TrimAfterUnloads(freed, low || switching);
 }
 
 /** Loads an RGBA PNG icon from the active HD pack (loose file or .hdpk archive) and caches it by packPath. */
@@ -3671,7 +4849,7 @@ void ComposePackIcons(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 	const int n = Scale;
 	const int outW = pal->w * n;
 	const int outH = pal->h * n;
-	for (const QueuedIcon &q : QueuedIcons) {
+	for (const QueuedIcon &q : *Src.icons) {
 		if (q.icon == nullptr || q.icon->w <= 0 || q.icon->h <= 0 || q.w <= 0 || q.h <= 0) continue;
 		const PackIcon &icon = *q.icon;
 		const int dstX0 = q.x * n;
@@ -3763,6 +4941,41 @@ void ComposePackIcons(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 	}
 }
 
+/** Where the compose phases' times go (DEVILUTIONX_PERF_LOG): the frame timers, or, while the pipeline's thread composes, its own (PipelineThread). */
+double *PhaseSink = nullptr;
+
+/** perf::Timer for the compose phases (see PhaseSink). */
+class PhaseTimer {
+public:
+	explicit PhaseTimer(perf::Phase phase)
+	    : phase_(phase)
+	{
+		if (perf::On) start_ = std::chrono::steady_clock::now();
+	}
+	~PhaseTimer()
+	{
+		if (!perf::On) return;
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_).count();
+		if (PhaseSink != nullptr)
+			PhaseSink[phase_] += ms;
+		else
+			perf::AddMs(phase_, ms);
+	}
+	PhaseTimer(const PhaseTimer &) = delete;
+	PhaseTimer &operator=(const PhaseTimer &) = delete;
+
+private:
+	perf::Phase phase_;
+	std::chrono::steady_clock::time_point start_;
+};
+
+void SnapshotRows(SDL_Surface *live, int y0, int y1);
+
+/** DEVILUTIONX_HD_COMPOSE_THREADS: how many threads compose a frame (0: one per hardware thread, half of them pipelined; at most 16). */
+int ComposeThreads = 0;
+/** DEVILUTIONX_HD_PIPELINE (see Snapshot). */
+bool PipelineOn = true;
+
 struct ComposePool {
 	int numThreads = 1;
 	std::vector<std::thread> workers;
@@ -3784,11 +4997,28 @@ struct ComposePool {
 	void EnsureStarted()
 	{
 		if (!workers.empty() || numThreads > 1) return;
-		numThreads = static_cast<int>(std::clamp(std::thread::hardware_concurrency(), 1U, 16U));
+		// Pipelined, the main thread draws the next frame while these compose: half the hardware's threads leave it a core of its own (with all
+		// of them, the draw took half as long again and the frame as long as without pipelining)
+		const unsigned cores = std::max(1U, std::thread::hardware_concurrency());
+		const unsigned wanted = ComposeThreads > 0 ? static_cast<unsigned>(ComposeThreads) : PipelineOn ? std::max(1U, cores / 2)
+		                                                                                                : cores;
+		numThreads = static_cast<int>(std::clamp(wanted, 1U, 16U));
 		sums.resize(numThreads);
 		for (int t = 1; t < numThreads; ++t) {
 			workers.emplace_back([this, t]() { WorkerLoop(t); });
 		}
+	}
+
+	static void RunBand(int p, SDL_Surface *pal, uint32_t *buf, int stride, int y0, int y1, BandSums *sums)
+	{
+		if (p == 1)
+			PrepareRows(pal, y0, y1, sums);
+		else if (p == 2)
+			ComposeRows(pal, y0, y1, buf, stride);
+		else if (p == 3)
+			ComposeOverlays(pal, buf, stride, y0, y1);
+		else if (p == 4)
+			SnapshotRows(pal, y0, y1);
 	}
 
 	void WorkerLoop(int t)
@@ -3814,12 +5044,7 @@ struct ComposePool {
 			}
 			const int y0 = t * rows;
 			const int y1 = std::min(pal->h, y0 + rows);
-			if (y0 < y1) {
-				if (myPhase == 1)
-					PrepareRows(pal, y0, y1, grading ? &sums[t] : nullptr);
-				else if (myPhase == 2)
-					ComposeRows(pal, y0, y1, buf, stride);
-			}
+			if (y0 < y1) RunBand(myPhase, pal, buf, stride, y0, y1, grading ? &sums[t] : nullptr);
 			{
 				std::lock_guard<std::mutex> lk(mtx);
 				if (--remaining == 0) cvDone.notify_one();
@@ -3827,6 +5052,10 @@ struct ComposePool {
 		}
 	}
 
+	/**
+	 * Runs the phase ``p`` over ``pal``'s rows in bands of ``rows``, the first on the calling thread: 1 PrepareRows, 2 ComposeRows, 3
+	 * ComposeOverlays, 4 SnapshotRows. One caller at a time (the main thread, or the pipeline's thread while the main thread draws).
+	 */
 	void Dispatch(int p, SDL_Surface *pal, uint32_t *buf, int stride, int rows, bool grading)
 	{
 		if (numThreads > 1) {
@@ -3844,12 +5073,7 @@ struct ComposePool {
 			cvStart.notify_all();
 		}
 		const int y1 = std::min(pal->h, rows);
-		if (0 < y1) {
-			if (p == 1)
-				PrepareRows(pal, 0, y1, grading ? &sums[0] : nullptr);
-			else if (p == 2)
-				ComposeRows(pal, 0, y1, buf, stride);
-		}
+		if (0 < y1) RunBand(p, pal, buf, stride, 0, y1, grading ? &sums[0] : nullptr);
 		if (numThreads > 1) {
 			std::unique_lock<std::mutex> lk(mtx);
 			cvDone.wait(lk, [&]() { return remaining == 0; });
@@ -3876,6 +5100,55 @@ ComposePool &GetComposePool()
 	return pool;
 }
 
+void ComposePass(SDL_Surface *pal, uint32_t *frameBuf, int frameStride);
+
+/** Copies the capture ``from`` into ``to`` (its own surface aside). */
+void CopyZoom(ZoomCapture &to, const ZoomCapture &from)
+{
+	SDL_Surface *const keep = to.pal;
+	to = from;
+	to.pal = keep;
+}
+
+/** Composes the zoomed view's half-size picture (Src.zoom) into ZoomFrame, as a frame of its own, for the doubled view's pixels (IsZoomed). */
+void ComposeZoom(SDL_Surface *pal)
+{
+	ZoomReady = false;
+	ZoomCapture *zoom = Src.zoom;
+	if (zoom == nullptr || zoom->rows <= 0 || zoom->pitch != pal->pitch || zoom->width != pal->w || zoom->srcW <= 0 || zoom->srcH <= 0
+	    || zoom->pixels.size() != static_cast<size_t>(zoom->pitch) * zoom->rows || zoom->plane.size() != zoom->pixels.size())
+		return;
+	if (zoom->pal != nullptr && (zoom->pal->pixels != zoom->pixels.data() || zoom->pal->h != zoom->rows || zoom->pal->w != zoom->width)) {
+		SDL_FreeSurface(zoom->pal);
+		zoom->pal = nullptr;
+	}
+	if (zoom->pal == nullptr) zoom->pal = SDL_CreateRGBSurfaceWithFormatFrom(zoom->pixels.data(), zoom->width, zoom->rows, 8, zoom->pitch, SDL_PIXELFORMAT_INDEX8);
+	if (zoom->pal == nullptr) return;
+	const SDL_Palette *palette = pal->format->palette;
+	SDL_SetPaletteColors(zoom->pal->format->palette, palette->colors, 0, std::min(palette->ncolors, zoom->pal->format->palette->ncolors));
+	static const std::vector<QueuedIcon> NoIcons;
+	const ComposeSource main = Src;
+	const size_t size = zoom->plane.size();
+	Src.plane = zoom->plane.data();
+	Src.pitch = zoom->pitch;
+	Src.height = zoom->rows;
+	Src.size = size;
+	const bool behind = zoom->behind.size() == size && zoom->behindIdx.size() == size;
+	Src.behind = behind ? zoom->behind.data() : nullptr;
+	Src.behindIdx = behind ? zoom->behindIdx.data() : nullptr;
+	const bool behind2 = behind && zoom->behind2.size() == size && zoom->behind2Idx.size() == size;
+	Src.behind2 = behind2 ? zoom->behind2.data() : nullptr;
+	Src.behind2Idx = behind2 ? zoom->behind2Idx.data() : nullptr;
+	Src.blendLit = zoom->blendLit.size() == size ? zoom->blendLit.data() : nullptr;
+	Src.overlays = &zoom->overlays;
+	Src.icons = &NoIcons;
+	ZoomFrame.resize(static_cast<size_t>(zoom->width) * Scale * zoom->rows * Scale);
+	ComposePass(zoom->pal, ZoomFrame.data(), zoom->width * Scale);
+	Src = main;
+	ZoomReady = true;
+}
+
+/** Composes the frame ``pal`` (with Src, set by the caller) into ``frameBuf`` (``frameStride`` pixels a row), or into Frame. */
 void Compose(SDL_Surface *pal, uint32_t *frameBuf = nullptr, int frameStride = 0)
 {
 	if (frameBuf == nullptr) {
@@ -3883,10 +5156,18 @@ void Compose(SDL_Surface *pal, uint32_t *frameBuf = nullptr, int frameStride = 0
 		frameBuf = Frame.data();
 		frameStride = pal->w * Scale;
 	}
+	ComposeZoom(pal); // (the zoomed view's picture first: the frame's doubled view shows it)
+	ComposePass(pal, frameBuf, frameStride);
+	ZoomReady = false;
+}
+
+/** Compose's work on one picture (the frame, or the zoomed view's half-size picture). */
+void ComposePass(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
+{
 	ComposePool &pool = GetComposePool();
 	const int threads = pool.numThreads;
 	const int rows = (pal->h + threads - 1) / threads;
-	const bool havePlane = PlanePitch == pal->pitch && PlaneHeight == pal->h;
+	const bool havePlane = Src.pitch == pal->pitch && Src.height == pal->h;
 	const bool grading = havePlane && !PixelShading;
 	const uint16_t cycled = CycledRange.load(std::memory_order_relaxed);
 	for (int i = 0; i < 256; ++i)
@@ -3901,15 +5182,31 @@ void Compose(SDL_Surface *pal, uint32_t *frameBuf = nullptr, int frameStride = 0
 		}
 	}
 	if (havePlane) {
-		pool.Dispatch(1, pal, frameBuf, frameStride, rows, grading);
+		{
+			const PhaseTimer timer(perf::Prepare);
+			pool.Dispatch(1, pal, frameBuf, frameStride, rows, grading);
+		}
+		const PhaseTimer timer(perf::Merge);
 		if (grading) PrepareGrades(pool.sums, pal->format->palette->colors);
 	}
 	PrepareDynamicLighting(pal);
-	pool.Dispatch(2, pal, frameBuf, frameStride, rows, grading);
-	if (!Overlays.empty()) ComposeOverlays(pal, frameBuf, frameStride);
-	if (!QueuedIcons.empty()) ComposePackIcons(pal, frameBuf, frameStride);
+	{
+		const PhaseTimer timer(perf::Rows);
+		pool.Dispatch(2, pal, frameBuf, frameStride, rows, grading);
+	}
+	if (!Src.overlays->empty()) {
+		// by bands of rows on the compose threads (perf-1201: 30-55 ms on the main thread in a fight); each band takes the layers in their
+		// order, so a later layer still goes over an earlier one, as before
+		const PhaseTimer timer(perf::Overlays);
+		pool.Dispatch(3, pal, frameBuf, frameStride, rows, grading);
+	}
+	if (!Src.icons->empty()) {
+		const PhaseTimer timer(perf::Icons);
+		ComposePackIcons(pal, frameBuf, frameStride);
+	}
 }
 
+/** Writes the frame composed into Frame from ``pal`` (with Src) as hd-``name``.png, low-``name``.png (and ids-``name``.png). */
 void WriteDump(SDL_Surface *pal, const std::string &name)
 {
 	SDL_Surface *hdSurface = SDL_CreateRGBSurfaceWithFormatFrom(Frame.data(), pal->w * Scale, pal->h * Scale, 32,
@@ -3919,14 +5216,14 @@ void WriteDump(SDL_Surface *pal, const std::string &name)
 		SDL_FreeSurface(hdSurface);
 	}
 	IMG_SavePNG(pal, (DumpDir + "/low-" + name + ".png").c_str());
-	if (DumpIds && PlanePitch == pal->pitch && PlaneHeight == pal->h) {
+	if (DumpIds && Src.pitch == pal->pitch && Src.height == pal->h) {
 		std::vector<uint32_t> ids(static_cast<size_t>(pal->w) * pal->h);
 		const auto *pixels = static_cast<const uint8_t *>(pal->pixels);
 		for (int y = 0; y < pal->h; ++y)
 			for (int x = 0; x < pal->w; ++x) {
-				const PixelProvenance &p = Plane[static_cast<size_t>(y) * pal->pitch + x];
+				const PixelProvenance &p = Src.plane[static_cast<size_t>(y) * pal->pitch + x];
 				// A = the art's source index, RGB = the image id (0 when the pixel no longer holds what it wrote)
-				ids[static_cast<size_t>(y) * pal->w + x] = (static_cast<uint32_t>(p.source) << 24) | (p.written == pixels[static_cast<size_t>(y) * pal->pitch + x] && !Stale(p, x, y) ? p.image : 0);
+				ids[static_cast<size_t>(y) * pal->w + x] = (static_cast<uint32_t>(p.source) << 24) | (p.written == pixels[static_cast<size_t>(y) * pal->pitch + x] && !Src.Stale(p, x, y) ? p.image : 0);
 			}
 		SDL_Surface *idSurface = SDL_CreateRGBSurfaceWithFormatFrom(ids.data(), pal->w, pal->h, 32, pal->w * 4, SDL_PIXELFORMAT_ARGB8888);
 		if (idSurface != nullptr) {
@@ -3936,20 +5233,285 @@ void WriteDump(SDL_Surface *pal, const std::string &name)
 	}
 }
 
-void Dump(SDL_Surface *pal, int dumpStep)
+/** The names the frame of the present ``dumpStep`` is to be dumped under (DEVILUTIONX_HD_DUMP, RequestDump): none, one or two. */
+std::vector<std::string> DumpNames(int dumpStep)
 {
-	if (DumpDir.empty()) return;
+	std::vector<std::string> names;
+	if (DumpDir.empty()) return names;
 	if (!RequestedDump.empty()) {
-		WriteDump(pal, RequestedDump);
+		names.push_back(RequestedDump);
 		RequestedDump.clear();
 	}
-	if (DumpEvery <= 0) return;
+	if (DumpEvery <= 0) return names;
 	const int step = dumpStep >= 0 ? dumpStep : PresentCount;
-	if (step % DumpEvery != 0 || step == LastDumpStep) return;
+	if (step % DumpEvery != 0 || step == LastDumpStep) return names;
 	LastDumpStep = step;
 	char name[32];
 	std::snprintf(name, sizeof(name), "%05d", step / DumpEvery);
-	WriteDump(pal, name);
+	names.emplace_back(name);
+	return names;
+}
+
+void Dump(SDL_Surface *pal, int dumpStep)
+{
+	for (const std::string &name : DumpNames(dumpStep))
+		WriteDump(pal, name);
+}
+
+/**
+ * Pipelining (DEVILUTIONX_HD_PIPELINE, on unless "0"): with a renderer to show the frame, Present no longer composes it while the main thread
+ * waits. It copies what composing reads (the PalSurface and its palette, the provenance plane and what is kept behind its pixels, the effect
+ * layers, the icons, the draws' notes: Snapshot, ComposeSource) and hands that to a thread of its own, which composes it while the main
+ * thread draws the next frame; the next Present shows it. Each frame is composed exactly as before, and shown one present later: the frame
+ * takes about the longer of drawing and composing instead of both. Without a renderer (dumps only, as the tests run) frames are composed in
+ * place, as before. What the main thread changes while a frame is composed is never what composing reads: images are let go of (Collect) and
+ * Images grows past its room only once it is done (WaitForCompose), and a draw's outline is made anew only then.
+ */
+
+/** A frame handed to the pipeline's thread: copies of what composing it reads, and where it goes. */
+struct Snapshot {
+	std::vector<uint8_t> pixels;
+	SDL_Surface *pal = nullptr; ///< over ``pixels``: the PalSurface's size and pitch, its palette's colours
+	std::vector<PixelProvenance> plane, behind, behind2;
+	std::vector<uint8_t> behindIdx, behind2Idx, blendLit;
+	bool havePlane = false, haveBehind = false, haveBehind2 = false, haveBlendLit = false;
+	ZoomCapture zoom; ///< the last ZoomLive copied (by its gen)
+	std::vector<Overlay> overlays;
+	std::vector<QueuedIcon> icons;
+	std::unordered_map<uint32_t, uint8_t> drawLights;
+	std::unordered_map<uint32_t, DrawOutlineInfo> drawOutlines;
+	std::unordered_set<uint32_t> chromaticLocal;
+	ComposeSource src;
+	SDL_Texture *texture = nullptr; ///< the texture it is composed into (locked) or uploaded to (from Frame, when dumped)
+	bool locked = false;
+	uint32_t *buf = nullptr; ///< null: Frame
+	int stride = 0;
+	std::vector<std::string> dumps; ///< DumpNames
+};
+
+/** The pipeline's thread, and the frame it composes (``job``) or composed (``pending``, until FinishFrame). */
+struct Pipeline {
+	std::mutex mtx;
+	std::condition_variable cv;
+	bool job = false;
+	bool stop = false;
+	Snapshot snap;
+	double phases[perf::PhaseCount] {}; ///< its compose phases' times (PhaseSink), added to the frame timers when the frame is shown
+	bool pending = false;               ///< (main thread) a frame was handed over and not finished yet
+	SDL_Texture *lastShown = nullptr;   ///< (main thread) the texture last shown: shown again while there is no newer frame
+	std::thread thread;
+
+	Pipeline()
+	{
+		GetComposePool(); // made first, so that it outlives this thread
+		thread = std::thread([this]() { Loop(); });
+	}
+
+	void Loop()
+	{
+		for (;;) {
+			{
+				std::unique_lock<std::mutex> lk(mtx);
+				cv.wait(lk, [&]() { return job || stop; });
+				if (!job) return;
+			}
+			PhaseSink = phases;
+			Compose(snap.pal, snap.buf, snap.stride);
+			PhaseSink = nullptr;
+			{
+				const std::lock_guard<std::mutex> lk(mtx);
+				job = false;
+			}
+			cv.notify_all();
+		}
+	}
+
+	void Kick()
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			job = true;
+		}
+		cv.notify_all();
+		pending = true;
+	}
+
+	void Wait()
+	{
+		std::unique_lock<std::mutex> lk(mtx);
+		cv.wait(lk, [&]() { return !job; });
+	}
+
+	~Pipeline()
+	{
+		Wait();
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			stop = true;
+		}
+		cv.notify_all();
+		thread.join();
+		if (pending && snap.pal != nullptr) { // (the game ended without Flush: its last frame's dumps all the same)
+			for (const std::string &name : snap.dumps)
+				WriteDump(snap.pal, name);
+		}
+	}
+};
+
+Pipeline *ThePipeline = nullptr; ///< made at the first pipelined present
+
+Pipeline &GetPipeline()
+{
+	static Pipeline pipeline;
+	ThePipeline = &pipeline;
+	return pipeline;
+}
+
+/** SnapshotRows' target (set while the copy runs). */
+Snapshot *SnapshotTarget = nullptr;
+
+/**
+ * The rows ``y0`` to ``y1`` of the PalSurface ``live`` and of the plane and what is kept behind its pixels, copied into SnapshotTarget; the
+ * plane's pixels drawn before the game view was drawn anew are cleared first, as composing it in place (PrepareRows) clears them.
+ */
+void SnapshotRows(SDL_Surface *live, int y0, int y1)
+{
+	Snapshot &snap = *SnapshotTarget;
+	const auto pitch = static_cast<size_t>(live->pitch);
+	const size_t from = static_cast<size_t>(y0) * pitch, to = static_cast<size_t>(y1) * pitch;
+	std::memcpy(snap.pixels.data() + from, static_cast<const uint8_t *>(live->pixels) + from, to - from);
+	if (!snap.havePlane) return;
+	for (int y = y0; y < y1; ++y) {
+		const size_t row = static_cast<size_t>(y) * pitch;
+		PixelProvenance *live = &Plane[row];
+		PixelProvenance *copy = &snap.plane[row];
+		if (y < ViewY0 || y >= ViewY1 || ViewX0 >= ViewX1) {
+			std::copy(live, live + pitch, copy);
+			continue;
+		}
+		std::copy(live, live + ViewX0, copy);
+		for (int x = ViewX0; x < ViewX1; ++x) {
+			PixelProvenance &p = live[x];
+			if (p.image != 0 && Stale(p, x, y)) p = {};
+			copy[x] = p;
+		}
+		std::copy(live + ViewX1, live + pitch, copy + ViewX1);
+	}
+	if (snap.haveBehind) {
+		std::copy(BehindProv.begin() + from, BehindProv.begin() + to, snap.behind.begin() + from);
+		std::copy(BehindIdx.begin() + from, BehindIdx.begin() + to, snap.behindIdx.begin() + from);
+	}
+	if (snap.haveBehind2) {
+		std::copy(Behind2Prov.begin() + from, Behind2Prov.begin() + to, snap.behind2.begin() + from);
+		std::copy(Behind2Idx.begin() + from, Behind2Idx.begin() + to, snap.behind2Idx.begin() + from);
+	}
+	if (snap.haveBlendLit) std::copy(BlendLit.begin() + from, BlendLit.begin() + to, snap.blendLit.begin() + from);
+}
+
+/** Copies what composing the PalSurface ``live`` reads into ``snap`` (main thread; the compose threads idle). */
+void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
+{
+	if (snap.pal == nullptr || snap.pal->w != live->w || snap.pal->h != live->h || snap.pal->pitch != live->pitch) {
+		if (snap.pal != nullptr) SDL_FreeSurface(snap.pal);
+		snap.pixels.assign(static_cast<size_t>(live->pitch) * live->h, 0);
+		snap.pal = SDL_CreateRGBSurfaceWithFormatFrom(snap.pixels.data(), live->w, live->h, 8, live->pitch, SDL_PIXELFORMAT_INDEX8);
+	}
+	const SDL_Palette *palette = live->format->palette;
+	SDL_SetPaletteColors(snap.pal->format->palette, palette->colors, 0, std::min(palette->ncolors, snap.pal->format->palette->ncolors));
+	const ComposeSource live0 = LiveSource();
+	snap.havePlane = !Plane.empty() && PlanePitch == live->pitch && PlaneHeight == live->h;
+	snap.haveBehind = snap.havePlane && live0.behind != nullptr;
+	snap.haveBehind2 = snap.havePlane && live0.behind2 != nullptr;
+	snap.haveBlendLit = snap.havePlane && live0.blendLit != nullptr;
+	const auto fit = [](auto &v, size_t n, bool want) {
+		if (!want) return;
+		if (v.size() != n) v.resize(n);
+	};
+	fit(snap.plane, Plane.size(), snap.havePlane);
+	fit(snap.behind, Plane.size(), snap.haveBehind);
+	fit(snap.behindIdx, Plane.size(), snap.haveBehind);
+	fit(snap.behind2, Plane.size(), snap.haveBehind2);
+	fit(snap.behind2Idx, Plane.size(), snap.haveBehind2);
+	fit(snap.blendLit, Plane.size(), snap.haveBlendLit);
+	ComposePool &pool = GetComposePool();
+	SnapshotTarget = &snap;
+	pool.Dispatch(4, live, nullptr, 0, (live->h + pool.numThreads - 1) / pool.numThreads, false);
+	SnapshotTarget = nullptr;
+	snap.overlays = Overlays;
+	snap.icons = std::move(QueuedIcons);
+	QueuedIcons.clear();
+	snap.drawLights = DrawLights;
+	snap.drawOutlines = DrawOutlines;
+	snap.chromaticLocal = ChromaticLocalDraws;
+	if (snap.zoom.gen != ZoomLive.gen) CopyZoom(snap.zoom, ZoomLive);
+	ComposeSource &s = snap.src;
+	s = live0;
+	s.zoom = &snap.zoom;
+	s.plane = snap.havePlane ? snap.plane.data() : nullptr;
+	s.behind = snap.haveBehind ? snap.behind.data() : nullptr;
+	s.behindIdx = snap.haveBehind ? snap.behindIdx.data() : nullptr;
+	s.behind2 = snap.haveBehind2 ? snap.behind2.data() : nullptr;
+	s.behind2Idx = snap.haveBehind2 ? snap.behind2Idx.data() : nullptr;
+	s.blendLit = snap.haveBlendLit ? snap.blendLit.data() : nullptr;
+	s.overlays = &snap.overlays;
+	s.icons = &snap.icons;
+	s.drawLights = &snap.drawLights;
+	s.drawOutlines = &snap.drawOutlines;
+	s.chromaticLocal = &snap.chromaticLocal;
+}
+
+/**
+ * The frame handed to the pipeline's thread at the last present, once composed: its dumps written, its texture unlocked (or uploaded from
+ * Frame). Returns that texture, to be shown. Main thread.
+ */
+SDL_Texture *FinishFrame()
+{
+	Pipeline &pipe = GetPipeline();
+	{
+		const perf::Timer timer(perf::Wait);
+		pipe.Wait();
+	}
+	pipe.pending = false;
+	if (perf::On) {
+		for (int ph = 0; ph < perf::PhaseCount; ++ph) {
+			if (pipe.phases[ph] != 0) perf::AddMs(static_cast<perf::Phase>(ph), pipe.phases[ph]);
+			pipe.phases[ph] = 0;
+		}
+	}
+	Snapshot &snap = pipe.snap;
+	if (!snap.dumps.empty()) {
+		const perf::Timer timer(perf::Dump);
+		for (const std::string &name : snap.dumps)
+			WriteDump(snap.pal, name);
+		snap.dumps.clear();
+	}
+	SDL_Texture *texture = snap.texture;
+	if (texture != nullptr) {
+		const perf::Timer timer(perf::Upload);
+		if (snap.locked)
+			SDL_UnlockTexture(texture);
+		else
+			SDL_UpdateTexture(texture, nullptr, Frame.data(), snap.pal->w * Scale * 4);
+	}
+	snap.texture = nullptr;
+	snap.locked = false;
+	return texture;
+}
+
+/** Waits until the frame the pipeline's thread composes is composed (main thread, before changing what it reads). */
+void WaitForCompose()
+{
+	if (ThePipeline == nullptr || !ThePipeline->pending || !OnMainThread()) return;
+	const perf::Timer timer(perf::Wait);
+	ThePipeline->Wait();
+}
+
+/** Finishes the frame the pipeline's thread composes, if any (FinishFrame), without showing it. */
+void FlushPipeline()
+{
+	if (ThePipeline == nullptr || !ThePipeline->pending) return;
+	FinishFrame();
+	ThePipeline->lastShown = nullptr;
 }
 
 } // namespace
@@ -3957,6 +5519,11 @@ void Dump(SDL_Surface *pal, int dumpStep)
 bool Enabled()
 {
 	return Active;
+}
+
+bool HasCursorArt()
+{
+	return Active && Manifest.count("sprite/data/inv/objcurs/0.0.png") != 0;
 }
 
 namespace {
@@ -4227,12 +5794,17 @@ void LoadHeroArt(HeroArtFolder &folder, std::string line, const char *override)
 } // namespace
 
 void PreloadTileset(std::string_view name, int rows);
-void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet sprites);
+void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet sprites, const std::string *swap = nullptr);
+namespace {
+void CancelPreloads();
+} // namespace
 
 void Init()
 {
+	CancelPreloads(); // (they read what loading a pack replaces)
 	const std::string dir = PackPath();
 	if (!Supported || dir.empty()) return;
+	FlushPipeline(); // (the frame being composed reads what loading a pack replaces)
 	const auto initStart = std::chrono::steady_clock::now();
 	OpenPack(dir);
 	std::vector<uint8_t> text;
@@ -4316,6 +5888,11 @@ void Init()
 		}
 	}
 	Scale = std::clamp(Scale, 1, 8);
+	ManifestOrder.clear();
+	ManifestOrder.reserve(Manifest.size());
+	for (const ManifestEntry &entry : Manifest)
+		ManifestOrder.push_back(&entry);
+	std::sort(ManifestOrder.begin(), ManifestOrder.end(), [](const ManifestEntry *a, const ManifestEntry *b) { return a->first < b->first; });
 	Images.reserve(Manifest.size() + 1 + HeldImageCount);
 	ItemUniqueNames.clear();
 	ItemUniqueArts.clear();
@@ -4326,7 +5903,7 @@ void Init()
 		const size_t swap = stem.find('@', stem.rfind('/'));
 		if (swap != std::string::npos) {
 			if (stem.size() > swap + 6 && stem[swap + 1] == 'c' && stem[swap + 5] == '~') ItemUniqueNames.insert(stem.substr(swap + 1)); // "@c057~<slug>"
-			ArtStems.insert(stem); // files registered under an "@" name of their own: Hellfire's menu files ("ui_art/heros@hf", load_pcx.cpp)
+			ArtStems.insert(stem);                                                                                                       // files registered under an "@" name of their own: Hellfire's menu files ("ui_art/heros@hf", load_pcx.cpp)
 			stem.resize(swap);
 		}
 		ArtStems.insert(std::move(stem));
@@ -4358,11 +5935,44 @@ void Init()
 		const size_t colon = text.find(':');
 		SetMinBright(text.substr(0, colon), colon == std::string::npos ? 0 : std::atof(text.c_str() + colon + 1));
 	}
+	FloorFadeFrom = 4;
+	FloorFadeTo = 6;
+	if (const char *fade = std::getenv("DEVILUTIONX_HD_MINBRIGHT_FADE"); fade != nullptr && *fade != '\0') {
+		const std::string text = fade;
+		const size_t colon = text.find(':');
+		if (colon != std::string::npos) {
+			FloorFadeFrom = std::clamp(std::atoi(text.c_str()), 0, 15);
+			FloorFadeTo = std::clamp(std::atoi(text.c_str() + colon + 1), FloorFadeFrom + 1, 16);
+		}
+	}
 	if (MinBright > 0)
-		LogInfo("HD: minimum brightness for monsters, {}", MinBright);
+		LogInfo("HD: minimum brightness for monsters, {} (full to light {}, none from {})", MinBright, FloorFadeFrom, FloorFadeTo);
 	if (const char *unload = std::getenv("DEVILUTIONX_HD_UNLOAD"); unload != nullptr && *unload != '\0') UnloadArt = std::atoi(unload) != 0;
+	CollectEvery = 30;
+	if (const char *every = std::getenv("DEVILUTIONX_HD_COLLECT_EVERY"); every != nullptr && *every != '\0') CollectEvery = static_cast<uint32_t>(std::max(1, std::atoi(every)));
+	PreloadTiles = true;
 	if (const char *preload = std::getenv("DEVILUTIONX_HD_PRELOAD"); preload != nullptr && *preload != '\0') PreloadTiles = std::atoi(preload) != 0;
+	PreloadInBackground = true;
+	if (const char *async = std::getenv("DEVILUTIONX_HD_PRELOAD_ASYNC"); async != nullptr && *async != '\0') PreloadInBackground = std::atoi(async) != 0;
+	PreloadThreads = std::clamp<size_t>(std::thread::hardware_concurrency() / 2, 1, 8);
+	if (const char *threads = std::getenv("DEVILUTIONX_HD_PRELOAD_THREADS"); threads != nullptr && *threads != '\0') PreloadThreads = static_cast<size_t>(std::clamp(std::atoi(threads), 1, 64));
+	DecodeThreads = 2;
+	if (const char *threads = std::getenv("DEVILUTIONX_HD_DECODE_THREADS"); threads != nullptr && *threads != '\0') DecodeThreads = static_cast<size_t>(std::clamp(std::atoi(threads), 0, 16));
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		for (HdImage &img : Images)
+			img.failed = false;
+	}
+	LevelSwitch = false;
+	LowMemoryBytes = uint64_t { 1536 } << 20;
+	if (const char *low = std::getenv("DEVILUTIONX_HD_LOW_MEMORY_MB"); low != nullptr && *low != '\0') LowMemoryBytes = static_cast<uint64_t>(std::max(0.0, std::atof(low)) * (1 << 20));
+	TrimHeap = true;
+	if (const char *trim = std::getenv("DEVILUTIONX_HD_TRIM"); trim != nullptr && *trim != '\0') TrimHeap = std::atoi(trim) != 0;
+	CropArt = true;
+	if (const char *crop = std::getenv("DEVILUTIONX_HD_CROP"); crop != nullptr && *crop != '\0') CropArt = std::atoi(crop) != 0;
 	if (const char *indexed = std::getenv("DEVILUTIONX_HD_INDEXED"); indexed != nullptr && *indexed != '\0') IndexedArt = std::atoi(indexed) != 0;
+	ExtendCacheOn = true;
+	if (const char *cache = std::getenv("DEVILUTIONX_HD_EXTEND_CACHE"); cache != nullptr && *cache != '\0') ExtendCacheOn = std::atoi(cache) != 0;
 	if (const char *budget = std::getenv("DEVILUTIONX_HD_MEMORY_MB"); budget != nullptr && *budget != '\0') BudgetBytes = static_cast<size_t>(std::max(0.0, std::atof(budget)) * (1 << 20));
 	if (const char *log = std::getenv("DEVILUTIONX_HD_MEMLOG"); log != nullptr) MemLog = log;
 	if (const char *nrmDir = std::getenv("DEVILUTIONX_HD_NORMAL_DIR"); nrmDir != nullptr && *nrmDir != '\0')
@@ -4373,6 +5983,11 @@ void Init()
 		DynamicLightingEnv = std::atoi(dyn) != 0 ? 1 : 0;
 	else
 		DynamicLightingEnv = -1;
+	PipelineOn = true;
+	if (const char *pipeline = std::getenv("DEVILUTIONX_HD_PIPELINE"); pipeline != nullptr && *pipeline != '\0') PipelineOn = std::atoi(pipeline) != 0;
+	if (const char *threads = std::getenv("DEVILUTIONX_HD_COMPOSE_THREADS"); threads != nullptr && *threads != '\0') ComposeThreads = std::max(0, std::atoi(threads));
+	ArtMatch = true;
+	if (const char *match = std::getenv("DEVILUTIONX_HD_ARTMATCH"); match != nullptr && *match != '\0') ArtMatch = std::atoi(match) != 0;
 	Active = true;
 	{
 		// a level may have set its tileset before the pack loaded (or another pack): its props are this pack's
@@ -4390,9 +6005,18 @@ void Init()
 	LogInfo("HD: pack read in {:.0f} ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - initStart).count());
 	LogInfo("HD: images {}, idle art bounded at {} MB, {}", UnloadArt ? "let go of when unused" : "kept once loaded", BudgetBytes >> 20,
 	    IndexedArt ? "8-bit where 256 colours do" : "all in full colour");
+	LogInfo("HD: frames composed {}", PipelineOn ? "while the next is drawn (pipelined)" : "in place");
 }
 
-void RegisterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner)
+void Flush()
+{
+	FlushPipeline();
+}
+
+namespace {
+
+/** RegisterSprites; a monster type's sprites (``swap``: its TRN's name, "" for none) preload only the art of its own swap. */
+void RegisterAndPreload(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner, const std::string *swap)
 {
 	if (!Active) return;
 	if (sprites.isSheet()) {
@@ -4408,9 +6032,22 @@ void RegisterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const 
 		    || stem.compare(0, 15, "sprite/towners/") == 0
 		    || stem.compare(0, 15, "sprite/objects/") == 0
 		    || stem.compare(0, 16, "sprite/missiles/") == 0) {
-			PreloadRegisteredSprites(stem, sprites);
+			PreloadRegisteredSprites(stem, sprites, swap);
 		}
 	}
+}
+
+} // namespace
+
+void RegisterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner)
+{
+	RegisterAndPreload(path, sprites, owner, nullptr);
+}
+
+void RegisterMonsterSprites(std::string_view path, ClxSpriteListOrSheet sprites, const void *owner, std::string_view trnFile)
+{
+	const std::string swap = trnFile.empty() ? std::string() : TrnStem(trnFile);
+	RegisterAndPreload(path, sprites, owner, &swap);
 }
 
 void RegisterSpriteList(std::string_view path, uint16_t group, ClxSpriteList list, const void *owner)
@@ -4434,6 +6071,8 @@ void RegisterSpriteList(std::string_view path, uint16_t group, ClxSpriteList lis
 		entry.stem = stem;
 		entry.frame = "/" + std::to_string(group) + "." + std::to_string(f) + ".png";
 		entry.check = Checksum(sprite);
+		entry.w = sprite.width();
+		entry.h = sprite.height();
 		entry.owner = owner;
 		Owners[owner].push_back(sprite.pixelData());
 	}
@@ -4452,6 +6091,7 @@ void ForgetSprites(const void *owner)
 		Sprites.erase(entry);
 	}
 	Owners.erase(found);
+	AheadOwners.erase(owner);
 }
 
 MemoryUse Memory()
@@ -4581,9 +6221,11 @@ HeldItem::HeldItem(const void *who, int cursorGraphic, int uniqueIndex, std::str
 {
 }
 
-HeldItem::HeldItem(const void *who, HeldPiece weapon, HeldPiece shield)
+namespace {
+
+/** Where the frames of a hero holding ``weapon`` and ``shield`` have their art, most specific first (see HeldItem); none: the set's art. */
+std::vector<std::string> HeldFoldersFor(HeldPiece weapon, HeldPiece shield)
 {
-	if (!Active || who == nullptr || (HeldFolder.kits.empty() && PairFolder.kits.empty())) return;
 	// The names an item's art may be under, most specific first: its unique's own ("c057~doombringer"), its picture's ("c057")
 	const auto names = [](const HeldPiece &piece) {
 		std::vector<std::string> out;
@@ -4596,7 +6238,7 @@ HeldItem::HeldItem(const void *who, HeldPiece weapon, HeldPiece shield)
 	};
 	const HeroArt level = HeroArtLevel.load();
 	const std::vector<std::string> weapons = names(weapon);
-	std::vector<std::string> folders; // where to look, most specific first; none: the set's art, as before
+	std::vector<std::string> folders;
 	if (level >= HeroArt::UniqueWeaponsAndShields && shield.cursorGraphic >= 0 && !PairFolder.kits.empty()) {
 		const std::vector<std::string> shields = names(shield);
 		for (const std::string &w : weapons.empty() ? std::vector<std::string> { std::string() } : weapons) {
@@ -4612,16 +6254,29 @@ HeldItem::HeldItem(const void *who, HeldPiece weapon, HeldPiece shield)
 		for (const std::string &w : weapons)
 			if (HeldFolder.kits.count(w) != 0) folders.push_back(HeldFolder.prefix + w);
 	}
+	return folders;
+}
+
+/** The HeldChoice of ``folders`` (HeldFoldersFor), made once; nullptr for none. Under ImagesMutex. */
+const HeldChoice *HeldChoiceOf(std::vector<std::string> folders)
+{
+	if (folders.empty()) return nullptr;
+	std::string key;
+	for (const std::string &folder : folders)
+		key += (key.empty() ? "" : "|") + folder;
+	auto found = HeldChoices.find(key);
+	if (found == HeldChoices.end()) found = HeldChoices.emplace(key, HeldChoice { std::move(folders) }).first;
+	return &found->second;
+}
+
+} // namespace
+
+HeldItem::HeldItem(const void *who, HeldPiece weapon, HeldPiece shield)
+{
+	if (!Active || who == nullptr || (HeldFolder.kits.empty() && PairFolder.kits.empty())) return;
+	std::vector<std::string> folders = HeldFoldersFor(weapon, shield); // where to look, most specific first; none: the set's art, as before
 	const std::lock_guard<std::mutex> lock(ImagesMutex);
-	const HeldChoice *choice = nullptr;
-	if (!folders.empty()) {
-		std::string key;
-		for (const std::string &folder : folders)
-			key += (key.empty() ? "" : "|") + folder;
-		auto found = HeldChoices.find(key);
-		if (found == HeldChoices.end()) found = HeldChoices.emplace(key, HeldChoice { std::move(folders) }).first;
-		choice = &found->second;
-	}
+	const HeldChoice *choice = HeldChoiceOf(std::move(folders));
 	HeroHeld &hero = HeldBy[who];
 	if (hero.choice != choice) LetGoOfHeld(who, hero); // another item (or none): what the frames drew of the last one is let go of
 	hero.choice = choice;
@@ -4698,6 +6353,47 @@ HeroArt GetHeroArt()
 	return HeroArtLevel.load();
 }
 
+void PreloadHeroArt(HeldPiece weapon, HeldPiece shield, const std::vector<ClxSpriteSheet> &sheets)
+{
+	if (!Active || !ShowHd() || sheets.empty()) return;
+	const bool anyHeld = !HeldFolder.kits.empty() || !PairFolder.kits.empty();
+	std::vector<std::string> folders = anyHeld ? HeldFoldersFor(weapon, shield) : std::vector<std::string> {};
+	std::vector<AheadFile> files;
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		const HeldChoice *choice = HeldChoiceOf(std::move(folders));
+		std::vector<const uint8_t *> keys;
+		for (const ClxSpriteSheet &sheet : sheets) {
+			for (uint16_t g = 0; g < sheet.numLists(); ++g) {
+				const ClxSpriteList list = sheet[g];
+				for (uint32_t f = 0; f < list.numSprites(); ++f)
+					keys.push_back(list[f].pixelData());
+			}
+			std::vector<const HeldChoice *> &done = AheadOwners[sheet.data()];
+			if (std::find(done.begin(), done.end(), choice) == done.end()) done.push_back(choice);
+		}
+		HeroFrameFiles(choice, keys, files);
+	}
+	LoadAhead(files);
+}
+
+void DecodeInBackground(bool on)
+{
+	DecodeAsync = on;
+}
+
+DecodeUse Decoding()
+{
+	DecodeUse use;
+	use.decoded = DecodedCount.load();
+	use.pendingDraws = TotalPendingDraws + PendingDraws;
+	use.framesWithout = FramesWithout;
+	use.levelFrames = LevelArt.frames;
+	use.levelFramesWithout = LevelArt.without;
+	use.levelLastWithout = LevelArt.last;
+	return use;
+}
+
 void SetTarget(SDL_Surface *palSurface)
 {
 	MainThreadId = std::this_thread::get_id();
@@ -4737,8 +6433,10 @@ void ReadProps(std::string_view name, int rows)
 		if (pillar >= PropFlags.size()) PropFlags.resize(pillar + 1, 0);
 		PropFlags[pillar] |= bits;
 	};
-	for (const auto &[file, palette] : Manifest) {
-		if (file.compare(0, prefix.size(), prefix) != 0) continue;
+	std::vector<const ManifestEntry *> entries;
+	ForManifestPrefix(prefix, [&entries](const ManifestEntry &entry) { entries.push_back(&entry); });
+	for (const ManifestEntry *entry : entries) {
+		const std::string &file = entry->first;
 		const char *stem = file.c_str() + prefix.size();
 		char *end = nullptr;
 		const unsigned long pillar = std::strtoul(stem, &end, 10);
@@ -4772,47 +6470,66 @@ void ReadProps(std::string_view name, int rows)
 
 } // namespace
 
-void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet sprites)
-{
-	if (!PreloadTiles || !Active || ArtStems.count(stem) == 0) return;
-	struct FrameRef {
-		const uint8_t *px = nullptr;
-		int w = 0;
-		int h = 0;
-	};
-	std::unordered_map<std::string, FrameRef> frames;
-	auto addList = [&](uint16_t g, ClxSpriteList list) {
-		for (uint32_t f = 0; f < list.numSprites(); ++f) {
-			const ClxSprite sp = list[f];
-			if (sp.width() == 0 || sp.height() == 0) continue;
-			frames.emplace("/" + std::to_string(g) + "." + std::to_string(f) + ".png", FrameRef { sp.pixelData(), sp.width(), sp.height() });
-		}
-	};
-	if (sprites.isSheet()) {
-		const ClxSpriteSheet sheet = sprites.sheet();
-		for (uint16_t g = 0; g < sheet.numLists(); ++g)
-			addList(g, sheet[g]);
-	} else {
-		addList(0, sprites.list());
-	}
-	if (frames.empty()) return;
+namespace {
 
+/** A frame of sprites the game registered (RegisterSprites): its sprite's pixel data (the Sprites key) and size. */
+struct PreloadFrame {
+	const uint8_t *px = nullptr;
+	int w = 0;
+	int h = 0;
+};
+
+/** The frames of one sprite file to preload: "sprite/<path>" and "/<group>.<frame>.png" -> the frame. */
+struct PreloadJob {
+	std::string stem;
+	std::unordered_map<std::string, PreloadFrame> frames;
+	bool ownSwap = false; ///< a monster type's: only the art of its own swap (``swap``), and of the uniques on top of it
+	std::string swap;
+};
+
+/**
+ * Whether ``file`` (under the job's stem, or under ``stem`` of that length: its effect layers') is art the job preloads: its frames, and its
+ * palette swaps' (with ownSwap, only its own).
+ */
+bool PreloadsFile(const PreloadJob &job, const std::string &file, size_t stem = 0)
+{
+	if (stem == 0) stem = job.stem.size();
+	if (!job.ownSwap || file[stem] != '@') return true;
+	const size_t at = stem + 1;
+	const size_t end = file.find('/', at);
+	const std::string_view swap = std::string_view(file).substr(at, end == std::string::npos ? std::string::npos : end - at);
+	if (swap == job.swap) return true;
+	// a unique monster's art on top of the type's swap ("bluered+rcrn", "+eth" for a type without one)
+	return swap.size() > job.swap.size() && swap.compare(0, job.swap.size(), job.swap) == 0 && swap[job.swap.size()] == '+';
+}
+
+/**
+ * Loads the frames of ``job`` that the pack has art for (and their palette swaps' art) and are not loaded yet, on up to ``threads`` threads,
+ * and has each frame's sprite hold its art (as a draw would). With ``budgeted`` it stops once the images take more than the budget
+ * (BudgetBytes; what isn't loaded is loaded when first drawn). ``cancel``: stop as soon as it is set.
+ */
+void RunSpritePreload(const PreloadJob &job, size_t threads, bool budgeted, const std::atomic<bool> *cancel)
+{
 	struct PreloadItem {
 		std::string file;
 		std::string palette;
+		std::string frame;
 		const uint8_t *spritePx = nullptr;
 		int loW = 0;
 		int loH = 0;
 		HdImage img;
 		bool ok = false;
+		bool fx = false; ///< an effect layer ("fx/..."): ``loW`` x ``loH`` and where it goes as its "hdfx" says (FxOf)
+		int fxDx = 0;
+		int fxDy = 0;
 	};
 	std::vector<PreloadItem> work;
-	const std::string slashPrefix = stem + "/";
-	const std::string atPrefix = stem + "@";
+	const std::string &stem = job.stem;
 	const uint32_t now = UseClock.load(std::memory_order_relaxed);
-	auto holdOnEntry = [&](const uint8_t *spritePx, uint32_t id) {
+	// (the sprite may have been freed since, and its data's address reused: only a frame of this very file holds the art)
+	auto holdOnEntry = [&](const uint8_t *spritePx, const std::string &frame, uint32_t id) {
 		const auto it = Sprites.find(spritePx);
-		if (it == Sprites.end()) return;
+		if (it == Sprites.end() || it->second.stem != stem || it->second.frame != frame) return;
 		auto &imgs = it->second.images;
 		if (std::find(imgs.begin(), imgs.end(), id) == imgs.end()) {
 			imgs.push_back(id);
@@ -4821,40 +6538,71 @@ void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet spri
 	};
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
-		for (const auto &[file, palette] : Manifest) {
-			if (file.compare(0, slashPrefix.size(), slashPrefix) != 0 && file.compare(0, atPrefix.size(), atPrefix) != 0)
-				continue;
+		const auto consider = [&](const ManifestEntry &entry) {
+			const std::string &file = entry.first;
+			if (!PreloadsFile(job, file)) return;
 			const size_t slash = file.rfind('/');
-			if (slash == std::string::npos) continue;
-			const auto fr = frames.find(file.substr(slash));
-			if (fr == frames.end()) continue;
+			if (slash == std::string::npos) return;
+			const std::string frame = file.substr(slash);
+			const auto fr = job.frames.find(frame);
+			if (fr == job.frames.end()) return;
 			const auto found = ImageIds.find(file);
 			if (found != ImageIds.end()) {
 				const uint32_t known = found->second;
-				if (known == 0) continue;
+				if (known == 0) return;
 				if (Images[known].resident) {
 					Images[known].lastUse = now;
-					holdOnEntry(fr->second.px, known);
-					continue;
+					holdOnEntry(fr->second.px, frame, known);
+					return;
 				}
 			}
-			work.push_back(PreloadItem { file, palette, fr->second.px, fr->second.w, fr->second.h, HdImage {}, false });
-		}
+			work.push_back(PreloadItem { file, entry.second, frame, fr->second.px, fr->second.w, fr->second.h, HdImage {}, false });
+		};
+		ForManifestPrefix(stem + "/", consider);
+		ForManifestPrefix(stem + "@", consider);
+		// and their effect layers ("fx/<path>/...", a swap's own "fx/<path>@<swap>/..."): a brazier's glow, the first time each frame is drawn
+		const std::string fxStem = "fx" + stem.substr(std::strlen("sprite"));
+		const auto considerFx = [&](const ManifestEntry &entry) {
+			const std::string &file = entry.first;
+			if (!PreloadsFile(job, file, fxStem.size())) return;
+			const size_t slash = file.rfind('/');
+			if (slash == std::string::npos) return;
+			const std::string frame = file.substr(slash);
+			const auto fr = job.frames.find(frame);
+			if (fr == job.frames.end()) return;
+			const auto found = ImageIds.find(file);
+			if (found != ImageIds.end() && (found->second == 0 || Images[found->second].resident)) {
+				if (found->second != 0) holdOnEntry(fr->second.px, frame, found->second);
+				return;
+			}
+			int dx = 0, dy = 0, w = 0, h = 0;
+			std::istringstream words(PackText(file, "hdfx"));
+			if (!(words >> dx >> dy >> w >> h) || w <= 0 || h <= 0) return; // (FxOf says so when the frame is drawn)
+			PreloadItem item { file, entry.second, frame, fr->second.px, w, h, HdImage {}, false };
+			item.fx = true;
+			item.fxDx = dx;
+			item.fxDy = dy;
+			work.push_back(std::move(item));
+		};
+		ForManifestPrefix(fxStem + "/", considerFx);
+		ForManifestPrefix(fxStem + "@", considerFx);
 	}
 	if (work.empty()) return;
 
 	const bool isMonster = stem.compare(0, 16, "sprite/monsters/") == 0;
 	const bool isFigure = isMonster || stem.compare(0, 15, "sprite/towners/") == 0;
-	const size_t nThreads = std::min<size_t>({ work.size(), std::max<size_t>(1, std::thread::hardware_concurrency()), 16 });
+	const size_t nThreads = std::min<size_t>(work.size(), std::max<size_t>(1, threads));
 	std::atomic<size_t> next { 0 };
 	auto worker = [&]() {
 		for (;;) {
+			if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) break;
+			if (budgeted && BudgetBytes != 0 && ResidentBytes.load(std::memory_order_relaxed) > BudgetBytes) break;
 			const size_t i = next.fetch_add(1, std::memory_order_relaxed);
 			if (i >= work.size()) break;
 			if (LoadImage(work[i].file, work[i].palette, work[i].img)) {
 				work[i].img.loW = work[i].loW;
 				work[i].img.loH = work[i].loH;
-				ReadBox(work[i].file, work[i].img);
+				if (!work[i].fx) ReadBox(work[i].file, work[i].img);
 				work[i].ok = true;
 			}
 		}
@@ -4862,12 +6610,12 @@ void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet spri
 	if (nThreads <= 1) {
 		worker();
 	} else {
-		std::vector<std::thread> threads;
-		threads.reserve(nThreads - 1);
+		std::vector<std::thread> pool;
+		pool.reserve(nThreads - 1);
 		for (size_t t = 1; t < nThreads; ++t)
-			threads.emplace_back(worker);
+			pool.emplace_back(worker);
 		worker();
-		for (auto &t : threads)
+		for (auto &t : pool)
 			t.join();
 	}
 	{
@@ -4882,43 +6630,176 @@ void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet spri
 					Unload(item.img);
 					if (known != 0) {
 						Images[known].lastUse = finishNow;
-						holdOnEntry(item.spritePx, known);
+						holdOnEntry(item.spritePx, item.frame, known);
 					}
 					continue;
 				}
 				HdImage &dst = Images[known];
-				dst.w = item.img.w;
-				dst.h = item.img.h;
-				dst.px = std::move(item.img.px);
-				dst.idx = std::move(item.img.idx);
-				dst.colours = std::move(item.img.colours);
-				dst.hasRef = item.img.hasRef;
-				dst.ref = item.img.ref;
-				dst.reach.clear();
-				dst.outlineAlpha.clear();
-				dst.outlineReach.clear();
-				dst.propSource.clear();
-				dst.bytes = item.img.bytes;
-				dst.resident = true;
+				InstallPixels(dst, item.img);
 				dst.lastUse = finishNow;
-				holdOnEntry(item.spritePx, known);
+				dst.untouched = true;
+				if (item.fx) {
+					dst.fxDx = item.fxDx;
+					dst.fxDy = item.fxDy;
+				}
+				holdOnEntry(item.spritePx, item.frame, known);
 				continue;
 			}
 			item.img.file = item.file;
 			const auto key = PaletteKeys.emplace(item.palette, static_cast<uint32_t>(PaletteKeys.size()));
 			item.img.palette = key.first->second;
 			PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
-			item.img.world = true;
-			item.img.figure = isFigure;
-			item.img.monster = isMonster;
+			item.img.world = !item.fx; // (as ImageId has them)
+			item.img.figure = isFigure && !item.fx;
+			item.img.monster = isMonster && !item.fx;
+			item.img.fxDx = item.fxDx;
+			item.img.fxDy = item.fxDy;
 			item.img.lastUse = finishNow;
+			item.img.untouched = true;
 			Images.push_back(std::move(item.img));
 			const uint32_t id = static_cast<uint32_t>(Images.size() - 1);
 			ImageIds.emplace(item.file, id);
-			holdOnEntry(item.spritePx, id);
+			holdOnEntry(item.spritePx, item.frame, id);
 			if (DumpIds) std::ofstream(DumpDir + "/ids.txt", std::ios::app) << id << ' ' << item.file << '\n';
 		}
 	}
+}
+
+/**
+ * Preloads that the main thread asked for (a monster type spawned in the game: RegisterSprites), one after the other on a thread of their own,
+ * so that the frame the game loads the sprites in isn't held up by loading thousands of images (perf-1201: 1.2 s); its first frames load
+ * what they draw and the preload hasn't reached yet, as without preloading.
+ */
+struct Preloader {
+	std::mutex mtx;
+	std::condition_variable cv;
+	std::deque<PreloadJob> jobs;
+	bool busy = false;
+	bool stop = false;
+	std::atomic<bool> cancel { false };
+	std::thread thread;
+
+	Preloader()
+	    : thread([this]() { Loop(); })
+	{
+	}
+
+	void Loop()
+	{
+		for (;;) {
+			PreloadJob job;
+			{
+				std::unique_lock<std::mutex> lk(mtx);
+				cv.wait(lk, [&]() { return stop || !jobs.empty(); });
+				if (stop) return;
+				job = std::move(jobs.front());
+				jobs.pop_front();
+				busy = true;
+			}
+			RunSpritePreload(job, PreloadThreads, true, &cancel);
+			{
+				const std::lock_guard<std::mutex> lk(mtx);
+				busy = false;
+			}
+			cv.notify_all();
+		}
+	}
+
+	void Add(PreloadJob &&job)
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			jobs.push_back(std::move(job));
+		}
+		cv.notify_all();
+	}
+
+	void WaitIdle()
+	{
+		std::unique_lock<std::mutex> lk(mtx);
+		cv.wait(lk, [&]() { return jobs.empty() && !busy; });
+	}
+
+	/** Drops the preloads not started, stops the one running and waits for it. */
+	void Cancel()
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			jobs.clear();
+			cancel = true;
+		}
+		WaitIdle();
+		cancel = false;
+	}
+
+	~Preloader()
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			jobs.clear();
+			stop = true;
+			cancel = true;
+		}
+		cv.notify_all();
+		thread.join();
+	}
+};
+
+Preloader *ThePreloader = nullptr; ///< made at the first preload in the background
+
+Preloader &GetPreloader()
+{
+	static Preloader preloader;
+	ThePreloader = &preloader;
+	return preloader;
+}
+
+/** Drops the preloads in the background not started, and stops the one running (Init). */
+void CancelPreloads()
+{
+	if (ThePreloader != nullptr) ThePreloader->Cancel();
+	CancelDecodes();
+}
+
+} // namespace
+
+/**
+ * Preloads the frames of a sprite file the game registered (RegisterSprites): in the background when the main thread registered them (see
+ * Preloader), right away on any other thread (the level loader: the level then starts with its monsters' art loaded).
+ */
+void PreloadRegisteredSprites(const std::string &stem, ClxSpriteListOrSheet sprites, const std::string *swap)
+{
+	if (!PreloadTiles || !Active || ArtStems.count(stem) == 0) return;
+	PreloadJob job;
+	job.stem = stem;
+	job.ownSwap = swap != nullptr;
+	if (swap != nullptr) job.swap = *swap;
+	auto addList = [&](uint16_t g, ClxSpriteList list) {
+		for (uint32_t f = 0; f < list.numSprites(); ++f) {
+			const ClxSprite sp = list[f];
+			if (sp.width() == 0 || sp.height() == 0) continue;
+			job.frames.emplace("/" + std::to_string(g) + "." + std::to_string(f) + ".png", PreloadFrame { sp.pixelData(), sp.width(), sp.height() });
+		}
+	};
+	if (sprites.isSheet()) {
+		const ClxSpriteSheet sheet = sprites.sheet();
+		for (uint16_t g = 0; g < sheet.numLists(); ++g)
+			addList(g, sheet[g]);
+	} else {
+		addList(0, sprites.list());
+	}
+	if (job.frames.empty()) return;
+	const bool mainThread = MainThreadId != std::thread::id {} && std::this_thread::get_id() == MainThreadId;
+	if (mainThread && PreloadInBackground) {
+		GetPreloader().Add(std::move(job));
+		return;
+	}
+	RunSpritePreload(job, std::min<size_t>(std::max<size_t>(1, std::thread::hardware_concurrency()), 16), false, nullptr);
+}
+
+void WaitForPreloads()
+{
+	if (ThePreloader != nullptr) ThePreloader->WaitIdle();
 }
 
 void PreloadTileset(std::string_view name, int rows)
@@ -4951,10 +6832,7 @@ void PreloadTileset(std::string_view name, int rows)
 			}
 			work.push_back(PreloadItem { file, palette, loW, loH, HdImage {}, false });
 		};
-		for (const auto &[file, palette] : Manifest) {
-			if (file.compare(0, tilePrefix.size(), tilePrefix) == 0)
-				enqueue(file, palette, 64, rows * 32);
-		}
+		ForManifestPrefix(tilePrefix, [&](const ManifestEntry &entry) { enqueue(entry.first, entry.second, 64, rows * 32); });
 		for (const auto &[file, prop] : Props) {
 			const auto it = Manifest.find(file);
 			enqueue(file, it != Manifest.end() ? it->second : std::string(), prop.w, prop.h);
@@ -4969,6 +6847,10 @@ void PreloadTileset(std::string_view name, int rows)
 			const size_t i = next.fetch_add(1, std::memory_order_relaxed);
 			if (i >= work.size()) break;
 			work[i].ok = LoadImage(work[i].file, work[i].palette, work[i].img);
+			if (work[i].ok) {
+				work[i].img.loW = work[i].loW;
+				work[i].img.loH = work[i].loH;
+			}
 		}
 	};
 	if (nThreads <= 1) {
@@ -5005,20 +6887,9 @@ void PreloadTileset(std::string_view name, int rows)
 					continue;
 				}
 				HdImage &dst = Images[known];
-				dst.w = item.img.w;
-				dst.h = item.img.h;
-				dst.px = std::move(item.img.px);
-				dst.idx = std::move(item.img.idx);
-				dst.colours = std::move(item.img.colours);
-				dst.hasRef = item.img.hasRef;
-				dst.ref = item.img.ref;
-				dst.reach.clear();
-				dst.outlineAlpha.clear();
-				dst.outlineReach.clear();
-				dst.propSource.clear();
-				dst.bytes = item.img.bytes;
-				dst.resident = true;
+				InstallPixels(dst, item.img);
 				dst.lastUse = finishNow;
+				dst.untouched = true;
 				if (TileHeld.insert(known).second) Hold(known);
 				++loaded;
 				continue;
@@ -5031,6 +6902,7 @@ void PreloadTileset(std::string_view name, int rows)
 			PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
 			item.img.world = true;
 			item.img.lastUse = finishNow;
+			item.img.untouched = true;
 			Images.push_back(std::move(item.img));
 			const uint32_t id = static_cast<uint32_t>(Images.size() - 1);
 			ImageIds.emplace(item.file, id);
@@ -5045,6 +6917,9 @@ void PreloadTileset(std::string_view name, int rows)
 
 void SetTileset(std::string_view name, int rows)
 {
+	++LevelEpoch;
+	LevelSwitchView = ViewClock.load();
+	LevelSwitch = Active && UnloadArt && !name.empty();
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		if (name != Tileset) { // the pillars of the last tileset are no longer drawn
@@ -5080,6 +6955,33 @@ void SetLightTables(const uint8_t *tables, size_t size)
 	LightTablesEnd = tables != nullptr ? tables + size : nullptr;
 }
 
+void SetLevelColours(const SDL_Color *palette, int levelType)
+{
+	static int cachedType = -1;
+	static std::array<uint8_t, 768> levelPal {};
+	static bool haveLevelPal = false;
+	TownRefInDungeon = levelType != 0 && palette != nullptr && HaveTownPal.load(std::memory_order_acquire);
+	if (!TownRefInDungeon) return;
+	if (levelType != cachedType) {
+		cachedType = levelType;
+		haveLevelPal = false;
+		if (levelType >= 1 && levelType <= 4) {
+			const std::string n = std::to_string(levelType);
+			std::vector<uint8_t> pal;
+			if (ReadPackFile("palettes/levels/l" + n + "data/l" + n + "_1.pal", pal) && pal.size() >= levelPal.size()) {
+				std::copy_n(pal.begin(), levelPal.size(), levelPal.begin());
+				haveLevelPal = true;
+			}
+		}
+	}
+	TownRefLevel = TownPal;
+	for (int i = 1; i < 128; ++i) {
+		TownRefLevel[i * 3] = haveLevelPal ? levelPal[i * 3] : palette[i].r;
+		TownRefLevel[i * 3 + 1] = haveLevelPal ? levelPal[i * 3 + 1] : palette[i].g;
+		TownRefLevel[i * 3 + 2] = haveLevelPal ? levelPal[i * 3 + 2] : palette[i].b;
+	}
+}
+
 void KeepBehind(const uint8_t *dst, unsigned n)
 {
 	if (TrackPlane == nullptr || TrackPlane != Plane.data() || TrackBase == nullptr) return;
@@ -5096,11 +6998,11 @@ void KeepBehind(const uint8_t *dst, unsigned n)
 	for (unsigned i = 0; i < n; ++i) {
 		PixelProvenance p = Plane[at + i];
 		uint8_t index = dst[i];
-		if (p.blend != 0) { // blended itself: kept as its art drawn opaque (one layer deep)
+		if (p.blend != 0 && !IsTint(p, index)) { // blended itself: kept as its art drawn opaque (one layer deep)
 			if (p.image != 0 && p.written == index) index = p.written = BlendLit[at + i];
 			p.blend = 0;
 		}
-		if (p.free != 0 && haveBehind2) {
+		if ((p.free != 0 || p.blend != 0) && haveBehind2) { // (a see-through box keeps its own behind: Tint)
 			Behind2Prov[at + i] = BehindProv[at + i];
 			Behind2Idx[at + i] = BehindIdx[at + i];
 		}
@@ -5109,11 +7011,134 @@ void KeepBehind(const uint8_t *dst, unsigned n)
 	}
 }
 
+bool Tint(const Surface &out, Rectangle rect, uint8_t color, const uint8_t *lut)
+{
+	if (!Active || out.surface != Target || !OnMainThread() || !EnsurePlane()) return false;
+	if (BehindProv.size() != Plane.size()) {
+		BehindProv.assign(Plane.size(), PixelProvenance {});
+		BehindIdx.assign(Plane.size(), 0);
+		Behind2Prov.assign(Plane.size(), PixelProvenance {});
+		Behind2Idx.assign(Plane.size(), 0);
+	}
+	const uint32_t serial = ++NextSerial; // (a draw of its own: it covers the effect layers of the sprites under it)
+	auto *pixels = static_cast<uint8_t *>(Target->pixels);
+	const int x0 = out.region.x + std::max(rect.position.x, 0), y0 = out.region.y + std::max(rect.position.y, 0);
+	const int x1 = out.region.x + std::min(rect.position.x + rect.size.width, out.w());
+	const int y1 = out.region.y + std::min(rect.position.y + rect.size.height, out.h());
+	for (int y = y0; y < y1; ++y) {
+		for (int x = x0; x < x1; ++x) {
+			const size_t at = static_cast<size_t>(y) * PlanePitch + x;
+			PixelProvenance p = Plane[at];
+			const uint8_t index = pixels[at];
+			if (IsTint(p, index) && !Stale(p, x, y)) {
+				p.light = static_cast<uint8_t>(std::min(p.light + 1, 15)); // the box again (the info boxes go over their pixels three times)
+			} else {
+				uint8_t behind = index; // what was behind, as KeepBehind keeps it
+				if (p.blend != 0) {
+					if (p.image != 0 && p.written == index && at < BlendLit.size()) behind = p.written = BlendLit[at];
+					p.blend = 0;
+				}
+				if (p.free != 0) {
+					Behind2Prov[at] = BehindProv[at];
+					Behind2Idx[at] = BehindIdx[at];
+				}
+				BehindProv[at] = p;
+				BehindIdx[at] = behind;
+				p = {};
+				p.blend = 1;
+				p.light = 1;
+			}
+			p.source = color;
+			p.written = lut[index];
+			p.serial = serial;
+			Plane[at] = p;
+			pixels[at] = p.written;
+		}
+	}
+	return true;
+}
+
+void BeforeZoom(const Surface &out, Rectangle src)
+{
+	if (!Active || out.surface != Target || !OnMainThread() || !EnsurePlane()) return;
+	ZoomCapture &z = ZoomLive;
+	z.srcX = out.region.x + src.position.x;
+	z.srcY = out.region.y + src.position.y;
+	z.srcW = src.size.width;
+	z.srcH = src.size.height;
+	z.pitch = PlanePitch;
+	z.width = Target->w;
+	z.rows = std::clamp(z.srcY + z.srcH, 0, PlaneHeight);
+	const size_t n = static_cast<size_t>(z.pitch) * z.rows;
+	const auto *pixels = static_cast<const uint8_t *>(Target->pixels);
+	z.pixels.assign(pixels, pixels + n);
+	z.plane.assign(Plane.begin(), Plane.begin() + n);
+	const bool behind = BehindProv.size() == Plane.size();
+	if (behind) {
+		z.behind.assign(BehindProv.begin(), BehindProv.begin() + n);
+		z.behindIdx.assign(BehindIdx.begin(), BehindIdx.begin() + n);
+	} else {
+		z.behind.clear();
+		z.behindIdx.clear();
+	}
+	if (behind && Behind2Prov.size() == Plane.size()) {
+		z.behind2.assign(Behind2Prov.begin(), Behind2Prov.begin() + n);
+		z.behind2Idx.assign(Behind2Idx.begin(), Behind2Idx.begin() + n);
+	} else {
+		z.behind2.clear();
+		z.behind2Idx.clear();
+	}
+	if (BlendLit.size() == Plane.size())
+		z.blendLit.assign(BlendLit.begin(), BlendLit.begin() + n);
+	else
+		z.blendLit.clear();
+	z.overlays = Overlays; // (the view's effect layers go with its picture)
+	z.dstW = z.dstH = 0;
+	++z.gen;
+}
+
+void AfterZoom(const Surface &out, Rectangle dst)
+{
+	ZoomCapture &z = ZoomLive;
+	if (!Active || out.surface != Target || !OnMainThread() || !EnsurePlane() || z.rows == 0) return;
+	z.dstX = out.region.x + dst.position.x;
+	z.dstY = out.region.y + dst.position.y;
+	z.dstW = dst.size.width;
+	z.dstH = dst.size.height;
+	const uint32_t serial = ++NextSerial;
+	const auto *pixels = static_cast<const uint8_t *>(Target->pixels);
+	const int x0 = std::max(z.dstX, 0), x1 = std::min(z.dstX + z.dstW, Target->w);
+	const int y0 = std::max(z.dstY, 0), y1 = std::min(z.dstY + z.dstH, PlaneHeight);
+	for (int y = y0; y < y1; ++y) {
+		for (int x = x0; x < x1; ++x) {
+			const size_t at = static_cast<size_t>(y) * PlanePitch + x;
+			PixelProvenance p {};
+			p.free = FreeZoomed;
+			p.written = pixels[at];
+			p.serial = serial;
+			Plane[at] = p;
+		}
+	}
+}
+
+void MarkOffThread(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t light, const uint8_t *lights, uint8_t color)
+{
+	const OffThreadDraw &d = OffThread;
+	if (d.plane == nullptr || std::this_thread::get_id() != OffThreadId) return; // (the main thread drawing outside its surface)
+	const uintptr_t off = reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(d.base);
+	if (off >= d.baseSize || n > d.baseSize - off) return;
+	PixelProvenance *p = d.plane + off;
+	for (unsigned i = 0; i < n; ++i) {
+		const uint8_t lit = lights != nullptr ? static_cast<uint8_t>(lights[i] & 15) : light;
+		p[i] = { d.image, d.left, d.top, src != nullptr ? src[i] : color, dst[i], 0, 0, d.shade, lit, 0, 0, 0, d.serial };
+	}
+}
+
 void MarkBlend(const uint8_t *dst, const uint8_t *lit, unsigned n)
 {
 	if (!TrackBlend || TrackPlane != Plane.data() || BlendLit.size() != Plane.size()) return;
-	const size_t at = static_cast<size_t>(dst - TrackBase);
-	if (at + n > Plane.size()) return;
+	const size_t at = static_cast<size_t>(reinterpret_cast<uintptr_t>(dst) - reinterpret_cast<uintptr_t>(TrackBase));
+	if (at >= Plane.size() || n > Plane.size() - at) return;
 	for (unsigned i = 0; i < n; ++i) {
 		PixelProvenance &p = Plane[at + i];
 		if (p.serial != TrackSerial) continue; // (foliage under a free sprite's extension: not drawn)
@@ -5133,6 +7158,12 @@ void ForgetView(const Surface &out)
 	if (!Active || out.surface != Target || !EnsurePlane()) return;
 	// Not cleared here (a few MB every frame): the pixels drawn before now are told apart by their serial (Stale) and cleared as the frame
 	// is composed
+	ZoomLive.rows = 0; // (a zoomed view captures its picture anew: BeforeZoom)
+	ZoomLive.plane.clear();
+	ZoomLive.behind.clear();
+	ZoomLive.behind2.clear();
+	ZoomLive.overlays.clear();
+	++ZoomLive.gen;
 	ViewX0 = std::max(out.region.x, 0);
 	ViewY0 = std::max(out.region.y, 0);
 	ViewX1 = std::min(out.region.x + out.region.w, Target->w);
@@ -5145,6 +7176,157 @@ void ForgetView(const Surface &out)
 	++ViewClock;
 }
 
+namespace {
+
+/** The pack file of the hero frame ``path`` ("plrgfx/warrior/wls/wlsas/0.3.png") holding ``choice``: its first folder that has it (as SpriteScope looks). */
+std::string HeldFileOf(const HeldChoice &choice, const std::string &path)
+{
+	std::string palette;
+	for (const std::string &folder : choice.folders) {
+		std::string file = folder + "/" + path;
+		if (PackImage(file, palette)) return file;
+	}
+	return {};
+}
+
+/** The pictures the hero frames ``keys`` (Sprites keys) of a hero holding ``choice`` (nullptr: none) are drawn with, as SpriteScope picks them. Under ImagesMutex. */
+void HeroFrameFiles(const HeldChoice *choice, const std::vector<const uint8_t *> &keys, std::vector<AheadFile> &out)
+{
+	for (const uint8_t *key : keys) {
+		const auto found = Sprites.find(key);
+		if (found == Sprites.end()) continue;
+		const SpriteEntry &entry = found->second;
+		if (entry.w <= 0 || entry.h <= 0 || entry.stem.compare(0, 14, "sprite/plrgfx/") != 0) continue;
+		std::string file;
+		if (choice != nullptr) file = HeldFileOf(*choice, entry.stem.substr(7) + entry.frame);
+		if (file.empty()) file = entry.Key(entry.swapArt ? entry.recolour : std::string());
+		out.push_back(AheadFile { std::move(file), entry.w, entry.h, key });
+	}
+}
+
+/**
+ * The image of ``want``, added (not loaded) if new and its frame holding it (as a draw would: let go of when the game frees the sprite); 0
+ * when the pack has none, or it is held art the level loader can't add (RoomForHeld). Under ImagesMutex.
+ */
+uint32_t AheadImage(const AheadFile &want, std::string &palette)
+{
+	uint32_t id = 0;
+	const auto found = ImageIds.find(want.file);
+	if (found != ImageIds.end()) {
+		id = found->second;
+		if (id != 0 && !PackImage(want.file, palette)) id = 0;
+	} else if (!PackImage(want.file, palette)) {
+		ImageIds.emplace(want.file, 0);
+	} else if (!HeroArtFile(want.file) || RoomForHeld()) { // (else drawn first, then loaded: see AddImage)
+		id = AddImage(DescribeImage(want.file, palette, want.loW, want.loH));
+	}
+	if (id == 0) return 0;
+	const auto entry = Sprites.find(want.key);
+	if (entry != Sprites.end()) HoldFor(entry->second, id);
+	return id;
+}
+
+/**
+ * Loads ``files`` ahead of their first draws: on a loader's thread (the level loader: before its loading screen ends) right away, on threads
+ * of its own, within the budget; on the main thread by the Decoder, after what draws are missing.
+ */
+void LoadAhead(const std::vector<AheadFile> &files)
+{
+	if (files.empty()) return;
+	if (OnMainThread()) {
+		if (DecodeThreads == 0) return; // (loaded as drawn)
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		for (const AheadFile &want : files) {
+			std::string palette;
+			const uint32_t id = AheadImage(want, palette);
+			if (id != 0) QueueDecode(id, false);
+		}
+		return;
+	}
+	struct Item {
+		uint32_t id = 0;
+		std::string file;
+		std::string palette;
+		HdImage img;
+		bool ok = false;
+	};
+	std::vector<Item> work;
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		std::unordered_set<uint32_t> seen;
+		for (const AheadFile &want : files) {
+			std::string palette;
+			const uint32_t id = AheadImage(want, palette);
+			if (id == 0 || Images[id].resident || Images[id].failed || !seen.insert(id).second) continue;
+			Item item;
+			item.id = id;
+			item.file = want.file;
+			item.palette = std::move(palette);
+			item.img.loW = Images[id].loW;
+			item.img.loH = Images[id].loH;
+			item.img.boxed = Images[id].boxed;
+			item.img.boxDx = Images[id].boxDx;
+			item.img.boxDy = Images[id].boxDy;
+			work.push_back(std::move(item));
+		}
+	}
+	if (work.empty()) return;
+	const size_t nThreads = std::min<size_t>({ work.size(), std::max<size_t>(1, std::thread::hardware_concurrency()), 16 });
+	std::atomic<size_t> next { 0 };
+	auto worker = [&]() {
+		for (;;) {
+			if (BudgetBytes != 0 && ResidentBytes.load(std::memory_order_relaxed) > BudgetBytes) break;
+			const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+			if (i >= work.size()) break;
+			work[i].ok = LoadImage(work[i].file, work[i].palette, work[i].img);
+			if (work[i].ok) Precompute(work[i].img);
+		}
+	};
+	std::vector<std::thread> pool;
+	for (size_t t = 1; t < nThreads; ++t)
+		pool.emplace_back(worker);
+	worker();
+	for (std::thread &t : pool)
+		t.join();
+	const std::lock_guard<std::mutex> lock(ImagesMutex);
+	const uint32_t now = UseClock.load(std::memory_order_relaxed);
+	for (Item &item : work) {
+		if (!item.ok) continue;
+		HdImage &dst = Images[item.id];
+		if (dst.resident) {
+			Unload(item.img);
+			continue;
+		}
+		InstallPixels(dst, item.img);
+		dst.lastUse = now;
+		dst.untouched = true;
+	}
+}
+
+/**
+ * A hero frame is drawn on the main thread during play: the other frames of its sprite file (each direction's), with what the hero holds
+ * now, are loaded ahead by the Decoder, once (a hero the level loader didn't see: one who came to the level, or changed what it holds).
+ * Under ImagesMutex.
+ */
+void HeroAhead(const SpriteEntry &entry)
+{
+	if (!DecodeAsync.load(std::memory_order_relaxed) || DecodeThreads == 0 || !OnMainThread() || entry.owner == nullptr) return;
+	std::vector<const HeldChoice *> &done = AheadOwners[entry.owner];
+	if (std::find(done.begin(), done.end(), HeldNow) != done.end()) return;
+	done.push_back(HeldNow);
+	const auto owned = Owners.find(entry.owner);
+	if (owned == Owners.end()) return;
+	std::vector<AheadFile> files;
+	HeroFrameFiles(HeldNow, owned->second, files);
+	for (const AheadFile &want : files) {
+		std::string palette;
+		const uint32_t id = AheadImage(want, palette);
+		if (id != 0) QueueDecode(id, false);
+	}
+}
+
+} // namespace
+
 SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, const uint8_t *drawTrn, bool local)
 {
 	uint32_t image = 0;
@@ -5155,6 +7337,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		if (found != Sprites.end() && found->second.check == Checksum(clx)) {
 			SpriteEntry &entry = found->second;
 			drawn = &entry;
+			if (entry.stem.compare(0, 14, "sprite/plrgfx/") == 0) HeroAhead(entry); // (the hero's other frames, in the background)
 			// The most specific art the pack has: a hero's pair's or held item's (see HeldItem), a unique item's own, a dropped item
 			// graphic's own, the one monster's the draw's TRN belongs to, the draw's own swap on top of the sprite's (art that every monster
 			// with that TRN shares), the sprite's swap, itself
@@ -5184,7 +7367,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 					}
 				}
 				image = entry.heldImage;
-				if (image != 0 && !Images[image].resident && !Reload(image)) image = 0; // (its file gone since: the set's art)
+				if (image != 0 && !EnsureResident(image)) image = 0; // (its file gone since, or loading: the set's art)
 				held = image != 0;
 			}
 			if (image == 0 && ItemUnique != nullptr && entry.recolour.empty()) {
@@ -5213,8 +7396,11 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 					trn = entry.trn.data();
 				}
 			}
-			if (image != 0 && !Images[image].resident && !Reload(image)) image = 0; // (a unique item's art is kept by the entry, not looked up)
-			if (image != 0) Images[image].lastUse = UseClock.load(std::memory_order_relaxed);
+			if (image != 0 && !EnsureResident(image)) image = 0; // (a unique item's art is kept by the entry, not looked up; or loading: 1997)
+			if (image != 0) {
+				Images[image].lastUse = UseClock.load(std::memory_order_relaxed);
+				Images[image].untouched = false;
+			}
 			if (!held) HoldFor(entry, image);
 		}
 	}
@@ -5239,10 +7425,19 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		// per-pixel grade is exact for it, and costs less than a local one. Font glyphs ("sprite/fonts/") are ramp-locked and graded per draw.
 		const bool font = image != 0 && Images[image].font;
 		const bool world = image != 0 && Images[image].world;
-		TrackShade = font ? ShadeDraw : recoloured && !world ? ShadePixel : local || recoloured ? ShadeLocal : ShadeDraw;
+		const uint8_t shade = font ? ShadeDraw : recoloured && !world ? ShadePixel
+		    : local || recoloured                                     ? ShadeLocal
+		                                                              : ShadeDraw;
+		if (!OnMainThread()) {
+			OffThread.shade = shade; // (this thread holds OffThreadMutex from Begin to End)
+			return;
+		}
+		TrackShade = shade;
+		if (TrackShade == ShadeLocal && ArtMatch && image != 0) EnsureBlockSums(Images[image]); // (local ArtMatch: before any compose of this frame)
 		if (TrackShade == ShadeLocal && recoloured && out.surface == Target && TrackPlane == Plane.data() && image != 0 && TrackImage == image)
 			ChromaticLocalDraws.insert(TrackSerial);
 	}
+	if (!OnMainThread()) return;
 	if (image == 0 || out.surface != Target || TrackPlane != Plane.data() || TrackImage != image) return; // not tracked in the game's own surface
 	if (TrackOutline != 0 && (TrackOutlineColor != 0 || TrackOutlineSkipShadow)) {
 		DrawOutlines[TrackSerial] = { TrackOutlineColor, TrackOutlineSkipShadow };
@@ -5251,9 +7446,12 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		// the light the game lit this monster draw with (a light table's level), for the floor's fade; a TRN that isn't a light table
 		// (Infravision, Stone Curse, a unique's colours) is a recolour and not dim light, so the floor leaves it alone
 		const bool lit = drawTrn != nullptr && drawTrn >= LightTablesBegin && drawTrn < LightTablesEnd;
-		DrawLights[TrackSerial] = drawTrn == nullptr ? 255 : lit ? FloorWeightOfLevel(LightLevelOf(drawTrn)) : 0;
+		DrawLights[TrackSerial] = drawTrn == nullptr ? 255 : lit ? FloorWeightOfLevel(LightLevelOf(drawTrn))
+		                                                         : 0;
 	}
-	if (boxed) Free.whole = Free.on;
+	// The art of the game world is drawn wherever it is opaque within its rectangle: a monster's raised sword, wings or tail may be far from
+	// the 1997 sprite's pixels (the 6 px of ExtendFootprint cut them off). The panels' and menus' art stays close to its sprite's pixels.
+	if (boxed || Images[image].world) Free.whole = Free.on;
 	uint32_t fx = 0;
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
@@ -5268,6 +7466,137 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 SpriteScope::~SpriteScope()
 {
 	End();
+}
+
+std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, bool skipShadow, uint8_t shadowAlpha)
+{
+	const int n = std::max(scale, 1);
+	const int ow = w + 2 * n;
+	const int oh = h + 2 * n;
+	std::vector<uint8_t> result(static_cast<size_t>(ow) * oh, 0);
+	// The picture's opaque pixels, and the box round them that the work is done in (the outline reaches n pixels out)
+	int bx0 = w, by0 = h, bx1 = -1, by1 = -1;
+	for (int y = 0; y < h; ++y) {
+		for (int x = 0; x < w; ++x) {
+			if ((argb[static_cast<size_t>(y) * w + x] >> 24) == 0) continue;
+			bx0 = std::min(bx0, x);
+			by0 = std::min(by0, y);
+			bx1 = std::max(bx1, x);
+			by1 = std::max(by1, y);
+		}
+	}
+	if (bx1 < 0) return result;
+	const int bridgeBlack = skipShadow ? 4 * n : 0;  // pure black this close to the coloured figure (closing) is the figure's own
+	const int bridgeGap = skipShadow ? 2 * n : 0;    // gaps this narrow (closing radius) are the figure's
+	const int minHole = skipShadow ? 64 * n * n : 1; // enclosed holes this large are outlined like the outside
+	const int pad = std::max(bridgeBlack, bridgeGap) + n + 2;
+	const int gx0 = bx0 - pad, gy0 = by0 - pad; // grid cell (0, 0) in picture coordinates
+	const int gw = bx1 - bx0 + 1 + 2 * pad;
+	const int gh = by1 - by0 + 1 + 2 * pad;
+	const size_t cells = static_cast<size_t>(gw) * gh;
+	std::vector<uint8_t> solid(cells, 0), black(cells, 0), alpha(cells, 0);
+	bool anyBlack = false;
+	for (int y = by0; y <= by1; ++y) {
+		for (int x = bx0; x <= bx1; ++x) {
+			const uint32_t px = argb[static_cast<size_t>(y) * w + x];
+			const uint8_t a = static_cast<uint8_t>(px >> 24);
+			if (a == 0) continue;
+			const size_t g = static_cast<size_t>(y - gy0) * gw + (x - gx0);
+			alpha[g] = a;
+			if (skipShadow && shadowAlpha != 0) {
+				// marked: the shadow is exactly the pixels of its alpha (opaque, as drawn); black elsewhere is the figure's
+				if (a == shadowAlpha) {
+					black[g] = 1;
+					alpha[g] = 255;
+				} else {
+					solid[g] = 1;
+				}
+			} else if (skipShadow && (px & 0x00FFFFFFU) == 0) {
+				black[g] = 1;
+				anyBlack = true;
+			} else {
+				solid[g] = 1;
+			}
+		}
+	}
+	std::vector<int32_t> dist;
+	std::vector<uint8_t> closed;
+	if (anyBlack) {
+		// Pure black is both the baked ground shadow and the figure's darkest shading: the black within the coloured figure's closing is the
+		// figure's (else the shadow, flooded as outside, carries the outline into dark legs, armour and crevices)
+		CloseMaskCoarse(solid, gw, gh, bridgeBlack, /*all=*/false, closed, dist);
+		for (size_t i = 0; i < cells; ++i)
+			if (black[i] != 0 && closed[i] != 0) solid[i] = 1;
+	}
+	if (bridgeGap > 0) {
+		CloseMaskCoarse(solid, gw, gh, bridgeGap, /*all=*/true, closed, dist);
+		for (size_t i = 0; i < cells; ++i)
+			solid[i] |= closed[i];
+	}
+	// Outside: what is not the figure, flooded from the grid's edge; an enclosed hole of minHole cells or more counts as outside too
+	std::vector<uint8_t> outside(cells, 0);
+	std::vector<int> queue;
+	std::vector<int> component;
+	const auto flood = [&](int start, uint8_t mark, std::vector<int> &visited) {
+		visited.clear();
+		outside[start] = mark;
+		visited.push_back(start);
+		for (size_t head = 0; head < visited.size(); ++head) {
+			const int c = visited[head];
+			const int cx = c % gw, cy = c / gw;
+			const int next[4] = { cx > 0 ? c - 1 : -1, cx + 1 < gw ? c + 1 : -1, cy > 0 ? c - gw : -1, cy + 1 < gh ? c + gw : -1 };
+			for (const int q : next) {
+				if (q < 0 || solid[q] != 0 || outside[q] != 0) continue;
+				outside[q] = mark;
+				visited.push_back(q);
+			}
+		}
+	};
+	flood(0, 1, queue); // (the grid's edge is free: pad > the closings' reach)
+	for (size_t i = 0; i < cells; ++i) {
+		if (solid[i] != 0 || outside[i] != 0) continue;
+		flood(static_cast<int>(i), 2, component);
+		if (static_cast<int>(component.size()) >= minHole) {
+			for (const int c : component)
+				outside[c] = 1;
+		}
+	}
+	// The figure: every cell not outside. The outline: the anti-aliased disk of radius n - 1/2 round each of the figure's edge cells (a cell next
+	// to an outside or partly transparent one), kept on outside cells and on the figure's own partly transparent pixels (as before); a source
+	// cell weighs its alpha (a cell filled in: 255)
+	const float radius = std::max(1.0F, static_cast<float>(n) - 0.5F);
+	struct Tap {
+		int dx, dy;
+		uint32_t weight; // 0..256
+	};
+	std::vector<Tap> kernel;
+	for (int dy = -n; dy <= n; ++dy) {
+		for (int dx = -n; dx <= n; ++dx) {
+			const float d = std::sqrt(static_cast<float>(dx * dx + dy * dy));
+			const float wt = std::clamp(radius + 0.5F - d, 0.0F, 1.0F);
+			if (wt > 0.0F) kernel.push_back({ dx, dy, static_cast<uint32_t>(wt * 256.0F + 0.5F) });
+		}
+	}
+	const auto takes = [&](size_t g) { return outside[g] == 1 || (alpha[g] > 0 && alpha[g] < 255); };
+	for (int gy = 1; gy < gh - 1; ++gy) {
+		for (int gx = 1; gx < gw - 1; ++gx) {
+			const size_t g = static_cast<size_t>(gy) * gw + gx;
+			if (outside[g] == 1) continue;
+			if (!takes(g - 1) && !takes(g + 1) && !takes(g - gw) && !takes(g + gw) && !takes(g - gw - 1) && !takes(g - gw + 1) && !takes(g + gw - 1) && !takes(g + gw + 1) && !takes(g))
+				continue;
+			const uint32_t a = alpha[g] != 0 && black[g] == 0 ? alpha[g] : 255U;
+			for (const Tap &t : kernel) {
+				const int tx = gx + t.dx, ty = gy + t.dy;
+				if (tx < 0 || ty < 0 || tx >= gw || ty >= gh) continue;
+				const int ox = tx + gx0 + n, oy = ty + gy0 + n;
+				if (ox < 0 || oy < 0 || ox >= ow || oy >= oh) continue;
+				if (!takes(static_cast<size_t>(ty) * gw + tx)) continue;
+				uint8_t &dst = result[static_cast<size_t>(oy) * ow + ox];
+				dst = std::max(dst, static_cast<uint8_t>((a * t.weight + 128U) >> 8));
+			}
+		}
+	}
+	return result;
 }
 
 OutlineScope::OutlineScope(const Surface &out, ClxSprite clx, bool enabled, uint8_t color, bool skipShadow, const uint8_t *drawTrn)
@@ -5366,6 +7695,7 @@ PillarScope::PillarScope(const Surface &out, Point bottomLeft, uint16_t pillar, 
 		}
 		if (image == 0) image = ImageId("tile/" + Tileset + "/" + std::to_string(pillar) + ".png", 64, rows * 32);
 		if (image != 0 && TileHeld.insert(image).second) Hold(image);
+		if (image != 0 && !EnsureResident(image)) image = 0; // (loading: the 1997 pillar meanwhile)
 	}
 	Begin(out, image, out.region.x + bottomLeft.x, out.region.y + bottomLeft.y - rows * 32 + 1);
 	if (!PixelShading) TrackShade = ShadeLevel; // lit per piece or per pixel: dun_render marks each pixel's light level
@@ -5484,7 +7814,7 @@ void PropSource(HdImage &img)
 				const int v = std::min(img.h - 1, (ly * n + j) * img.h / (img.loH * n));
 				for (int i = 0; i < n; ++i) {
 					const int u = std::min(img.w - 1, (lx * n + i) * img.w / (img.loW * n));
-					const uint32_t c = Pixel(img, static_cast<size_t>(v) * img.w + u);
+					const uint32_t c = PixelAt(img, v, u);
 					const uint32_t a = c >> 24;
 					most = std::max(most, a);
 					sumA += a;
@@ -5848,15 +8178,26 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 	if (LastPresentEnd.time_since_epoch().count() != 0)
 		BetweenMs += std::chrono::duration<double, std::milli>(presentStart - LastPresentEnd).count();
 	if (!Active || palSurface == nullptr || palSurface->format->palette == nullptr) {
+		FlushPipeline();
 		QueuedIcons.clear();
 		return false;
 	}
 	Target = palSurface;
+	perf::Init();
+	// Pipelined: the frame handed over at the last present has been composed while this one was drawn; it is shown now
+	SDL_Texture *ready = ThePipeline != nullptr && ThePipeline->pending ? FinishFrame() : nullptr;
 	const auto collectStart = std::chrono::steady_clock::now();
-	Collect();
+	if (perf::On) {
+		const perf::Timer timer(perf::Collect);
+		Collect();
+	} else {
+		Collect();
+	}
 	CollectMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - collectStart).count();
 	if (!ShowHd()) {
+		if (ThePipeline != nullptr) ThePipeline->lastShown = nullptr;
 		if (renderer == nullptr && !DumpDir.empty()) {
+			Src = LiveSource();
 			Compose(palSurface);
 			Dump(palSurface, dumpStep);
 		}
@@ -5866,6 +8207,8 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		LastPresentEnd = std::chrono::steady_clock::now();
 		return false;
 	}
+	const bool dynamicLightingThisFrame = DynamicLightingEnabled() && ViewTransformValid && !PendingLights.empty();
+	const bool pipelined = PipelineOn && renderer != nullptr && !dynamicLightingThisFrame;
 	const int w = palSurface->w * Scale;
 	const int h = palSurface->h * Scale;
 	bool directLocked = false;
@@ -5879,6 +8222,8 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 				if (t != nullptr) SDL_DestroyTexture(t);
 				t = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
 			}
+			ready = nullptr; // (destroyed: its frame was another size)
+			if (ThePipeline != nullptr) ThePipeline->lastShown = nullptr;
 			TextureW = w;
 			TextureH = h;
 			if (FrameTextures[0] == nullptr || FrameTextures[1] == nullptr) {
@@ -5900,22 +8245,82 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 			}
 		}
 		LockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lockStart).count();
+		if (perf::On) perf::Add(perf::Upload, lockStart);
 	}
-	const auto composeStart = std::chrono::steady_clock::now();
-	Compose(palSurface, directLocked ? lockedBuf : nullptr, directLocked ? lockedStride : 0);
-	QueuedIcons.clear();
-	ComposeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart).count();
-	if (!directLocked) Dump(palSurface, dumpStep);
-	++PresentCount;
-	++UseClock;
-	if (renderer != nullptr) {
-		const auto unlockStart = std::chrono::steady_clock::now();
-		if (directLocked)
-			SDL_UnlockTexture(curTex);
-		else
-			SDL_UpdateTexture(curTex, nullptr, Frame.data(), w * 4);
-		SDL_RenderCopy(renderer, curTex, nullptr, nullptr);
-		UnlockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - unlockStart).count();
+	if (pipelined) {
+		// Hand this frame to the pipeline's thread (see PipelineOn) and show the one it composed meanwhile
+		Pipeline &pipe = GetPipeline();
+		Snapshot &snap = pipe.snap;
+		{
+			const perf::Timer timer(perf::Snap);
+			TakeSnapshot(snap, palSurface);
+		}
+		snap.texture = curTex;
+		snap.locked = directLocked;
+		snap.buf = directLocked ? lockedBuf : nullptr;
+		snap.stride = directLocked ? lockedStride : 0;
+		snap.dumps = DumpNames(dumpStep);
+		Src = snap.src;
+		pipe.Kick();
+		++PresentCount;
+		++UseClock;
+		if (ready != nullptr) pipe.lastShown = ready;
+		if (pipe.lastShown != nullptr) {
+			const perf::Timer timer(perf::Copy);
+			SDL_RenderCopy(renderer, pipe.lastShown, nullptr, nullptr);
+		}
+	} else {
+		const auto composeStart = std::chrono::steady_clock::now();
+		Src = LiveSource();
+		Compose(palSurface, directLocked ? lockedBuf : nullptr, directLocked ? lockedStride : 0);
+		QueuedIcons.clear();
+		ComposeMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart).count();
+		if (!directLocked) {
+			const perf::Timer timer(perf::Dump);
+			Dump(palSurface, dumpStep);
+		}
+		++PresentCount;
+		++UseClock;
+		if (renderer != nullptr) {
+			const auto unlockStart = std::chrono::steady_clock::now();
+			{
+				const perf::Timer timer(perf::Upload);
+				if (directLocked)
+					SDL_UnlockTexture(curTex);
+				else
+					SDL_UpdateTexture(curTex, nullptr, Frame.data(), w * 4);
+			}
+			const perf::Timer timer(perf::Copy);
+			SDL_RenderCopy(renderer, curTex, nullptr, nullptr);
+			UnlockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - unlockStart).count();
+		}
+	}
+	{
+		// (the level's first game views: how many drew without some of their art, see LoadAhead and EnsureResident)
+		const uint32_t epoch = LevelEpoch.load();
+		if (epoch != LevelArt.epoch) {
+			LevelArt = {};
+			LevelArt.epoch = epoch;
+			LevelArt.view = ViewClock.load();
+		}
+		const uint32_t view = ViewClock.load();
+		if (view != LevelArt.view) {
+			LevelArt.view = view;
+			++LevelArt.frames;
+			if (PendingDraws != 0) {
+				++LevelArt.without;
+				LevelArt.last = LevelArt.frames;
+				LevelArt.draws += PendingDraws;
+				++FramesWithout;
+			}
+			if (LevelArt.frames == 300 && !LevelArt.logged) {
+				LevelArt.logged = true;
+				LogInfo("HD: a level's first {} views: {} drew {} pictures without their art yet (the last, view {}); {} loaded in the background so far",
+				    LevelArt.frames, LevelArt.without, LevelArt.draws, LevelArt.last, DecodedCount.load());
+			}
+		}
+		TotalPendingDraws += PendingDraws;
+		PendingDraws = 0;
 	}
 	if (!MemLog.empty() && PresentCount % 300 == 0) {
 		const MemoryUse use = Memory();
@@ -5923,13 +8328,21 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		if (renderer != nullptr) SDL_GetRendererInfo(renderer, &rinfo);
 		std::ofstream(MemLog, std::ios::app) << "present " << PresentCount << " pal " << palSurface->w << "x" << palSurface->h
 		                                     << " drv " << (rinfo.name ? rinfo.name : "none")
-		                                     << " bytes " << use.bytes << " images " << use.images
+		                                     << " bytes " << use.bytes << " peak " << use.peak << " images " << use.images << " indexed " << use.indexed
+		                                     << " loads " << use.loads << " unloads " << use.unloads
 		                                     << " composeMs " << ComposeMs << " collectMs " << CollectMs
 		                                     << " lockMs " << LockMs << " unlockMs " << UnlockMs
-		                                     << " betweenMs " << BetweenMs << " loadMs " << LoadMicros / 1000.0 << '\n';
+		                                     << " betweenMs " << BetweenMs << " loadMs " << LoadMicros / 1000.0 << " loadMaxMs " << LoadMaxMicros / 1000.0
+		                                     << " decoded " << DecodedCount.load() << " pendingDraws " << TotalPendingDraws << " framesWithout " << FramesWithout << '\n';
 	}
 	LastPresentEnd = std::chrono::steady_clock::now();
 	return renderer != nullptr;
+}
+
+void PerfEndFrame()
+{
+	if (!perf::On) return;
+	perf::EndFrame(LoadCount.load(), LoadMicros.load() / 1000.0, ResidentBytes.load(), UnloadCount.load());
 }
 
 } // namespace devilution::hd
@@ -5955,7 +8368,14 @@ uint8_t TrackFloor = 0;
 uint8_t LightLevelOf(const uint8_t * /*table*/) { return 0; }
 void KeepBehind(const uint8_t * /*dst*/, unsigned /*n*/) { }
 void MarkBlend(const uint8_t * /*dst*/, const uint8_t * /*lit*/, unsigned /*n*/) { }
+bool Tint(const Surface & /*out*/, Rectangle /*rect*/, uint8_t /*color*/, const uint8_t * /*lut*/) { return false; }
+void BeforeZoom(const Surface & /*out*/, Rectangle /*src*/) { }
+void AfterZoom(const Surface & /*out*/, Rectangle /*dst*/) { }
+std::atomic<bool> OffThreadTracking { false };
+void MarkOffThread(const uint8_t * /*dst*/, const uint8_t * /*src*/, unsigned /*n*/, uint8_t /*light*/, const uint8_t * /*lights*/, uint8_t /*color*/) { }
 bool Enabled() { return false; }
+bool HasCursorArt() { return false; }
+void WaitForPreloads() { }
 void Init() { }
 int PackScale() { return 1; }
 void SetPackPath(std::string_view /*path*/, std::string_view /*base*/) { }
@@ -5963,6 +8383,7 @@ std::string PackPath() { return {}; }
 int MonsterLight(std::string_view /*spritePath*/, std::string_view /*trnFile*/) { return 0; }
 int UniqueMonsterLight(std::string_view /*spritePath*/, std::string_view /*trnFile*/, std::string_view /*uniqueTrn*/, std::string_view /*uniqueName*/) { return 0; }
 void RegisterSprites(std::string_view /*path*/, ClxSpriteListOrSheet /*sprites*/, const void * /*owner*/) { }
+void RegisterMonsterSprites(std::string_view /*path*/, ClxSpriteListOrSheet /*sprites*/, const void * /*owner*/, std::string_view /*trnFile*/) { }
 void RegisterSpriteList(std::string_view /*path*/, uint16_t /*group*/, ClxSpriteList /*list*/, const void * /*owner*/) { }
 void ForgetSprites(const void * /*owner*/) { }
 MemoryUse Memory() { return {}; }
@@ -5993,8 +8414,10 @@ void ForgetView(const Surface & /*out*/) { }
 void SetTileset(std::string_view /*name*/, int /*rows*/) { }
 void SetCycledColors(uint8_t /*first*/, uint8_t /*last*/) { }
 void SetLightTables(const uint8_t * /*tables*/, size_t /*size*/) { }
+void SetLevelColours(const SDL_Color * /*palette*/, int /*levelType*/) { }
 SpriteScope::SpriteScope(const Surface & /*out*/, Point /*position*/, ClxSprite /*clx*/, const uint8_t * /*drawTrn*/, bool /*local*/) { }
 SpriteScope::~SpriteScope() = default;
+std::vector<uint8_t> OutlineMask(const uint32_t * /*argb*/, int /*w*/, int /*h*/, int /*scale*/, bool /*skipShadow*/) { return {}; }
 OutlineScope::OutlineScope(const Surface & /*out*/, ClxSprite /*clx*/, bool /*enabled*/, uint8_t /*color*/, bool /*skipShadow*/, const uint8_t * /*drawTrn*/) { }
 void OutlineScope::finish() { }
 OutlineScope::~OutlineScope() = default;
@@ -6046,6 +8469,11 @@ uint32_t ShadeNormalPixel(uint8_t /*albedoR*/, uint8_t /*albedoG*/, uint8_t /*al
 }
 bool DrawPackIcon(const Surface & /*out*/, std::string_view /*packPath*/, Rectangle /*dest*/) { return false; }
 bool Present(SDL_Renderer * /*renderer*/, SDL_Surface * /*palSurface*/, int /*dumpStep*/) { return false; }
+void PreloadHeroArt(HeldPiece /*weapon*/, HeldPiece /*shield*/, const std::vector<ClxSpriteSheet> & /*sheets*/) { }
+void DecodeInBackground(bool /*on*/) { }
+DecodeUse Decoding() { return {}; }
+void PerfEndFrame() { }
+void Flush() { }
 
 } // namespace devilution::hd
 
