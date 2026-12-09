@@ -1381,6 +1381,7 @@ void DiabloSplash()
 
 void DiabloDeinit()
 {
+	hd::Shutdown(); // (its workers load through SDL and fill tables the exit frees: stopped before either goes)
 	FreeItemGFX();
 
 	LuaShutdown();
