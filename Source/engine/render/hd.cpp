@@ -630,7 +630,7 @@ struct ComposeSource {
 	const std::unordered_map<uint32_t, uint8_t> *blendAlphas = nullptr;
 	const std::unordered_map<uint32_t, DrawOutlineInfo> *drawOutlines = nullptr;
 	const std::unordered_set<uint32_t> *chromaticLocal = nullptr;
-	ZoomCapture *zoom = nullptr; ///< the zoomed view's half-size picture (ZoomLive, or the snapshot's copy)
+	ZoomCapture *zoom = nullptr;                    ///< the zoomed view's half-size picture (ZoomLive, or the snapshot's copy)
 	const DynamicLightSnapshot *dynLight = nullptr; ///< per-frame dynamic lighting inputs (LiveDynLight, or the snapshot's copy)
 
 	/** Stale, for this frame's game view. */

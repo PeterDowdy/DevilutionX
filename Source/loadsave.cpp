@@ -643,7 +643,7 @@ void LoadPlayer(LoadHelper &file, Player &player)
 	player.pDiabloKillLevel = file.NextLE<uint32_t>();
 	sgGameInitInfo.nDifficulty = static_cast<_difficulty>(file.NextLE<uint32_t>());
 	player.pDamAcFlags = static_cast<ItemSpecialEffectHf>(file.NextLE<uint32_t>());
-	player.blackDeathDrain = std::max(0, file.NextLE<int32_t>());
+	player.blackDeathDrain = std::max<int32_t>(0, file.NextLE<int32_t>());
 	file.Skip(16); // Available bytes
 	CalcPlrInv(player, false);
 
