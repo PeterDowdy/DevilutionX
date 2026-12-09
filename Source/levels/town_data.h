@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -54,6 +55,8 @@ Point GetPortalTownPosition(size_t portalIndex);
 struct TownSector {
 	std::string filePath;
 	int x, y;
+	/** placed over what is there already (TownRegistry::AddSector): its empty (0) tiles leave their squares as they are */
+	bool overlay = false;
 };
 
 /**
@@ -72,10 +75,17 @@ struct TownEntryPoint {
  * `role` selects the built-in behavior (see ParseTownerRole in towners.h). Optional fields that are
  * left unset fall back to the Tristram towners.tsv row for that role.
  */
-/** @brief A mod's change to where a town's NPC of a role stands (TownRegistry::PlaceNpc): a new square, or none (removed). */
+struct TownNpc;
+
+/**
+ * @brief A mod's change to where a town's NPC of a role stands (TownRegistry::PlaceNpc): a new square, or none (removed); with `npc`, also
+ * its own animation and draw square there (TownRegistry::SetNpc: Ogden leaning on his bar in Tristram's tavern).
+ */
 struct TownNpcPlacement {
 	std::string role;
 	std::optional<Point> position;
+	/** what TownNpc's optional fields say for this NPC in this town (name, anim, frames, delay, order, drawAfter, gossip); unset: as before */
+	std::shared_ptr<const TownNpc> npc;
 };
 
 struct TownNpc {
@@ -150,6 +160,45 @@ struct TownDecoration {
 	Displacement offset = { 0, 0 };
 	/** drawn through the square's light (a lantern's metal) or fully lit (a flame: it is the light) */
 	bool lit = false;
+};
+
+/** @brief An inclusive rectangle of squares (TownInterior::squares). */
+struct TownRect {
+	Point min;
+	Point max;
+	[[nodiscard]] bool Contains(Point p) const { return p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y; }
+};
+
+/**
+ * @brief A building's inside within a town (the tavern in Tristram): squares that are part of the town's map like any other (its pieces,
+ * solidity, paths, NPCs and items are the same for every player), with a roof each player's view puts over them or takes away.
+ *
+ * Render only, decided by each client for itself and never saved or sent: while the local hero is outside, the squares draw their `roof`
+ * piece (the closed building as seen from the street, lit as outside) instead of their own, and nothing that stands on them is drawn or
+ * picked by the cursor (other players, NPCs, items, missiles, corpses). When the hero stands on one of the squares, or walks onto one, the
+ * roof fades out over `fadeMs` (three steps: opaque, half see-through, gone) and the inside is drawn, lit by `ambient` and the town's lights.
+ */
+struct TownInterior {
+	std::string name;
+	/** the inside's squares */
+	std::vector<TownRect> squares;
+	/** a .dun of megatiles of the town's own tileset (its .til): the closed building's piece of each square (0 in the .dun: no roof there) */
+	TownSector roof;
+	/** how long the roof takes to fade in or out (real time) */
+	uint16_t fadeMs = 250;
+	/** 0 (fully lit) .. 15 (dark): the inside's light where no light reaches; unset: lit as the town around it */
+	std::optional<uint8_t> ambientLight;
+	/** the colour of the inside's light (its fires and candles), applied as its squares get darker; unset: neutral */
+	std::optional<std::array<uint8_t, 3>> tint;
+
+	[[nodiscard]] bool Contains(Point p) const
+	{
+		for (const TownRect &r : squares) {
+			if (r.Contains(p))
+				return true;
+		}
+		return false;
+	}
 };
 
 /**
@@ -245,8 +294,10 @@ struct TownConfig {
 	std::vector<TownSector> sectors;
 	std::vector<TownEntryPoint> entries;
 	std::vector<TownTrigger> triggers;
-	/** When empty, the default towners.tsv NPCs are used. */
+	/** When empty, the default towners.tsv NPCs are used (unless ownNpcs). */
 	std::vector<TownNpc> npcs;
+	/** The town names its NPCs itself (a mod's `npcs`, even an empty list: a town without people), not Tristram's. */
+	bool ownNpcs = false;
 	std::array<Point, NumTownPortalSlots> portalPositions = DefaultTristramPortalPositions;
 	/**
 	 * @brief A .dun whose tile layer is the automap's walls and roads (as levels\towndata\automap.dun is for Tristram),
@@ -271,6 +322,8 @@ struct TownConfig {
 	std::vector<TownLight> lights;
 	/** @brief Animated sprites on squares (see TownDecoration). */
 	std::vector<TownDecoration> decorations;
+	/** @brief Buildings whose inside is part of the town, under a roof each player's view takes away (see TownInterior). */
+	std::vector<TownInterior> interiors;
 
 	/**
 	 * @brief Gets the spawn point for a given entry type and warp source (the dungeon level for ENTRY_TWARPUP, the
@@ -289,6 +342,17 @@ private:
 		std::vector<TownTrigger> triggers;
 		std::vector<TownEntryPoint> entries;
 		std::vector<TownNpcPlacement> npcPlacements;
+		/** SetAssets: the town's tileset replaced (a Tristram with pieces added) */
+		std::optional<TownAssets> assets;
+		/** AddSector: placed over the town's own sectors, in call order */
+		std::vector<TownSector> sectors;
+		std::vector<TownQuestPiece> questPieces;
+		std::vector<TownLight> lights;
+		std::vector<TownDecoration> decorations;
+		std::vector<TownInterior> interiors;
+		std::optional<std::string> automapPath;
+		Point automapOrigin = { 0, 0 };
+		void ApplyAdditions(TownConfig &town) const;
 	};
 	std::unordered_map<uint8_t, TownConfig> towns;
 	std::unordered_map<uint8_t, Additions> additions;
@@ -309,6 +373,27 @@ public:
 	 * default ones (towners.tsv). How a mod moves Ogden into his tavern. The last call for a role wins.
 	 */
 	void PlaceNpc(uint8_t townId, std::string_view role, std::optional<Point> position);
+	/**
+	 * @brief As PlaceNpc, and the NPC there takes `npc`'s optional fields (its animation, frame order, draw square): Ogden leaning on the bar
+	 * of Tristram's tavern. `npc.role` names the NPC, `npc.position` is its square.
+	 */
+	void SetNpc(uint8_t townId, const TownNpc &npc);
+	/**
+	 * @brief Replaces a town's tileset (its pieces, megatiles, solidity), also for a town registered later or again: how a mod adds pieces to
+	 * Tristram's own (the 1997 pieces must stay where they are, the new ones after them). Not applied in a Hellfire game, whose Tristram has
+	 * pieces of its own (the hive, the crypt) that a Diablo-based tileset would replace.
+	 */
+	void SetAssets(uint8_t townId, const TownAssets &assets);
+	/** @brief Adds a sector (.dun) placed over the town's own, also to a town registered later or again (not in a Hellfire game, as SetAssets). */
+	void AddSector(uint8_t townId, const TownSector &sector);
+	/** @brief Replaces the town's automap .dun (as SetAssets: kept, not in a Hellfire game). */
+	void SetAutomap(uint8_t townId, std::string path, Point origin);
+	/**
+	 * @brief Adds a building's inside (see TownInterior) with its lights, decorations and quest pieces, kept as AddTrigger keeps triggers (not in a
+	 * Hellfire game, as SetAssets).
+	 */
+	void AddInterior(uint8_t townId, const TownInterior &interior, const std::vector<TownLight> &lights,
+	    const std::vector<TownDecoration> &decorations, const std::vector<TownQuestPiece> &questPieces);
 	/** @brief The NPC placements mods asked for in this town (PlaceNpc), in call order. */
 	const std::vector<TownNpcPlacement> &GetNpcPlacements(uint8_t townId) const;
 	/** @brief Forgets every mod town and what mods added (before the active mods run again); Tristram stays, as built in. */

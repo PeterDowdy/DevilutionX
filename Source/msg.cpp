@@ -2603,8 +2603,10 @@ size_t OnSyncQuest(const TCmdQuest &message, Player &player)
 	if (gbBufferMsgs == 1) {
 		BufferMessage(player, &message, sizeof(message));
 	} else {
-		if (&player != MyPlayer && message.q < MAXQUESTS && message.qstate <= QUEST_HIVE_DONE)
+		if (&player != MyPlayer && message.q < MAXQUESTS && message.qstate <= QUEST_HIVE_DONE) {
 			SetMultiQuest(message.q, message.qstate, message.qlog != 0, message.qvar1, message.qvar2, Swap16LE(message.qmsg));
+			RefreshTownQuestPieces(); // (a trophy on a town's wall, for a hero standing in the town as another finishes the quest)
+		}
 	}
 
 	return sizeof(message);

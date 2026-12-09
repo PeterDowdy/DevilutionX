@@ -856,7 +856,7 @@ std::string_view GetTownerFullName(_talker_id type)
 
 std::vector<TownerDataEntry> ResolveTownerEntries(const TownConfig *config)
 {
-	if (config == nullptr || config->npcs.empty())
+	if (config == nullptr || (config->npcs.empty() && !config->ownNpcs))
 		return TownersDataEntries;
 
 	std::vector<TownerDataEntry> result;
@@ -876,37 +876,43 @@ std::vector<TownerDataEntry> ResolveTownerEntries(const TownConfig *config)
 
 		TownerDataEntry entry = *baseIt;
 		entry.position = npc.position;
-		if (npc.name.has_value()) {
-			entry.name = *npc.name;
-			// The base entry's short name belongs to the original NPC.
-			entry.shortName.clear();
-		}
-		if (npc.animPath.has_value()) {
-			entry.animPath = *npc.animPath;
-			// The base entry's frame order belongs to its own sprite.
-			entry.animOrder.clear();
-		}
-		if (npc.animFrames.has_value())
-			entry.animFrames = *npc.animFrames;
-		if (npc.animDelay.has_value())
-			entry.animDelay = *npc.animDelay;
-		if (npc.animOrder.has_value())
-			entry.animOrder = *npc.animOrder;
-		entry.drawAfter = npc.drawAfter;
-		if (npc.gossip.has_value()) {
-			entry.gossipTexts.clear();
-			for (const std::string &speechName : *npc.gossip) {
-				const auto speech = ParseSpeechId(speechName);
-				if (!speech.has_value()) {
-					LogError("Town NPC: unknown gossip id '{}', skipping", speechName);
-					continue;
-				}
-				entry.gossipTexts.push_back(*speech);
-			}
-		}
+		ApplyTownNpcFields(npc, entry);
 		result.push_back(std::move(entry));
 	}
 	return result;
+}
+
+/** @brief What a TownNpc says beyond its role and square (name, animation, frame order, draw square, gossip), over `entry`. */
+void ApplyTownNpcFields(const TownNpc &npc, TownerDataEntry &entry)
+{
+	if (npc.name.has_value()) {
+		entry.name = *npc.name;
+		// The base entry's short name belongs to the original NPC.
+		entry.shortName.clear();
+	}
+	if (npc.animPath.has_value()) {
+		entry.animPath = *npc.animPath;
+		// The base entry's frame order belongs to its own sprite.
+		entry.animOrder.clear();
+	}
+	if (npc.animFrames.has_value())
+		entry.animFrames = *npc.animFrames;
+	if (npc.animDelay.has_value())
+		entry.animDelay = *npc.animDelay;
+	if (npc.animOrder.has_value())
+		entry.animOrder = *npc.animOrder;
+	entry.drawAfter = npc.drawAfter;
+	if (npc.gossip.has_value()) {
+		entry.gossipTexts.clear();
+		for (const std::string &speechName : *npc.gossip) {
+			const auto speech = ParseSpeechId(speechName);
+			if (!speech.has_value()) {
+				LogError("Town NPC: unknown gossip id '{}', skipping", speechName);
+				continue;
+			}
+			entry.gossipTexts.push_back(*speech);
+		}
+	}
 }
 
 /** @brief The NPCs of a town after what mods moved or removed (TownRegistry::PlaceNpc). */
@@ -918,13 +924,19 @@ std::vector<TownerDataEntry> PlaceTownerEntries(std::vector<TownerDataEntry> ent
 			LogError("Town NPC placement: unknown role '{}'", placement.role);
 			continue;
 		}
+		// (an NPC set into a building of Tristram's added pieces: not in a Hellfire game, whose Tristram has no such building; TownRegistry::SetNpc)
+		if (placement.npc != nullptr && townId == TristramTownId && gbIsHellfire)
+			continue;
 		if (!placement.position.has_value()) {
 			std::erase_if(entries, [&](const TownerDataEntry &e) { return e.type == *type; });
 			continue;
 		}
 		for (TownerDataEntry &entry : entries) {
-			if (entry.type == *type)
-				entry.position = *placement.position;
+			if (entry.type != *type)
+				continue;
+			entry.position = *placement.position;
+			if (placement.npc != nullptr)
+				ApplyTownNpcFields(*placement.npc, entry);
 		}
 	}
 	return entries;

@@ -763,6 +763,12 @@ void SetCycledColors(uint8_t first, uint8_t last);
  * draw; through any other TRN it is recoloured, and is graded locally (see the top of this file).
  */
 void SetLightTables(const uint8_t *tables, size_t size);
+/**
+ * The colour of a lit town's light (its inside's fires and candles): 16 light levels x 3 channels, x 256 each (256 = unchanged), laid over
+ * the grade of every pixel drawn through a light table (pillars by their level, sprites by their draw's table); nullptr = none (the default,
+ * and every level without a lit inside).
+ */
+void SetLightTint(const uint16_t *tint);
 
 /**
  * The colours of the level being played (``palette``: its palette as loaded, before fades and gamma; ``levelType``: the dungeon type, 0 for

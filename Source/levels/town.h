@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "engine/clx_sprite.hpp"
+#include "engine/lighting_defs.hpp"
 #include "interfac.h"
 #include "levels/gendung.h"
 #include "levels/town_data.h"
@@ -68,6 +70,11 @@ void CreateTown(lvl_entry entry);
 std::optional<int8_t> ParseTownQuestName(std::string_view name);
 /** @brief Gives the town's quest squares (TownConfig::questPieces) their piece for quests that are done; part of building a town. */
 void ApplyTownQuestPieces(const TownConfig &config);
+/**
+ * @brief In a town, its quest squares again (a quest another player finished while this one stands in the town: a trophy on the tavern's wall
+ * in Tristram). The squares' pieces change, never their solidity (a quest piece must keep its square's).
+ */
+void RefreshTownQuestPieces();
 
 /**
  * Town lighting (TownConfig::ambientLight, lights, decorations; docs/custom-towns.md "Light"). A town with an ambient light is lit as a dungeon
@@ -99,5 +106,42 @@ const std::vector<LoadedTownDecoration> &GetTownDecorations();
 ClxSprite TownDecorationFrame(const LoadedTownDecoration &decoration);
 /** @brief Lets go of the decorations' sprites (FreeGameMem). */
 void FreeTownDecorations();
+/**
+ * @brief A light colour (TownInterior::tint) as multipliers per light level (256 = unchanged): none at level 0, all of it from level 3;
+ * normalised to the brightness of white so it colours without dimming.
+ */
+std::array<std::array<uint16_t, 3>, NumLightingLevels> TownLightTint(const std::array<uint8_t, 3> &tint);
+
+// ---- Interiors (TownInterior): a building's inside under a roof each player's own view takes away (render only) ----
+
+/** @brief Marks the interiors' squares and reads their roofs (with the town's map: DrlgTPass3). */
+void BuildTownInteriors(const TownConfig &config);
+/** @brief Whether the level is a town with interiors. */
+bool HasTownInteriors();
+/** @brief The interior a square belongs to (its index in TownConfig::interiors), -1 for none (or not in a town). */
+int TownInteriorAt(Point position);
+const TownInterior *GetTownInterior(int index);
+/** @brief The closed building's piece of an interior's square, if its roof gives it one. */
+std::optional<uint16_t> TownRoofPieceAt(Point position);
+/** @brief Whether a hero on ``tile`` (walking to ``future``) is inside the interior ``index`` (each player's view decides for its own hero). */
+bool IsInsideTownInterior(int index, Point tile, Point future);
+/** @brief Moves each interior's roof toward the local hero's state (called once per drawn frame with the real time). */
+void UpdateTownInteriorViews(uint32_t nowMs);
+/** @brief The next update sets every roof to its state at once (no fade): on arriving in the town. */
+void SettleTownInteriorViews();
+/** @brief 0 (closed, the roof) .. 1 (open, the inside) for the interior ``index``; 1 for none. */
+float TownInteriorOpenness(int index);
+void SetTownInteriorOpennessForTest(int index, float open);
+enum class TownRoofStage : uint8_t {
+	Closed, ///< the roof is drawn, nothing inside
+	Half,   ///< the inside, the roof half see-through over it
+	Open,   ///< the inside (and every square outside an interior)
+};
+/** @brief How a square is drawn for the local viewer (TownRoofStage). */
+TownRoofStage TownRoofStageAt(Point position);
+/** @brief Whether what stands on a square is out of the local viewer's sight: an interior's square under its closed roof. */
+bool IsHiddenByTownRoof(Point position);
+/** @brief The light of a square where no light reaches: its interior's ambient, else ``outside``. */
+uint8_t TownInteriorAmbientAt(Point position, uint8_t outside);
 
 } // namespace devilution

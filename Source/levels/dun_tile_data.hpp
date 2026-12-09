@@ -26,7 +26,7 @@
 namespace devilution {
 
 #define MAXTHEMES 50
-#define MAXTILES 1379
+#define MAXTILES 2048
 
 extern DVL_API_FOR_TEST uint8_t currlevel;
 extern DVL_API_FOR_TEST bool setlevel;

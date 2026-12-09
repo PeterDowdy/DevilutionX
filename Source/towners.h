@@ -47,6 +47,7 @@ extern DVL_API_FOR_TEST std::unordered_map<_talker_id, std::string> TownerLongNa
 extern const std::unordered_map<_talker_id, const char *> TownerShortNames;          // Maps towner type enum to Lua/mod short name
 
 struct TownConfig;
+struct TownNpc;
 struct TownerDataEntry;
 
 /**
@@ -68,6 +69,7 @@ std::optional<std::string_view> RoleNameForShortName(std::string_view shortName)
  * Unknown roles and unknown gossip ids are logged and skipped.
  */
 std::vector<TownerDataEntry> ResolveTownerEntries(const TownConfig *config);
+void ApplyTownNpcFields(const TownNpc &npc, TownerDataEntry &entry);
 /** @brief Applies the NPC moves and removals mods asked for in this town (TownRegistry::PlaceNpc) to its NPC list. */
 std::vector<TownerDataEntry> PlaceTownerEntries(std::vector<TownerDataEntry> entries, uint8_t townId);
 
