@@ -85,7 +85,7 @@ std::unique_ptr<uint16_t[]> LoadMinData(size_t &tileCount)
 		    [&tileCount](const char *p) { return LoadFileInMemWithStatus<uint16_t>(p, &tileCount); });
 		if (!min.has_value())
 			app_fatal("LoadMinData");
-		return std::move(*min);
+		return AppendTownAddedMin(active, std::move(*min), tileCount); // (a mod's pieces after the town's own: TownAssets::added)
 	}
 	case DTYPE_CATHEDRAL:
 		return LoadFileInMem<uint16_t>("levels\\l1data\\l1.min", &tileCount);
@@ -222,6 +222,123 @@ std::expected<void, std::string> LoadLevelSOLData()
 	return {};
 }
 
+// ---- Added pieces (TownAssets::added): a mod's pieces after the town's own ----
+
+namespace {
+
+/** The loaded town's megatiles (its own and the added ones): a sector's megatile beyond them is left out. */
+size_t TownMegaTiles = SIZE_MAX;
+/** Whether the loaded town's added pieces are in (TownAssets::added, AppendTownAddedTiles), and the frame number its added .min counts from. */
+bool TownAddedLoaded = false;
+uint32_t TownAddedFrameBase = 0;
+
+uint32_t ReadLE32(const std::byte *p)
+{
+	return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
+}
+
+void WriteLE32At(std::byte *p, uint32_t v)
+{
+	for (int i = 0; i < 4; i++)
+		p[i] = static_cast<std::byte>((v >> (8 * i)) & 0xFF);
+}
+
+} // namespace
+
+void AppendTownAddedTiles(const TownAssets &assets, std::unique_ptr<std::byte[]> &cels, std::unique_ptr<MegaTile[]> &megaTiles, size_t megaTileCount)
+{
+	TownMegaTiles = megaTileCount;
+	TownAddedLoaded = false;
+	if (!assets.added.has_value() || cels == nullptr || megaTiles == nullptr)
+		return;
+	const TownAssets::Added &added = *assets.added;
+	// the town's own tiles must be the ones the mod counted on (Diablo's Tristram, not a Hellfire one)
+	size_t minWords = 0;
+	const TownAssets &tristram = GetTownRegistry().GetTown(TristramTownId).assets;
+	auto baseMin = LoadTownAssetWithFallback(assets.pieceMinPath, tristram.pieceMinPath.c_str(), TownAssets::RetailPieceMin,
+	    [&minWords](const char *p) { return LoadFileInMemWithStatus<uint16_t>(p, &minWords); });
+	const size_t basePieces = minWords / 16;
+	if (!baseMin.has_value() || basePieces != added.firstPiece || megaTileCount != added.firstMegaTile) {
+		LogError("towns: the town's tileset has {} pieces and {} megatiles, the added pieces count on {} and {}: not added", basePieces,
+		    megaTileCount, added.firstPiece, added.firstMegaTile);
+		return;
+	}
+	size_t addedCelSize = 0, addedTiles = 0, addedSol = 0;
+	auto addedCel = LoadFileInMemWithStatus(added.celPath.c_str(), &addedCelSize);
+	auto addedTil = LoadFileInMemWithStatus<MegaTile>(added.tilPath.c_str(), &addedTiles);
+	auto addedSols = LoadFileInMemWithStatus<uint8_t>(added.solPath.c_str(), &addedSol);
+	if (!addedCel.has_value() || !addedTil.has_value() || !addedSols.has_value() || addedCelSize < 8) {
+		LogError("towns: cannot read the added pieces ({}, {}, {})", added.celPath, added.tilPath, added.solPath);
+		return;
+	}
+	const std::byte *base = cels.get();
+	const std::byte *more = addedCel->get();
+	const uint32_t n0 = ReadLE32(base), n1 = ReadLE32(more);
+	if (static_cast<size_t>(n0) + n1 >= 8192 || basePieces + addedSol > MAXTILES || addedCelSize < 4 + 4 * (static_cast<size_t>(n1) + 1)) {
+		LogError("towns: too many added frames ({} + {}) or pieces ({} + {})", n0, n1, basePieces, addedSol);
+		return;
+	}
+	const uint32_t baseBegin = ReadLE32(base + 4), baseEnd = ReadLE32(base + 4 + 4 * n0);
+	const uint32_t moreBegin = ReadLE32(more + 4), moreEnd = ReadLE32(more + 4 + 4 * n1);
+	const uint32_t n = n0 + n1;
+	const uint32_t header = 4 + 4 * (n + 1);
+	const size_t size = header + (baseEnd - baseBegin) + (moreEnd - moreBegin);
+	std::unique_ptr<std::byte[]> out { new std::byte[size] };
+	WriteLE32At(out.get(), n);
+	for (uint32_t i = 0; i <= n0; i++)
+		WriteLE32At(out.get() + 4 + 4 * i, ReadLE32(base + 4 + 4 * i) - baseBegin + header);
+	const uint32_t moreAt = header + (baseEnd - baseBegin);
+	for (uint32_t i = 1; i <= n1; i++)
+		WriteLE32At(out.get() + 4 + 4 * (n0 + i), ReadLE32(more + 4 + 4 * i) - moreBegin + moreAt);
+	memcpy(out.get() + header, base + baseBegin, baseEnd - baseBegin);
+	memcpy(out.get() + moreAt, more + moreBegin, moreEnd - moreBegin);
+	cels = std::move(out);
+
+	std::unique_ptr<MegaTile[]> tiles { new MegaTile[megaTileCount + addedTiles] };
+	std::copy_n(megaTiles.get(), megaTileCount, tiles.get());
+	std::copy_n(addedTil->get(), addedTiles, tiles.get() + megaTileCount);
+	megaTiles = std::move(tiles);
+	TownMegaTiles = megaTileCount + addedTiles;
+
+	for (size_t i = 0; i < addedSol; i++)
+		SOLData[basePieces + i] = static_cast<TileProperties>((*addedSols)[i]);
+	TownAddedFrameBase = n0;
+	TownAddedLoaded = true;
+	LogVerbose("towns: {} pieces, {} frames and {} megatiles added", addedSol, n1, addedTiles);
+}
+
+std::unique_ptr<uint16_t[]> AppendTownAddedMin(const TownAssets &assets, std::unique_ptr<uint16_t[]> min, size_t &words)
+{
+	if (!TownAddedLoaded || !assets.added.has_value() || words != static_cast<size_t>(assets.added->firstPiece) * 16)
+		return min;
+	size_t addedWords = 0;
+	auto added = LoadFileInMemWithStatus<uint16_t>(assets.added->minPath.c_str(), &addedWords);
+	if (!added.has_value()) {
+		LogError("towns: cannot read the added pieces' {}", assets.added->minPath);
+		return min;
+	}
+	std::unique_ptr<uint16_t[]> out { new uint16_t[words + addedWords] };
+	std::copy_n(min.get(), words, out.get());
+	for (size_t i = 0; i < addedWords; i++) {
+		LevelCelBlock block { Swap16LE((*added)[i]) };
+		if (block.hasValue())
+			block.setFrame(static_cast<uint16_t>(block.frame() + TownAddedFrameBase));
+		out[words + i] = Swap16LE(block.data);
+	}
+	words += addedWords;
+	return out;
+}
+
+bool AreTownAddedTilesLoaded()
+{
+	return TownAddedLoaded;
+}
+
+size_t TownMegaTileCount()
+{
+	return TownMegaTiles;
+}
+
 void SetDungeonMicros(std::unique_ptr<std::byte[]> &dungeonCels, uint_fast8_t &microTileLen)
 {
 	// Clear the DPieceMicros array so if other towns have less tiles, they don't break with segfault
@@ -277,8 +394,8 @@ void SetDungeonMicros(std::unique_ptr<std::byte[]> &dungeonCels, uint_fast8_t &m
 			const auto pair = std::make_pair(frame, frame);
 			const auto it = std::upper_bound(celBlockAdjustments.begin(), celBlockAdjustments.end(), pair,
 			    [](std::pair<uint16_t, uint16_t> p1, std::pair<uint16_t, uint16_t> p2) { return p1.first < p2.first; });
-			if (it != celBlockAdjustments.end()) {
-				levelCelBlock.data -= it->second;
+			if (it != celBlockAdjustments.end() && it->second != 0) {
+				levelCelBlock.setFrame(frame - it->second);
 			}
 		}
 	}

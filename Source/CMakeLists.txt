@@ -52,6 +52,7 @@ set(libdevilutionx_SRCS
   DiabloUI/diabloui.cpp
   DiabloUI/dialogs.cpp
   DiabloUI/hero/selhero.cpp
+  DiabloUI/hero/hero_panels.cpp
   DiabloUI/mainmenu.cpp
   DiabloUI/multi/selconn.cpp
   DiabloUI/multi/selgame.cpp
@@ -431,6 +432,7 @@ add_devilutionx_object_library(libdevilutionx_town_data
   levels/town_data.cpp
 )
 target_link_dependencies(libdevilutionx_town_data PUBLIC
+  libdevilutionx_game_mode
   libdevilutionx_log
 )
 

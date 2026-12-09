@@ -73,9 +73,9 @@ bool LevelLoaded = false;
 bool God = false; ///< "god": the hero's life and mana are refilled every tick (perf runs among many monsters)
 bool ShowHero = false;
 bool KeepLight = false;
-bool KeepMonsters = false;       ///< "monster": the script's monster stays (frozen: the game doesn't run it)
-bool KeepObjects = false;        ///< "keep objects": the level's objects stay
-bool UseLightMap = false;        ///< anim-audit: "light"/"lightbox" set dLight from LightMap after every tick
+bool KeepMonsters = false; ///< "monster": the script's monster stays (frozen: the game doesn't run it)
+bool KeepObjects = false;  ///< "keep objects": the level's objects stay
+bool UseLightMap = false;  ///< anim-audit: "light"/"lightbox" set dLight from LightMap after every tick
 uint8_t LightMap[MAXDUNX][MAXDUNY] {};
 Monster *ShownMonster = nullptr; ///< the script's monster ("monster"), posed by "mpose"
 /** "hover": what the cursor is kept on, set again after every tick (CheckCursMove runs before the game logic, the draw after it) */
@@ -119,8 +119,10 @@ void ReadScript()
 /** Fully lit, nobody about: what the tiles look like, not the game. `hero` and `dim` keep the player and the game's own lighting. */
 void Settle()
 {
-	if (UseLightMap) std::memcpy(dLight, LightMap, sizeof(dLight));
-	else if (!KeepLight) std::memset(dLight, 0, sizeof(dLight));
+	if (UseLightMap)
+		std::memcpy(dLight, LightMap, sizeof(dLight));
+	else if (!KeepLight)
+		std::memset(dLight, 0, sizeof(dLight));
 	if (!ShowHero) std::memset(dPlayer, 0, sizeof(dPlayer));
 	if (KeepMonsters) { // the script's monster shows wherever it stands, as everything shows here (DrawMonsterHelper draws it only on a lit square)
 		for (int x = 0; x < MAXDUNX; ++x)
@@ -550,6 +552,13 @@ void AfterGameTick()
 			InitCorpses(); // (a type new to the level needs its corpse: its deaths would draw corpse -1)
 			LogInfo("HD showcase: spawn {} x{} (placed {})", Int(command, 0), count, placed);
 		}
+	} else if (command.verb == "looks") {
+		// looks: the HD looks of the level's monsters and corpses composed ahead, as a level load does (monster-variants: after "spawn" / "mset",
+		// which add monsters a level load never saw), and what they took
+		const auto start = SDL_GetTicks();
+		PreloadHdMonsterLooks();
+		const hd::LookUse use = hd::Looks();
+		LogInfo("HD showcase: looks ahead {} waiting {} waiting_bytes {} taken {} on_draw {} ({} ms)", use.ahead, use.waiting, use.waitingBytes, use.taken, use.onDraw, SDL_GetTicks() - start);
 	} else if (command.verb == "score") {
 #ifdef DEVILUTIONX_SCORING
 		ScoreBoardFlag = command.args.empty() || command.args[0] != "off";

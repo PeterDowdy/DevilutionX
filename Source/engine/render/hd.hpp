@@ -113,11 +113,44 @@
  *                                             with a shield and no weapon it can use). Looked for before the held art: the pair with both
  *                                             uniques' own names, the weapon's unique with the shield's picture, the weapon's picture with the
  *                                             shield's unique, both pictures; then the weapon's held art; then the set's.
+ *   layers <dir> (a line of hd.txt)           where the item layers are that a hero frame is composed of (DEVILUTIONX_HD_LAYERS overrides it): in
+ *                                             place of a render of every item and every weapon and shield pair, the pack's set frame
+ *                                             ("sprite/plrgfx/...") is then the hero's BODY alone (its hands gripping, no item), and each item
+ *                                             in its hands is a layer of its own laid over it: <dir>/<key>/render.json and
+ *                                             <dir>/<key>/plrgfx/<class>/<set>/<anim>/<group>.<frame>.png as for held art, <key> an item's
+ *                                             "c<NNN>" or a unique's "c<NNN>~<slug>", or a set's generic item, "_weapon" (what the set's art
+ *                                             held before: every sword alike) or "_shield". A layer is the item alone, rendered over the
+ *                                             body in that very pose with the body held out: cut away wherever the body is in front of it (the
+ *                                             hand round the grip, the arm across the shield, a blade swung behind the back), so it is laid
+ *                                             over the body as it is. Its own box ("hdbox", relative to the sprite as for any frame; without
+ *                                             it the sprite's rectangle) and resolution; its tEXt chunk "hdlayer" = "<hand> <order>"
+ *                                             ("weapon 1", "shield 2") orders the layers where they overlap each other: ascending, the body
+ *                                             being 0 (below 0: under the body); without it the weapon's comes before the shield's. The
+ *                                             composed frame covers the union of the boxes and is kept like any frame (8-bit where it has 256
+ *                                             colours or fewer); its effect layer and reference palette are the set frame's. Looked for after
+ *                                             pair and held art, per hand the first key that has a layer for the frame: the unique's own, its
+ *                                             picture's, the set's generic item; a frame no hand has a layer for is the set's frame as it is.
+ *   look <family> <slot> <key>[:<weight>] ... (lines of hd.txt)   monster looks: every monster of a family ("monsters/skelsd") that is not a
+ *                                             unique is drawn as its BODY with a layer per slot ("weapon", "shield", "helmet"; one line per slot,
+ *                                             in the order the layers go on), each slot's key picked by weight from a hash of the monster's
+ *                                             item seed (MonsterLook: no random number is drawn, so every client and every replay sees the
+ *                                             same; the first key is the 1997 look, "-" no layer; weight 1 when not given). The art, beside the
+ *                                             type's own (which uniques and any frame without a body keep drawing):
+ *   sprite/<mpq path>[@<swap>]%body/<group>.<frame>.png        the body (no gear), the type's swap's as its art is (a type without a swap
+ *                                             of its own: the plain path's, graded through its TRN as the plain art is)
+ *   sprite/<mpq path>[@<swap>]%<slot>.<key>/<group>.<frame>.png  a slot's layer: rendered over the body in that pose with the body held out,
+ *                                             as hero layers are ("hdbox", "hdlayer" "<slot> <order>"); the swap's own first, else the plain
+ *                                             path's (one layer for every swap that shares the body's mesh). A frame without it: no layer.
+ *                                             The composed frame ("vlayered/<key>.<key>.../<mpq path>[@<swap>]/<group>.<frame>.png", no file
+ *                                             of its own) is made as hero layers are (ComposeLayers), ahead of the level's first frame for the
+ *                                             looks of the monsters on it (PreloadLooks), else when first drawn; a baked shadow's pixel lands
+ *                                             only where nothing is yet (it stays the shadow's under every layer).
  *
  * Hero art (SetHeroArt, the "Hero Art" option): which of these a hero is drawn with. Original: no HD art for heroes at all (the 1997
- * sprites; the rest of the pack as before). Scaled up: the weapon set's art ("sprite/plrgfx/..."). Unique weapons: the weapon's held art
- * first (a hero with a shield keeps the set's art). Unique weapons and shields (the default): the pair's art first, then the weapon's,
- * then the set's. Each level falls back on the next one down wherever the pack lacks a folder, an item's key or a frame.
+ * sprites; the rest of the pack as before). Scaled up: the weapon set's art ("sprite/plrgfx/..."; with layers, composed with the set's
+ * generic items). Unique weapons: the weapon's held art first (a hero with a shield keeps the set's art; with layers, the weapon's own
+ * layer and the generic shield's). Unique weapons and shields (the default): the pair's art first, then the weapon's, then the set's
+ * (with layers, each hand's own). Each level falls back on the next one down wherever the pack lacks a folder, an item's key or a frame.
  *   sprite/<mpq path without ext>@hf/<group>.<frame>.png   a menu PCX that a Hellfire archive supplies under Diablo's path
  *                                             (ui_art/heros: Hellfire adds the monk as frame 3, Diablo's new hero): Hellfire's
  *                                             art only, it never falls back to the plain path's (Diablo's) art.
@@ -585,6 +618,7 @@ struct HeldPiece {
  * looks for that item's held art ("held <dir>" above) before the weapon set's. For a unique item whose own art may show, ``uniqueIndex``
  * and ``uniqueName`` as for ItemGraphic: its "c<NNN>~<slug>" art is looked for first. With a ``shield`` too (the weapon may be none: a
  * shield alone), the pair's art ("pairs <dir>" above) is looked for before all; which of them at all, the hero art level says (SetHeroArt).
+ * After those, with a layer folder ("layers <dir>" above), the frame composed of the body and a layer for each hand.
  *
  * It also notes what the hero holds now: when that differs from what it held when last noted, every frame of the hero lets go of the held
  * art it drew (see "Memory" at the top of this file), whether or not it is drawn again. A hero's sprite files are kept while it swaps two
@@ -613,7 +647,8 @@ void PreloadHeroArt(HeldPiece weapon, HeldPiece shield, const std::vector<ClxSpr
 
 /**
  * The art the hero ``who`` was last noted holding (HeldItem), the most specific the pack has any of: "c057+c083" (a pair's),
- * "c057~doombringer", "c057", or nothing (the set's art).
+ * "c057~doombringer", "c057", a composed frame's layer keys per hand ("c057~doombringer,c057,_weapon/c083,_shield"; "-" for none), or
+ * nothing (the set's art).
  */
 std::string HeldArt(const void *who);
 
@@ -621,9 +656,12 @@ std::string HeldArt(const void *who);
 struct HeldUse {
 	uint32_t items = 0;
 	uint32_t kits = 0;
-	uint32_t frames = 0; ///< frames of the hero holding held or pair art now (all heroes)
+	uint32_t frames = 0; ///< frames of the hero holding held, pair or composed art now (all heroes)
 	uint32_t pairs = 0;
 	uint32_t pairKits = 0;
+	uint32_t layers = 0;    ///< keys of the layer folder ("layers <dir>"): items, and the sets' generic "_weapon" / "_shield"
+	uint32_t layerKits = 0; ///< their sprite files
+	uint32_t composed = 0;  ///< hero frames composed of a body and layers so far (loaded again after being let go of included)
 };
 HeldUse Held();
 
@@ -633,6 +671,63 @@ HeldUse Held();
  */
 void SetHeroArt(HeroArt level);
 HeroArt GetHeroArt();
+
+/**
+ * Monster looks ("look" lines of hd.txt, see the top of this file). While it lives, the monster sprites drawn are those of the look the
+ * item seed ``seed`` picks (each slot's key: LookPick of LookHash(seed, slot)); ``fixed`` (a unique) draws the type's own art as before.
+ * The corpse form: the look noted for the corpse on that square of the level (NoteCorpseLook), else one picked from the square itself (a
+ * corpse of a game loaded again: its weapon may change; nothing of it is saved). Main thread.
+ */
+class MonsterLook {
+public:
+	MonsterLook(uint32_t seed, bool fixed);
+	MonsterLook(Point corpseTile, bool fixed);
+	~MonsterLook();
+	MonsterLook(const MonsterLook &) = delete;
+	MonsterLook &operator=(const MonsterLook &) = delete;
+
+private:
+	bool active_ = false;
+	bool prevOn_ = false;
+	uint32_t prevSeed_ = 0;
+};
+
+/** The hash a look is picked by: the item seed ``seed`` and the slot's index, mixed (no random number is drawn). */
+uint32_t LookHash(uint32_t seed, uint32_t slot);
+/** The index of the key that ``hash`` picks from keys of the weights ``weights`` (each key's share: its weight over their sum). */
+size_t LookPick(uint32_t hash, const std::vector<uint32_t> &weights);
+/** The keys of the look of ``seed`` for the family ``family`` ("monsters/skelsd"), one per slot joined by "."; empty without a table. */
+std::string LookOf(std::string_view family, uint32_t seed);
+/** Whether the pack has any look table. */
+bool HasLooks();
+
+/**
+ * Composes ahead the frames of ``sprites`` (a monster type's animation, registered) for the looks of the item seeds ``seeds`` (its monsters
+ * on the level that are not uniques): their first draw then finds them made. Right away on its own threads (the level loader), or with
+ * ``background`` on a thread of its own (a monster spawned during play: until it is done, a first draw composes what it needs itself).
+ */
+void PreloadLooks(ClxSpriteListOrSheet sprites, const std::vector<uint32_t> &seeds, bool background = false);
+/** The same for one frame: a corpse's, of the look of the corpse on ``tile`` (see MonsterLook). */
+void PreloadLook(ClxSprite sprite, Point tile);
+/**
+ * The level now loaded (``level``: its number, a set level's 1000 + its number): corpses are noted per level (kept while the game runs,
+ * so a level visited again keeps its corpses' looks; ``newGame`` forgets them all). Frames composed ahead and never drawn are let go of.
+ */
+void SetLookLevel(int level, bool newGame);
+/** A monster of the item seed ``seed`` (``fixed``: a unique) left its corpse on ``tile`` of the level now loaded. */
+void NoteCorpseLook(Point tile, uint32_t seed, bool fixed);
+
+/** What looks did so far (tests, MEMLOG). */
+struct LookUse {
+	uint32_t families = 0; ///< families with a look table
+	uint32_t ahead = 0;    ///< frames composed ahead (PreloadLooks)
+	uint32_t onDraw = 0;   ///< frames composed when first drawn (none composed ahead), or loaded again
+	uint32_t taken = 0;    ///< frames composed ahead that a draw then took
+	uint32_t waiting = 0;  ///< frames composed ahead, not drawn yet
+	size_t waitingBytes = 0;
+	uint32_t corpses = 0; ///< corpses noted on the level now loaded
+};
+LookUse Looks();
 
 /** The 8-bit surface the game renders into (the one to track). */
 void SetTarget(SDL_Surface *palSurface);
@@ -671,6 +766,27 @@ void SetCycledColors(uint8_t first, uint8_t last);
  * draw; through any other TRN it is recoloured, and is graded locally (see the top of this file).
  */
 void SetLightTables(const uint8_t *tables, size_t size);
+/**
+ * The colour of a lit town's light (its inside's fires and candles): 16 light levels x 3 channels, x 256 each (256 = unchanged), laid over
+ * the grade of every pixel drawn through a light table (pillars by their level, sprites by their draw's table); nullptr = none (the default,
+ * and every level without a lit inside).
+ */
+void SetLightTint(const uint16_t *tint);
+
+/**
+ * While it lives, the see-through draws begun (a pillar drawn half over what is behind it: the game's 50 % blend) show this much of their art
+ * in the HD frame (1..255 of 255) instead of half: the smooth fade of a town interior's roof, whose 8-bit frame has the three steps alone.
+ */
+class BlendAlphaScope {
+public:
+	explicit BlendAlphaScope(uint8_t alpha);
+	~BlendAlphaScope();
+	BlendAlphaScope(const BlendAlphaScope &) = delete;
+	BlendAlphaScope &operator=(const BlendAlphaScope &) = delete;
+
+private:
+	uint8_t prev_ = 0;
+};
 
 /**
  * The colours of the level being played (``palette``: its palette as loaded, before fades and gamma; ``levelType``: the dungeon type, 0 for
@@ -914,6 +1030,44 @@ uint32_t ShadeNormalPixel(uint8_t albedoR, uint8_t albedoG, uint8_t albedoB, con
  * the image is not found in the pack.
  */
 bool DrawPackIcon(const Surface &out, std::string_view packPath, Rectangle dest);
+
+/** How DrawPackImage composes a picture. */
+struct PackImageOptions {
+	/** Multiplies the picture's colour, 256 = as it is (a menu dims the pictures that do not have the focus). */
+	uint16_t brightness = 256;
+	/**
+	 * Composed only where the PalSurface pixel under it is the index ``key``: whatever the menu draws into the 8-bit frame over the picture's
+	 * rectangle in another colour (text, a frame, the cursor) stays on top of it. The menu clears the rectangle to ``key`` first.
+	 */
+	bool behind = false;
+	uint8_t key = 0;
+};
+
+/**
+ * DrawPackIcon for large menu pictures (the hero select panels, "ui/heroselect/<class>.png"): the picture is resampled once to the size it
+ * is shown at (``dest`` x the pack's scale) and kept beside it, so each frame composes one source pixel per HD pixel. Loaded on the first
+ * draw (or HasPackImage) and kept until ForgetPackImages.
+ */
+bool DrawPackImage(const Surface &out, std::string_view packPath, Rectangle dest, const PackImageOptions &options);
+
+/** Whether the shown pack has the picture ``packPath`` (loads it, as the first DrawPackImage would). False while HD art is off. */
+bool HasPackImage(std::string_view packPath);
+
+/** Lets go of the pack pictures whose path starts with ``prefix`` and of their resampled copies (a menu leaving its screen); how many. */
+size_t ForgetPackImages(std::string_view prefix);
+
+/** How many pack pictures (resampled copies included) under ``prefix`` are loaded now. */
+size_t PackImagesLoaded(std::string_view prefix);
+
+/** An ARGB8888 picture. */
+struct PackIconPixels {
+	int w = 0;
+	int h = 0;
+	std::vector<uint32_t> px;
+};
+
+/** ``src`` resampled to ``dstW`` x ``dstH``: each pixel the premultiplied mean of the source pixels it covers (DrawPackImage). */
+PackIconPixels ResamplePackPicture(const PackIconPixels &src, int dstW, int dstH);
 
 /**
  * Composes the HD frame from ``palSurface`` and draws it with ``renderer`` (when not null).

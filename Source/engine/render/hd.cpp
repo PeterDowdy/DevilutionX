@@ -121,6 +121,8 @@ struct HdImage {
 	bool boxed = false; ///< a sprite frame whose art covers more than the sprite ("hdbox"): loW x loH is then the art's rectangle
 	int boxDx = 0;      ///< where that rectangle starts, relative to the sprite's top-left
 	int boxDy = 0;
+	int spriteW = 0; ///< the sprite's own size (loW x loH before a box): composed art ("layered/...") is laid out over it again when reloaded
+	int spriteH = 0;
 	std::string file;       ///< the pack file the picture was loaded from: a palette swap's art finds its own effect layer by it (FxOf)
 	bool resident = false;  ///< its pixels are loaded: ImageId loads them, Collect lets go of them (the rest stays, so the id stays the file's)
 	bool pending = false;   ///< in PendingRelease
@@ -244,21 +246,21 @@ struct AheadFile {
 	int loH = 0;
 	const uint8_t *key = nullptr;
 };
-bool TrimHeap = true;                                                  ///< DEVILUTIONX_HD_TRIM=0: the C library keeps the memory images let go of (glibc's malloc_trim)
-size_t UntrimmedBytes = 0;                                             ///< what images let go of since the heap was last trimmed (Collect)
-uint64_t LowMemoryBytes = uint64_t { 1536 } << 20;                     ///< DEVILUTIONX_HD_LOW_MEMORY_MB: below this much system memory available, Collect lets go of art (0: never)
-constexpr uint32_t LowMemoryEvery = 30;                                ///< presents between looks at the system's memory
+bool TrimHeap = true;                              ///< DEVILUTIONX_HD_TRIM=0: the C library keeps the memory images let go of (glibc's malloc_trim)
+size_t UntrimmedBytes = 0;                         ///< what images let go of since the heap was last trimmed (Collect)
+uint64_t LowMemoryBytes = uint64_t { 1536 } << 20; ///< DEVILUTIONX_HD_LOW_MEMORY_MB: below this much system memory available, Collect lets go of art (0: never)
+constexpr uint32_t LowMemoryEvery = 30;            ///< presents between looks at the system's memory
 uint32_t LastMemoryCheck = 0;
 uint32_t LowMemoryEvents = 0; ///< times memory was found low (MemLog)
 /** A level is loading (SetTileset) and its game view not drawn yet (ViewClock != LevelSwitchView): Collect swaps the art (see Collect). */
 std::atomic<bool> LevelSwitch { false };
 std::atomic<uint32_t> LevelSwitchView { 0 };
-bool CropArt = true;    ///< DEVILUTIONX_HD_CROP=0: every row of an image kept, the clear ones too (CropRows)
-bool IndexedArt = true; ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
-size_t BudgetBytes = 0; ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
-constexpr size_t DefaultBudgetMb = 4096;
-constexpr uint32_t IdlePresents = 600; ///< how long an image must go undrawn before the budget lets go of it
-std::atomic<uint32_t> UseClock { 0 };  ///< counts presents: HdImage::lastUse
+bool CropArt = true;                     ///< DEVILUTIONX_HD_CROP=0: every row of an image kept, the clear ones too (CropRows)
+bool IndexedArt = true;                  ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
+size_t BudgetBytes = 0;                  ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
+constexpr size_t DefaultBudgetMb = 8192; ///< 8 GB (was 4 GB; with monster looks caves level 11 holds 4.16 GB)
+constexpr uint32_t IdlePresents = 600;   ///< how long an image must go undrawn before the budget lets go of it
+std::atomic<uint32_t> UseClock { 0 };    ///< counts presents: HdImage::lastUse
 /**
  * Counts the game view's draws (ForgetView). An image nothing holds is let go of only once the view has been drawn GraceViews times since (or,
  * without a game view, after GracePresents presents): the game frees sprites and loads the same ones again (a hero's graphics on every level
@@ -272,6 +274,7 @@ uint32_t LastBudgetScan = 0;
 std::atomic<size_t> ResidentBytes { 0 };
 std::atomic<size_t> PeakBytes { 0 };
 std::atomic<uint32_t> LoadCount { 0 };
+std::atomic<uint32_t> ComposedLoads { 0 }; ///< hero frames composed of a body and item layers (ComposeLayers; main thread)
 std::atomic<uint32_t> UnloadCount { 0 };
 std::string MemLog;   ///< DEVILUTIONX_HD_MEMLOG
 double ComposeMs = 0; ///< time spent composing, for MemLog
@@ -325,11 +328,12 @@ struct HeroArtFolder {
 	std::unordered_map<std::string, std::unordered_map<std::string, HeldKit>> kits; ///< "c057", "c057~doombringer", "c057+c083" -> sprite path -> its kit
 	uint32_t kitCount = 0;
 };
-HeroArtFolder HeldFolder { "held/", {}, {}, {}, 0 };  ///< DEVILUTIONX_HD_HELD
-HeroArtFolder PairFolder { "pairs/", {}, {}, {}, 0 }; ///< DEVILUTIONX_HD_PAIRS
-std::string HeldPalette;                              ///< the reference palette of held art whose weapon set's frame the pack lacks: that of the pack's hero art
-uint32_t HeldGeneration = 1;                          ///< changes whenever a pack is loaded
-size_t HeldImageCount = 0;                            ///< images of held art: not in the manifest, so Images is kept that much larger than the manifest (ImageId)
+HeroArtFolder HeldFolder { "held/", {}, {}, {}, 0 };    ///< DEVILUTIONX_HD_HELD
+HeroArtFolder PairFolder { "pairs/", {}, {}, {}, 0 };   ///< DEVILUTIONX_HD_PAIRS
+HeroArtFolder LayerFolder { "layers/", {}, {}, {}, 0 }; ///< DEVILUTIONX_HD_LAYERS: item layers composed over the hero's body ("layers <dir>")
+std::string HeldPalette;                                ///< the reference palette of held art whose weapon set's frame the pack lacks: that of the pack's hero art
+uint32_t HeldGeneration = 1;                            ///< changes whenever a pack is loaded
+size_t HeldImageCount = 0;                              ///< images of held art: not in the manifest, so Images is kept that much larger than the manifest (ImageId)
 /** What one hero holds: the folders its art may be in, most specific first ("pairs/c057+c083", "held/c057~doombringer", "held/c057"). */
 struct HeldChoice {
 	std::vector<std::string> folders;
@@ -357,10 +361,43 @@ bool ShowHd()
 	return Active && HeroArtLevel.load(std::memory_order_relaxed) != HeroArt::Original;
 }
 
-/** Whether ``file`` is a frame of a hero render folder ("held/...", "pairs/..."). */
+/** Whether ``file`` is a frame of a hero render folder ("held/...", "pairs/...", "layers/..."), or a hero frame composed of layers ("layered/..."). */
 bool HeroArtFile(const std::string &file)
 {
-	return file.compare(0, 5, "held/") == 0 || file.compare(0, 6, "pairs/") == 0;
+	return file.compare(0, 5, "held/") == 0 || file.compare(0, 6, "pairs/") == 0 || file.compare(0, 7, "layers/") == 0 || file.compare(0, 8, "layered/") == 0;
+}
+
+/** Whether ``file`` is a hero frame composed of its body and item layers (ComposeLayers): no file of its own. */
+bool LayeredFile(const std::string &file)
+{
+	return file.compare(0, 8, "layered/") == 0;
+}
+
+/** One slot of a monster family's looks ("look <family> <slot> <key>[:<weight>] ..." in hd.txt): its keys ("-": no layer) and their weights. */
+struct LookSlot {
+	std::string name;
+	std::vector<std::string> keys;
+	std::vector<uint32_t> weights;
+};
+std::unordered_map<std::string, std::vector<LookSlot>> LookTables; ///< "monsters/skelsd" -> its slots, in hd.txt's order (Init; read-only after)
+bool LookNow = false;                                              ///< a MonsterLook of a monster that may vary lives (main thread)
+uint32_t LookSeedNow = 0;                                          ///< its seed
+/** Frames composed ahead (PreloadLooks), not drawn yet: by file ("vlayered/..."), with the generation they were made for. */
+std::mutex LooksAheadMutex;
+std::unordered_map<std::string, std::pair<uint32_t, HdImage>> LooksAhead;
+std::atomic<uint32_t> LooksGeneration { 1 }; ///< changes with each level loaded (SetLookLevel) and pack (Init): older frames made ahead are let go of
+std::atomic<uint32_t> LooksMadeAhead { 0 };
+std::atomic<uint32_t> LooksOnDraw { 0 };
+std::atomic<uint32_t> LooksTaken { 0 };
+/** Corpses' looks, by level and square (x | y << 16): the seed, and whether the monster was a unique (SetLookLevel, NoteCorpseLook). */
+std::mutex CorpseLooksMutex;
+std::unordered_map<int, std::unordered_map<uint32_t, std::pair<uint32_t, bool>>> CorpseLooks;
+int LookLevel = 0;
+
+/** Whether ``file`` is a monster frame composed of its body and its look's layers (LooksOf): no file of its own. */
+bool LookFile(const std::string &file)
+{
+	return file.compare(0, 9, "vlayered/") == 0;
 }
 
 /** "shading pixel" in hd.txt: every pixel graded on its own, as before the shading was reworked (see the top of hd.hpp). */
@@ -427,6 +464,16 @@ bool IsCycled(uint8_t source, uint8_t index)
  */
 float MinBright = 0;
 std::unordered_map<uint32_t, uint8_t> DrawLights; ///< by draw serial, how much of MinBright applies (0..255) to the monsters' draws of this frame
+/**
+ * SetLightTint: the colour of a lit town's light by light level (x 256 per channel), applied to the grade of what is drawn through the light
+ * tables (pillars by their level, sprites by the light table of their draw); off (LightTintOn false) everywhere else.
+ */
+std::array<std::array<uint16_t, 3>, 16> LightTint {};
+std::atomic<bool> LightTintOn { false };
+std::unordered_map<uint32_t, uint8_t> DrawLevels; ///< by draw serial, the light level of a sprite drawn through a light table, while LightTintOn
+/** BlendAlphaScope: how much of a see-through draw's art shows over what is behind it (1..255 of 255; none: half, the game's blend), by serial. */
+std::unordered_map<uint32_t, uint8_t> BlendAlphas;
+uint8_t BlendAlphaNow = 0;
 struct DrawOutlineInfo {
 	uint8_t color = 0;
 	bool skipShadow = false;
@@ -501,15 +548,22 @@ struct PackIcon {
 	int h = 0;
 	std::vector<uint32_t> px; ///< ARGB8888; empty when negatively cached (not found)
 };
-std::unordered_map<std::string, PackIcon> PackIcons;
+/**
+ * By pack path; a picture DrawPackImage resampled to the size it is shown at under "<path>#<w>x<h>". Shared, so a frame still being
+ * composed (DEVILUTIONX_HD_PIPELINE) keeps its pictures when ForgetPackImages lets go of them.
+ */
+std::unordered_map<std::string, std::shared_ptr<const PackIcon>> PackIcons;
 
 /** One UI icon queued via DrawPackIcon for compositing at native HD resolution in Compose(). */
 struct QueuedIcon {
-	const PackIcon *icon = nullptr;
+	std::shared_ptr<const PackIcon> icon;
 	int x = 0; ///< PalSurface coordinates
 	int y = 0;
 	int w = 0;
 	int h = 0;
+	uint16_t brightness = 256; ///< PackImageOptions
+	bool behind = false;
+	uint8_t key = 0;
 };
 std::vector<QueuedIcon> QueuedIcons;
 
@@ -520,7 +574,7 @@ std::vector<QueuedIcon> QueuedIcons;
  */
 constexpr uint8_t FreeZoomed = 3; ///< PixelProvenance::free of a pixel of the doubled view (image 0)
 struct ZoomCapture {
-	uint32_t gen = 0;      ///< which capture (TakeSnapshot copies a new one)
+	uint32_t gen = 0;        ///< which capture (TakeSnapshot copies a new one)
 	int pitch = 0, rows = 0; ///< the rows 0 .. rows of the PalSurface, its pitch and width
 	int width = 0;
 	int srcX = 0, srcY = 0, srcW = 0, srcH = 0; ///< the half-size view
@@ -561,6 +615,8 @@ struct ComposeSource {
 	const std::vector<Overlay> *overlays = nullptr;
 	const std::vector<QueuedIcon> *icons = nullptr;
 	const std::unordered_map<uint32_t, uint8_t> *drawLights = nullptr;
+	const std::unordered_map<uint32_t, uint8_t> *drawLevels = nullptr;
+	const std::unordered_map<uint32_t, uint8_t> *blendAlphas = nullptr;
 	const std::unordered_map<uint32_t, DrawOutlineInfo> *drawOutlines = nullptr;
 	const std::unordered_set<uint32_t> *chromaticLocal = nullptr;
 	ZoomCapture *zoom = nullptr; ///< the zoomed view's half-size picture (ZoomLive, or the snapshot's copy)
@@ -895,7 +951,7 @@ void SubBytes(HdImage &img, size_t n)
 /** Where the pack file ``file`` is on disk: held art ("held/<key>/...") and pair art ("pairs/<key>/...") in their folders, the rest in the pack. */
 std::string PathOf(const std::string &file)
 {
-	for (const HeroArtFolder *folder : { &HeldFolder, &PairFolder })
+	for (const HeroArtFolder *folder : { &HeldFolder, &PairFolder, &LayerFolder })
 		if (!folder->dir.empty() && file.compare(0, folder->prefix.size(), folder->prefix) == 0) return folder->dir + file.substr(folder->prefix.size() - 1);
 	return PackDir + "/" + file;
 }
@@ -908,7 +964,8 @@ bool IsAbsolutePath(std::string_view path)
 /** The name of the pack file ``file`` in the pack's archives (held and pair art under their folder's), or nothing: it is only ever loose. */
 std::string ArchiveName(const std::string &file)
 {
-	for (const HeroArtFolder *folder : { &HeldFolder, &PairFolder }) {
+	if (LayeredFile(file)) return {}; // (no file: made of others)
+	for (const HeroArtFolder *folder : { &HeldFolder, &PairFolder, &LayerFolder }) {
 		if (folder->dir.empty() || file.compare(0, folder->prefix.size(), folder->prefix) != 0) continue;
 		return folder->rel.empty() ? std::string() : folder->rel + file.substr(folder->prefix.size() - 1);
 	}
@@ -1012,28 +1069,123 @@ void StoreImg8(const Img8Image &pic, bool keepClear, HdImage &img)
  * Whether ``file`` is one of the pack's images, and the reference palette it was made against: the manifest's, or held (or pair) art that
  * its folder's render.json lists ("held/<key>/plrgfx/<path>/<group>.<frame>.png"), with the palette of the weapon set's frame it stands in for.
  */
+/** Whether the folder ``folder``'s key ``key`` has the frame ``path`` ("plrgfx/warrior/wls/wlsas/0.3.png"): its render.json lists it. */
+bool KitHasFrame(const HeroArtFolder &folder, const std::string &key, const std::string &path)
+{
+	const size_t frameAt = path.rfind('/');
+	if (frameAt == std::string::npos) return false;
+	const auto kits = folder.kits.find(key);
+	if (kits == folder.kits.end()) return false;
+	const auto kit = kits->second.find(path.substr(0, frameAt));
+	if (kit == kits->second.end()) return false;
+	unsigned group = 0, frame = 0;
+	char tail[8] = {};
+	if (std::sscanf(path.c_str() + frameAt + 1, "%u.%u.%4s", &group, &frame, tail) != 3 || std::strcmp(tail, "png") != 0) return false;
+	return group < 8 && (kit->second.dirs & (1U << group)) != 0 && frame < kit->second.frames;
+}
+
+/**
+ * A composed hero frame, "layered/<weapon keys>/<shield keys>/plrgfx/<path>/<group>.<frame>.png" (see "layers <dir>" in hd.hpp): its body, the
+ * set's frame "sprite/plrgfx/<path>/<group>.<frame>.png" (which the pack must have), and per hand the first of its keys (a comma-separated list,
+ * most specific first; "-" for none) whose layer folder has the frame, "layers/<key>/plrgfx/...". False when the body is missing or no key has
+ * a layer for the frame (then the set's frame is drawn as it is).
+ */
+bool LayersOf(const std::string &file, std::string &body, std::vector<std::string> &layers)
+{
+	layers.clear();
+	const size_t weaponAt = 8; // after "layered/"
+	const size_t shieldAt = file.find('/', weaponAt);
+	if (shieldAt == std::string::npos) return false;
+	const size_t pathAt = file.find('/', shieldAt + 1);
+	if (pathAt == std::string::npos) return false;
+	const std::string path = file.substr(pathAt + 1); // "plrgfx/..."
+	if (path.compare(0, 7, "plrgfx/") != 0) return false;
+	body = "sprite/" + path;
+	if (Manifest.count(body) == 0) return false;
+	for (const auto &[from, to] : { std::pair { weaponAt, shieldAt }, std::pair { shieldAt + 1, pathAt } }) {
+		const std::string keys = file.substr(from, to - from);
+		for (size_t at = 0; at < keys.size();) {
+			size_t end = keys.find(',', at);
+			if (end == std::string::npos) end = keys.size();
+			const std::string key = keys.substr(at, end - at);
+			if (key != "-" && KitHasFrame(LayerFolder, key, path)) {
+				layers.push_back(LayerFolder.prefix + key + "/" + path);
+				break;
+			}
+			at = end + 1;
+		}
+	}
+	return !layers.empty();
+}
+
+/**
+ * A composed monster frame, "vlayered/<key>.<key>.../<mpq path>[@<swap>]/<group>.<frame>.png" (see "look" in hd.hpp): its body,
+ * "sprite/<mpq path>[@<swap>]%body/<group>.<frame>.png" (which the pack must have), and per slot of the family's table whose key is not "-"
+ * the slot's layer: the swap's own ("sprite/<mpq path>@<swap>%<slot>.<key>/..."), else the plain path's; a slot without one has none.
+ */
+bool LooksOf(const std::string &file, std::string &body, std::vector<std::string> &layers)
+{
+	layers.clear();
+	const size_t comboAt = 9; // after "vlayered/"
+	const size_t pathAt = file.find('/', comboAt);
+	const size_t frameAt = file.rfind('/');
+	if (pathAt == std::string::npos || frameAt <= pathAt) return false;
+	const std::string stem = file.substr(pathAt + 1, frameAt - pathAt - 1); // "monsters/skelsd/sklsra@white"
+	const std::string frame = file.substr(frameAt);
+	const size_t dirAt = stem.rfind('/');
+	if (dirAt == std::string::npos) return false;
+	const auto table = LookTables.find(stem.substr(0, dirAt));
+	if (table == LookTables.end()) return false;
+	body = "sprite/" + stem + "%body" + frame;
+	if (Manifest.count(body) == 0) return false;
+	const size_t swapAt = stem.find('@', dirAt);
+	const std::string plain = stem.substr(0, swapAt);
+	size_t at = comboAt;
+	for (const LookSlot &slot : table->second) {
+		if (at > pathAt) return false; // (fewer keys than slots)
+		size_t end = file.find('.', at);
+		if (end == std::string::npos || end > pathAt) end = pathAt;
+		const std::string key = file.substr(at, end - at);
+		at = end + 1;
+		if (key == "-") continue;
+		const std::string own = "sprite/" + stem + "%" + slot.name + "." + key + frame;
+		if (Manifest.count(own) != 0) {
+			layers.push_back(own);
+		} else if (swapAt != std::string::npos) {
+			const std::string shared = "sprite/" + plain + "%" + slot.name + "." + key + frame;
+			if (Manifest.count(shared) != 0) layers.push_back(shared);
+		}
+	}
+	return at == pathAt + 1;
+}
+
 bool PackImage(const std::string &file, std::string &palette)
 {
 	if (const auto entry = Manifest.find(file); entry != Manifest.end()) {
 		palette = entry->second;
 		return true;
 	}
+	if (LayeredFile(file)) { // the body's palette: the layers are made against it
+		std::string body;
+		std::vector<std::string> layers;
+		if (!LayersOf(file, body, layers)) return false;
+		palette = Manifest[body];
+		return true;
+	}
+	if (LookFile(file)) {
+		std::string body;
+		std::vector<std::string> layers;
+		if (!LooksOf(file, body, layers)) return false;
+		palette = Manifest.find(body)->second;
+		return true;
+	}
 	const HeroArtFolder *folder = nullptr;
-	for (const HeroArtFolder *f : { &HeldFolder, &PairFolder })
+	for (const HeroArtFolder *f : { &HeldFolder, &PairFolder, &LayerFolder })
 		if (!f->kits.empty() && file.compare(0, f->prefix.size(), f->prefix) == 0) folder = f;
 	if (folder == nullptr) return false;
 	const size_t keyAt = folder->prefix.size();
 	const size_t keyEnd = file.find('/', keyAt);
-	const size_t frameAt = file.rfind('/');
-	if (keyEnd == std::string::npos || frameAt <= keyEnd) return false;
-	const auto kits = folder->kits.find(file.substr(keyAt, keyEnd - keyAt));
-	if (kits == folder->kits.end()) return false;
-	const auto kit = kits->second.find(file.substr(keyEnd + 1, frameAt - keyEnd - 1));
-	if (kit == kits->second.end()) return false;
-	unsigned group = 0, frame = 0;
-	char tail[8] = {};
-	if (std::sscanf(file.c_str() + frameAt + 1, "%u.%u.%4s", &group, &frame, tail) != 3 || std::strcmp(tail, "png") != 0) return false;
-	if (group >= 8 || (kit->second.dirs & (1U << group)) == 0 || frame >= kit->second.frames) return false;
+	if (keyEnd == std::string::npos || !KitHasFrame(*folder, file.substr(keyAt, keyEnd - keyAt), file.substr(keyEnd + 1))) return false;
 	const auto generic = Manifest.find("sprite/" + file.substr(keyEnd + 1));
 	palette = generic != Manifest.end() ? generic->second : HeldPalette;
 	return true;
@@ -1154,10 +1306,38 @@ bool IsMarkedShadow(const HdImage &img, size_t i)
 	return img.shadowIndex >= 0 ? img.idx[at] == static_cast<uint8_t>(img.shadowIndex) : !img.shadowMask.empty() && img.shadowMask[at] != 0;
 }
 
-/** Loads the pixels of the pack image ``file``: its loose file when there is one, else its archive entry. */
+bool ComposeLayers(const std::string &file, HdImage &img);
+void FinishLoad(const std::string &file, const std::string &palette, bool keepClear, HdImage &img);
+
+/** A monster frame of a look composed ahead (PreloadLooks) for the level now loaded: its pixels moved into ``img``. */
+bool TakeLookAhead(const std::string &file, HdImage &img)
+{
+	const std::lock_guard<std::mutex> lock(LooksAheadMutex);
+	const auto found = LooksAhead.find(file);
+	if (found == LooksAhead.end()) return false;
+	const bool current = found->second.first == LooksGeneration.load();
+	if (current) img = std::move(found->second.second);
+	LooksAhead.erase(found);
+	if (current) ++LooksTaken;
+	return current;
+}
+
+/** Loads the pixels of the pack image ``file``: its loose file when there is one, else its archive entry (a composed frame: ComposeLayers). */
 bool LoadImage(const std::string &file, const std::string &palette, HdImage &img)
 {
 	const LoadTimer timer;
+	if (LayeredFile(file)) {
+		if (!ComposeLayers(file, img)) return false;
+		FinishLoad(file, palette, false, img);
+		return true;
+	}
+	if (LookFile(file)) {
+		if (TakeLookAhead(file, img)) return true;
+		if (!ComposeLayers(file, img)) return false;
+		FinishLoad(file, palette, false, img);
+		++LooksOnDraw;
+		return true;
+	}
 	const bool keepClear = file.compare(0, 3, "fx/") == 0;
 	const std::string path = PathOf(file);
 	SDL_Surface *loaded = nullptr;
@@ -1200,6 +1380,13 @@ bool LoadImage(const std::string &file, const std::string &palette, HdImage &img
 		StorePixels(argb, keepClear, img);
 		SDL_FreeSurface(argb);
 	}
+	FinishLoad(file, palette, keepClear, img);
+	return true;
+}
+
+/** What LoadImage does once an image's pixels are stored: its reference palette, the clear rows left out, the marked shadow, the counts. */
+void FinishLoad(const std::string &file, const std::string &palette, bool keepClear, HdImage &img)
+{
 	if (!palette.empty()) {
 		std::vector<uint8_t> pal;
 		img.hasRef = ReadPackFile(palette, pal) && pal.size() >= img.ref.size();
@@ -1224,7 +1411,6 @@ bool LoadImage(const std::string &file, const std::string &palette, HdImage &img
 	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgba.size() + img.shadowMask.size());
 	img.resident = true;
 	++LoadCount;
-	return true;
 }
 
 void ComputeReach(HdImage &img);
@@ -1356,6 +1542,155 @@ void ReadBox(const std::string &file, HdImage &img)
 	img.loH = h;
 }
 
+/** The pixels of the pack image ``file`` as 0xAARRGGBB, w x h: its loose file when there is one, else its archive entry (a layer of a composed frame). */
+bool DecodeArgb(const std::string &file, std::vector<uint32_t> &px, int &w, int &h)
+{
+	const std::string path = PathOf(file);
+	SDL_Surface *loaded = nullptr;
+	if (LooseAllowed(file) && FileExists(path)) {
+		loaded = LoadPng(path, nullptr);
+	} else {
+		const Archive *archive = nullptr;
+		Archive::Entry entry;
+		std::vector<uint8_t> bytes;
+		if (!ArchiveEntry(file, archive, entry) || !archive->Read(entry, bytes)) return false;
+		if (entry.codec == Archive::Img8) {
+			Img8Image pic;
+			if (!ParseImg8(bytes, pic)) return false;
+			w = static_cast<int>(pic.width);
+			h = static_cast<int>(pic.height);
+			px.resize(static_cast<size_t>(w) * h);
+			for (size_t i = 0; i < px.size(); ++i)
+				px[i] = pic.Colour(pic.indices[i]);
+			return true;
+		}
+		loaded = LoadPng(path, &bytes);
+	}
+	if (loaded == nullptr) return false;
+	SDL_Surface *argb = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_ARGB8888, 0);
+	SDL_FreeSurface(loaded);
+	if (argb == nullptr) return false;
+	w = argb->w;
+	h = argb->h;
+	px.resize(static_cast<size_t>(w) * h);
+	for (int y = 0; y < h; ++y)
+		std::memcpy(&px[static_cast<size_t>(y) * w], static_cast<const uint8_t *>(argb->pixels) + static_cast<size_t>(y) * argb->pitch, static_cast<size_t>(w) * 4);
+	SDL_FreeSurface(argb);
+	return true;
+}
+
+/** ``src`` laid over ``dst`` by its alpha (0xAARRGGBB, straight alpha): exactly ``src`` where it is opaque or nothing is under it. */
+uint32_t Over(uint32_t dst, uint32_t src)
+{
+	if (src == static_cast<uint32_t>(ShadowMarkAlpha) << 24) return (dst >> 24) == 0 ? src : dst; // a marked shadow's pixel: under every figure, and a shadow over a shadow stays one
+	const uint32_t sa = src >> 24, da = dst >> 24;
+	if (sa == 0) return dst;
+	if (sa == 255 || da == 0) return src;
+	const uint32_t a = sa * 255 + da * (255 - sa); // (x 255)
+	const auto channel = [&](int shift) {
+		const uint32_t s = (src >> shift) & 0xFF, d = (dst >> shift) & 0xFF;
+		return std::min<uint32_t>(255, (s * sa * 255 + d * da * (255 - sa) + a / 2) / a);
+	};
+	return (std::min<uint32_t>(255, (a + 127) / 255) << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0);
+}
+
+/**
+ * The pixels of a composed hero frame (see "layers <dir>" in hd.hpp): the body and the layers of the items in its hands (LayersOf), each where
+ * its own box puts it ("hdbox", else the sprite's rectangle), laid over each other in the order their "hdlayer" chunks give ("<hand> <order>":
+ * the body is 0, a layer below 0 goes under it; without the chunk the weapon's is 1 and the shield's 2), at the body's resolution. The frame
+ * covers the union of their boxes (a box of its own where that is not the sprite's rectangle). The layers are made with the body held out
+ * (cut away where the body is in front of the item), so laying them over it is exact; their order only matters where they overlap each other.
+ */
+bool ComposeLayers(const std::string &file, HdImage &img)
+{
+	std::string body;
+	std::vector<std::string> layers;
+	if (!(LookFile(file) ? LooksOf(file, body, layers) : LayersOf(file, body, layers))) return false;
+	const int spriteW = img.spriteW > 0 ? img.spriteW : img.loW, spriteH = img.spriteH > 0 ? img.spriteH : img.loH;
+	if (spriteW <= 0 || spriteH <= 0) return false;
+	struct Piece {
+		std::vector<uint32_t> px;
+		int w = 0, h = 0;
+		int dx = 0, dy = 0, bw = 0, bh = 0; ///< the rectangle it covers, in original pixels relative to the sprite's top-left
+		int order = 0;
+		size_t index = 0;
+	};
+	std::vector<Piece> pieces(1 + layers.size());
+	for (size_t i = 0; i < pieces.size(); ++i) {
+		const std::string &name = i == 0 ? body : layers[i - 1];
+		Piece &p = pieces[i];
+		p.index = i;
+		if (!DecodeArgb(name, p.px, p.w, p.h) || p.w <= 0 || p.h <= 0) {
+			LogError("HD: can't load {} for {}", name, file);
+			if (i == 0) return false;
+			p.w = p.h = 0;
+			continue;
+		}
+		HdImage box;
+		box.loW = spriteW;
+		box.loH = spriteH;
+		ReadBox(name, box);
+		p.dx = box.boxDx;
+		p.dy = box.boxDy;
+		p.bw = box.loW;
+		p.bh = box.loH;
+		if (i == 0) continue;
+		p.order = static_cast<int>(i);
+		std::istringstream words(PackText(name, "hdlayer"));
+		std::string hand;
+		int order = 0;
+		if (words >> hand >> order) p.order = order;
+	}
+	pieces.erase(std::remove_if(pieces.begin(), pieces.end(), [](const Piece &p) { return p.w == 0; }), pieces.end());
+	std::stable_sort(pieces.begin(), pieces.end(), [](const Piece &a, const Piece &b) { return a.order != b.order ? a.order < b.order : a.index < b.index; });
+	const Piece &b = *std::find_if(pieces.begin(), pieces.end(), [](const Piece &p) { return p.index == 0; });
+	int x0 = b.dx, y0 = b.dy, x1 = b.dx + b.bw, y1 = b.dy + b.bh;
+	for (const Piece &p : pieces) {
+		x0 = std::min(x0, p.dx);
+		y0 = std::min(y0, p.dy);
+		x1 = std::max(x1, p.dx + p.bw);
+		y1 = std::max(y1, p.dy + p.bh);
+	}
+	const double fx = static_cast<double>(b.w) / b.bw, fy = static_cast<double>(b.h) / b.bh; // HD pixels per original pixel: the body's
+	const int w = static_cast<int>(std::lround((x1 - x0) * fx)), h = static_cast<int>(std::lround((y1 - y0) * fy));
+	if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return false;
+	std::vector<uint32_t> out(static_cast<size_t>(w) * h, 0U);
+	std::vector<int> cols(w), rows(h);
+	for (const Piece &p : pieces) {
+		// which of the piece's pixels each output pixel shows (its centre, in original pixels, into the piece's rectangle), -1 outside it
+		for (int x = 0; x < w; ++x) {
+			const double u = x0 + (x + 0.5) / fx - p.dx;
+			const int c = static_cast<int>(std::floor(u * p.w / p.bw));
+			cols[x] = u >= 0 && c >= 0 && c < p.w ? c : -1;
+		}
+		for (int y = 0; y < h; ++y) {
+			const double v = y0 + (y + 0.5) / fy - p.dy;
+			const int r = static_cast<int>(std::floor(v * p.h / p.bh));
+			rows[y] = v >= 0 && r >= 0 && r < p.h ? r : -1;
+		}
+		for (int y = 0; y < h; ++y) {
+			if (rows[y] < 0) continue;
+			const uint32_t *src = &p.px[static_cast<size_t>(rows[y]) * p.w];
+			uint32_t *dst = &out[static_cast<size_t>(y) * w];
+			for (int x = 0; x < w; ++x)
+				if (cols[x] >= 0) dst[x] = Over(dst[x], src[cols[x]]);
+		}
+	}
+	SDL_Surface *argb = SDL_CreateRGBSurfaceWithFormatFrom(out.data(), w, h, 32, w * 4, SDL_PIXELFORMAT_ARGB8888);
+	if (argb == nullptr) return false;
+	img.w = w;
+	img.h = h;
+	StorePixels(argb, false, img);
+	SDL_FreeSurface(argb);
+	img.boxed = x0 != 0 || y0 != 0 || x1 != spriteW || y1 != spriteH;
+	img.boxDx = img.boxed ? x0 : 0;
+	img.boxDy = img.boxed ? y0 : 0;
+	img.loW = x1 - x0;
+	img.loH = y1 - y0;
+	if (!LookFile(file)) ++ComposedLoads; // (a look's are counted by who made it: LooksMadeAhead, LooksOnDraw)
+	return true;
+}
+
 /** The pixels of an image that were let go, loaded again (the file may have changed since; what it covers stays as first read). */
 bool Reload(uint32_t id)
 {
@@ -1370,23 +1705,24 @@ bool Reload(uint32_t id)
 HdImage DescribeImage(const std::string &file, const std::string &palette, int loW, int loH)
 {
 	HdImage img;
-	img.loW = loW;
-	img.loH = loH;
+	img.loW = img.spriteW = loW; // (before the load: a composed frame's box is worked out over the sprite's own rectangle)
+	img.loH = img.spriteH = loH;
 	img.file = file;
 	const auto key = PaletteKeys.emplace(palette, static_cast<uint32_t>(PaletteKeys.size()));
 	img.palette = key.first->second;
 	PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
 	const bool held = HeroArtFile(file); // a hero's art (held or pair)
+	const bool look = LookFile(file);    // a monster's look (composed)
 	for (const char *world : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/", "sprite/items/", "sprite/objects/", "sprite/missiles/", "sprite/levels/", "sprite/nlevels/", "tile/", "prop/" })
-		img.world = img.world || held || file.rfind(world, 0) == 0;
+		img.world = img.world || held || look || file.rfind(world, 0) == 0;
 	for (const char *figure : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/" })
-		img.figure = img.figure || held || file.rfind(figure, 0) == 0;
-	img.monster = file.rfind("sprite/monsters/", 0) == 0;
+		img.figure = img.figure || held || look || file.rfind(figure, 0) == 0;
+	img.monster = look || file.rfind("sprite/monsters/", 0) == 0;
 	img.font = file.rfind("sprite/fonts/", 0) == 0;
 	img.isTile = file.rfind("tile/", 0) == 0;
 	img.isProp = file.rfind("prop/", 0) == 0;
-	if (file.compare(0, 7, "sprite/") == 0 || held) {
-		ReadBox(file, img);
+	if (file.compare(0, 7, "sprite/") == 0 || (held && !LayeredFile(file))) {
+		ReadBox(file, img); // (a composed frame's box is its layers')
 		const std::string extras = PackText(file, "hdextras");
 		img.hasShadow2 = extras.find("shadow2") != std::string::npos;
 	}
@@ -1403,7 +1739,7 @@ bool RoomForHeld()
 /** Adds ``img`` (DescribeImage) to Images and ImageIds: its id. Under ImagesMutex. */
 uint32_t AddImage(HdImage &&img)
 {
-	if (HeroArtFile(img.file)) {
+	if (HeroArtFile(img.file) || LookFile(img.file)) { // (a look's frames: added by the main thread drawing a monster, as held art)
 		// Images is reserved for the manifest so that it never reallocates while Compose reads it: the level loader thread adds the
 		// manifest's images while the main thread composes the loading screen. Held art is added by the main thread drawing a hero in the game
 		// view, which grows Images here keeping room for the whole manifest besides, and by the level loader only where that room is left
@@ -1502,7 +1838,7 @@ struct Decoder {
 	{
 		for (size_t i = 0; i < n; ++i) {
 			threads.emplace_back([this]() {
-				// below the game's threads: what the main thread and the compose threads need comes first
+			// below the game's threads: what the main thread and the compose threads need comes first
 #ifdef USE_SDL3
 				SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
 #else
@@ -1568,6 +1904,8 @@ struct Decoder {
 			file = img.file;
 			loaded.loW = img.loW;
 			loaded.loH = img.loH;
+			loaded.spriteW = img.spriteW;
+			loaded.spriteH = img.spriteH;
 			loaded.boxed = img.boxed;
 			loaded.boxDx = img.boxDx;
 			loaded.boxDy = img.boxDy;
@@ -1797,6 +2135,8 @@ ComposeSource LiveSource()
 	s.overlays = &Overlays;
 	s.icons = &QueuedIcons;
 	s.drawLights = &DrawLights;
+	s.drawLevels = &DrawLevels;
+	s.blendAlphas = &BlendAlphas;
 	s.drawOutlines = &DrawOutlines;
 	s.chromaticLocal = &ChromaticLocalDraws;
 	s.zoom = &ZoomLive;
@@ -1982,6 +2322,7 @@ void Begin(const Surface &out, uint32_t image, int left, int top, bool free = fa
 	TrackFree = 0;
 	TrackSerial = ++NextSerial;
 	TrackBlend = true;
+	if (BlendAlphaNow != 0) BlendAlphas[TrackSerial] = BlendAlphaNow; // (BlendAlphaScope)
 	if (!free || !FreeSilhouette || image == 0 || Images[image].w == 0 || BehindProv.size() != Plane.size()) return;
 	const HdImage &img = Images[image];
 	const int pad = TrackOutline != 0 ? 1 : 0;
@@ -2624,16 +2965,20 @@ struct GradeSums {
 		chromatic = chromatic || isChromatic;
 		++count[source];
 		written[source] = index;
-		if (art == 0) art = image;
-		else if (image != art) oneArt = false;
+		if (art == 0)
+			art = image;
+		else if (image != art)
+			oneArt = false;
 	}
 
 	void Merge(const GradeSums &o)
 	{
 		if (palette == nullptr) palette = o.palette;
 		chromatic = chromatic || o.chromatic;
-		if (art == 0) art = o.art;
-		else if (o.art != 0 && o.art != art) oneArt = false;
+		if (art == 0)
+			art = o.art;
+		else if (o.art != 0 && o.art != art)
+			oneArt = false;
 		oneArt = oneArt && o.oneArt;
 		for (int s = 0; s < 256; ++s) {
 			if (o.count[s] == 0) continue;
@@ -2778,7 +3123,7 @@ struct LocalSums {
 		++n;
 	}
 
-	uint64_t art = 0;   ///< the art's r+g+b over the pixels' blocks (ArtMatch), when artN == n
+	uint64_t art = 0; ///< the art's r+g+b over the pixels' blocks (ArtMatch), when artN == n
 	uint32_t artN = 0;
 	uint16_t arts[Most]; ///< each block's art r+g+b
 
@@ -2979,6 +3324,26 @@ void PrepareGrades(std::vector<BandSums> &sums, const SDL_Color *live)
 		if (sums[0].levels[l].palette == nullptr) continue;
 		LevelGrades[l] = sums[0].levels[l].ToGrade(live);
 		LevelGraded[l] = 1;
+	}
+	if (LightTintOn.load(std::memory_order_relaxed)) {
+		// the light's colour (SetLightTint) over the grades of what was drawn through the light tables: the grades are achromatic (a level's
+		// luma), so the warm firelight of a lit town's inside would otherwise read grey
+		const auto tint = [](Grade &g, uint8_t level) {
+			const std::array<uint16_t, 3> &t = LightTint[level & 15];
+			ChannelGrade *channels[3] = { &g.r, &g.g, &g.b };
+			for (int k = 0; k < 3; ++k) {
+				channels[k]->factor = static_cast<int32_t>(static_cast<int64_t>(channels[k]->factor) * t[k] / 256);
+				channels[k]->offset = static_cast<int32_t>(static_cast<int64_t>(channels[k]->offset) * t[k] / 256);
+			}
+		};
+		for (size_t l = 0; l < LevelGrades.size(); ++l)
+			if (LevelGraded[l] != 0) tint(LevelGrades[l], static_cast<uint8_t>(l % 16));
+		if (Src.drawLevels != nullptr) {
+			for (auto &[serial, grade] : DrawGrades) {
+				const auto found = Src.drawLevels->find(serial);
+				if (found != Src.drawLevels->end()) tint(grade, found->second);
+			}
+		}
 	}
 }
 
@@ -4539,10 +4904,19 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 					FillBlock(dst, outW, n, flat);
 					continue;
 				}
+				uint32_t alpha = 0; // (BlendAlphaScope: the art's own share, a fading roof; else half)
+				if (Src.blendAlphas != nullptr && !Src.blendAlphas->empty()) {
+					if (const auto found = Src.blendAlphas->find(p->serial); found != Src.blendAlphas->end()) alpha = found->second;
+				}
 				for (int j = 0; j < n; ++j) {
 					uint32_t *row = dst + static_cast<size_t>(j) * outW;
 					for (int i = 0; i < n; ++i) {
 						const uint32_t a = row[i], b = under[j * n + i];
+						if (alpha != 0) {
+							const auto mix = [&](int shift) { return ((((a >> shift) & 0xFF) * alpha + ((b >> shift) & 0xFF) * (255 - alpha) + 127) / 255) << shift; };
+							row[i] = 0xFF000000U | mix(16) | mix(8) | mix(0);
+							continue;
+						}
 						row[i] = 0xFF000000U | ((a & b & 0xFFFFFFU) + (((a ^ b) & 0xFEFEFEU) >> 1)); // per channel (a + b) / 2, as BlendColors
 					}
 				}
@@ -4788,13 +5162,15 @@ void Collect()
 }
 
 /** Loads an RGBA PNG icon from the active HD pack (loose file or .hdpk archive) and caches it by packPath. */
-const PackIcon *LoadPackIcon(std::string_view packPath)
+std::shared_ptr<const PackIcon> LoadPackIcon(std::string_view packPath)
 {
 	std::string key(packPath);
 	const auto [it, inserted] = PackIcons.try_emplace(key);
-	PackIcon &icon = it->second;
 	if (!inserted)
-		return icon.w > 0 ? &icon : nullptr;
+		return it->second != nullptr && it->second->w > 0 ? it->second : nullptr;
+	auto loadedIcon = std::make_shared<PackIcon>();
+	it->second = loadedIcon;
+	PackIcon &icon = *loadedIcon;
 
 	const std::string path = PathOf(key);
 	SDL_Surface *loaded = nullptr;
@@ -4834,15 +5210,58 @@ const PackIcon *LoadPackIcon(std::string_view packPath)
 			SDL_FreeSurface(argb);
 		}
 	}
-	return icon.w > 0 && icon.h > 0 ? &icon : nullptr;
+	return icon.w > 0 && icon.h > 0 ? it->second : nullptr;
 }
+
+} // namespace
+
+PackIconPixels ResamplePackPicture(const PackIconPixels &src, int dstW, int dstH)
+{
+	PackIconPixels out;
+	if (src.w <= 0 || src.h <= 0 || dstW <= 0 || dstH <= 0 || src.px.size() != static_cast<size_t>(src.w) * src.h) return out;
+	out.w = dstW;
+	out.h = dstH;
+	out.px.assign(static_cast<size_t>(dstW) * dstH, 0);
+	for (int dy = 0; dy < dstH; ++dy) {
+		// each output pixel averages the source pixels it covers (premultiplied, so transparent pixels add no colour); where the source is
+		// smaller than the output, that is the one source pixel under the output pixel's centre
+		const int sy0 = std::min(src.h - 1, (dy * src.h) / dstH);
+		const int sy1 = std::max(sy0 + 1, std::min(src.h, ((dy + 1) * src.h) / dstH));
+		for (int dx = 0; dx < dstW; ++dx) {
+			const int sx0 = std::min(src.w - 1, (dx * src.w) / dstW);
+			const int sx1 = std::max(sx0 + 1, std::min(src.w, ((dx + 1) * src.w) / dstW));
+			uint64_t sumA = 0, sumR = 0, sumG = 0, sumB = 0, count = 0;
+			for (int sy = sy0; sy < sy1; ++sy) {
+				const uint32_t *row = &src.px[static_cast<size_t>(sy) * src.w];
+				for (int sx = sx0; sx < sx1; ++sx) {
+					const uint32_t p = row[sx];
+					const uint32_t a = p >> 24;
+					sumA += a;
+					sumR += ((p >> 16) & 0xFFU) * a;
+					sumG += ((p >> 8) & 0xFFU) * a;
+					sumB += (p & 0xFFU) * a;
+					++count;
+				}
+			}
+			const auto a = static_cast<uint32_t>((sumA + count / 2) / count);
+			if (a == 0) continue;
+			const auto r = static_cast<uint32_t>((sumR + sumA / 2) / sumA);
+			const auto g = static_cast<uint32_t>((sumG + sumA / 2) / sumA);
+			const auto b = static_cast<uint32_t>((sumB + sumA / 2) / sumA);
+			out.px[static_cast<size_t>(dy) * dstW + dx] = (a << 24) | (r << 16) | (g << 8) | b;
+		}
+	}
+	return out;
+}
+
+namespace {
 
 /**
  * Composites queued UI pack icons (DrawPackIcon) onto the HD frame at native HD resolution.
  * Uses premultiplied area averaging when downscaling and bilinear sampling when upscaling,
  * respecting palette fade and screen scale.
  */
-void ComposePackIcons(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
+void ComposePackIcons(SDL_Surface *pal, uint32_t *frameBuf, int frameStride, int bandY0 = 0, int bandY1 = 1 << 30)
 {
 	const uint32_t fade = FadeLevel(pal->format->palette->colors);
 	if (fade == 0) return;
@@ -4852,20 +5271,47 @@ void ComposePackIcons(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 	for (const QueuedIcon &q : *Src.icons) {
 		if (q.icon == nullptr || q.icon->w <= 0 || q.icon->h <= 0 || q.w <= 0 || q.h <= 0) continue;
 		const PackIcon &icon = *q.icon;
+		const uint32_t shade = (fade * std::min<uint32_t>(q.brightness, 256U)) >> 8;
 		const int dstX0 = q.x * n;
 		const int dstY0 = q.y * n;
 		const int dstW = q.w * n;
 		const int dstH = q.h * n;
-		const int y0 = std::max(0, dstY0);
-		const int y1 = std::min(outH, dstY0 + dstH);
+		const int y0 = std::max({ 0, dstY0, bandY0 * n });
+		const int y1 = std::min({ outH, dstY0 + dstH, bandY1 >= (1 << 30) / n ? outH : bandY1 * n });
 		const int x0 = std::max(0, dstX0);
 		const int x1 = std::min(outW, dstX0 + dstW);
 		if (x0 >= x1 || y0 >= y1) continue;
 
 		const bool downscale = icon.w > dstW || icon.h > dstH;
+		const bool exact = icon.w == dstW && icon.h == dstH;
 		for (int py = y0; py < y1; ++py) {
 			uint32_t *outRow = &frameBuf[static_cast<size_t>(py) * frameStride];
 			const int dy = py - dstY0;
+			const uint8_t *palRow = static_cast<const uint8_t *>(pal->pixels) + static_cast<size_t>(py / n) * pal->pitch;
+			if (exact) {
+				// DrawPackImage resampled the picture to this size already: one source pixel per output pixel
+				const uint32_t *srcRow = &icon.px[static_cast<size_t>(dy) * icon.w];
+				for (int px = x0; px < x1; ++px) {
+					if (q.behind && palRow[px / n] != q.key) continue;
+					const uint32_t p = srcRow[px - dstX0];
+					const uint32_t sa = p >> 24;
+					if (sa == 0) continue;
+					const uint32_t sr = (((p >> 16) & 0xFFU) * shade) >> 8;
+					const uint32_t sg = (((p >> 8) & 0xFFU) * shade) >> 8;
+					const uint32_t sb = ((p & 0xFFU) * shade) >> 8;
+					if (sa == 255) {
+						outRow[px] = 0xFF000000U | (sr << 16) | (sg << 8) | sb;
+						continue;
+					}
+					const uint32_t dst = outRow[px];
+					const uint32_t invA = 255U - sa;
+					const uint32_t r = (((dst >> 16) & 0xFFU) * invA + sr * sa + 127U) / 255U;
+					const uint32_t g = (((dst >> 8) & 0xFFU) * invA + sg * sa + 127U) / 255U;
+					const uint32_t b = ((dst & 0xFFU) * invA + sb * sa + 127U) / 255U;
+					outRow[px] = 0xFF000000U | (r << 16) | (g << 8) | b;
+				}
+				continue;
+			}
 			const int sy0 = downscale ? (dy * icon.h) / dstH : 0;
 			const int sy1 = downscale ? std::max(sy0 + 1, ((dy + 1) * icon.h) / dstH) : 0;
 			const float fy = downscale ? 0.0f : std::clamp(((dy + 0.5f) * icon.h) / dstH - 0.5f, 0.0f, static_cast<float>(icon.h - 1));
@@ -4874,6 +5320,7 @@ void ComposePackIcons(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 			const float wy = fy - static_cast<float>(iy0);
 
 			for (int px = x0; px < x1; ++px) {
+				if (q.behind && palRow[px / n] != q.key) continue;
 				const int dx = px - dstX0;
 				uint32_t sr = 0, sg = 0, sb = 0, sa = 0;
 				if (downscale) {
@@ -4927,9 +5374,9 @@ void ComposePackIcons(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 					sb = blendCh(0);
 				}
 
-				sr = (sr * fade) >> 8;
-				sg = (sg * fade) >> 8;
-				sb = (sb * fade) >> 8;
+				sr = (sr * shade) >> 8;
+				sg = (sg * shade) >> 8;
+				sb = (sb * shade) >> 8;
 				const uint32_t dst = outRow[px];
 				const uint32_t invA = 255U - sa;
 				const uint32_t r = (((dst >> 16) & 0xFFU) * invA + sr * sa + 127U) / 255U;
@@ -5019,6 +5466,8 @@ struct ComposePool {
 			ComposeOverlays(pal, buf, stride, y0, y1);
 		else if (p == 4)
 			SnapshotRows(pal, y0, y1);
+		else if (p == 5)
+			ComposePackIcons(pal, buf, stride, y0, y1);
 	}
 
 	void WorkerLoop(int t)
@@ -5054,7 +5503,7 @@ struct ComposePool {
 
 	/**
 	 * Runs the phase ``p`` over ``pal``'s rows in bands of ``rows``, the first on the calling thread: 1 PrepareRows, 2 ComposeRows, 3
-	 * ComposeOverlays, 4 SnapshotRows. One caller at a time (the main thread, or the pipeline's thread while the main thread draws).
+	 * ComposeOverlays, 4 SnapshotRows, 5 ComposePackIcons. One caller at a time (the main thread, or the pipeline's thread while the main thread draws).
 	 */
 	void Dispatch(int p, SDL_Surface *pal, uint32_t *buf, int stride, int rows, bool grading)
 	{
@@ -5201,8 +5650,9 @@ void ComposePass(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 		pool.Dispatch(3, pal, frameBuf, frameStride, rows, grading);
 	}
 	if (!Src.icons->empty()) {
+		// by bands of rows too: the hero select panels cover most of the screen
 		const PhaseTimer timer(perf::Icons);
-		ComposePackIcons(pal, frameBuf, frameStride);
+		pool.Dispatch(5, pal, frameBuf, frameStride, rows, grading);
 	}
 }
 
@@ -5279,6 +5729,8 @@ struct Snapshot {
 	std::vector<Overlay> overlays;
 	std::vector<QueuedIcon> icons;
 	std::unordered_map<uint32_t, uint8_t> drawLights;
+	std::unordered_map<uint32_t, uint8_t> drawLevels;
+	std::unordered_map<uint32_t, uint8_t> blendAlphas;
 	std::unordered_map<uint32_t, DrawOutlineInfo> drawOutlines;
 	std::unordered_set<uint32_t> chromaticLocal;
 	ComposeSource src;
@@ -5441,6 +5893,8 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	snap.icons = std::move(QueuedIcons);
 	QueuedIcons.clear();
 	snap.drawLights = DrawLights;
+	snap.drawLevels = DrawLevels;
+	snap.blendAlphas = BlendAlphas;
 	snap.drawOutlines = DrawOutlines;
 	snap.chromaticLocal = ChromaticLocalDraws;
 	if (snap.zoom.gen != ZoomLive.gen) CopyZoom(snap.zoom, ZoomLive);
@@ -5456,6 +5910,8 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	s.overlays = &snap.overlays;
 	s.icons = &snap.icons;
 	s.drawLights = &snap.drawLights;
+	s.drawLevels = &snap.drawLevels;
+	s.blendAlphas = &snap.blendAlphas;
 	s.drawOutlines = &snap.drawOutlines;
 	s.chromaticLocal = &snap.chromaticLocal;
 }
@@ -5816,6 +6272,7 @@ void Init()
 	std::string line;
 	std::string held;
 	std::string pairs;
+	std::string layers;
 	FreeSilhouette = false;
 	PixelShading = false;
 	PackIcons.clear();
@@ -5825,6 +6282,14 @@ void Init()
 	TilePeriods.clear();
 	TileHashes.clear();
 	PropFloorLines.clear();
+	LookTables.clear();
+	++LooksGeneration;
+	{
+		const std::lock_guard<std::mutex> lock(LooksAheadMutex);
+		for (auto &[file, made] : LooksAhead)
+			Unload(made.second);
+		LooksAhead.clear();
+	}
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		PropsTileset.clear(); // read again at the next SetTileset
@@ -5883,6 +6348,22 @@ void Init()
 			words >> held;
 		} else if (kind == "pairs") {
 			words >> pairs;
+		} else if (kind == "layers") {
+			words >> layers;
+		} else if (kind == "look") {
+			std::string family, slotName, key;
+			if (words >> family >> slotName) {
+				LookSlot slot { slotName, {}, {} };
+				while (words >> key) {
+					const size_t colon = key.find(':');
+					const long weight = colon == std::string::npos ? 1 : std::strtol(key.c_str() + colon + 1, nullptr, 10);
+					key.resize(std::min(colon, key.size()));
+					if (key.empty() || key.find_first_of("./") != std::string::npos || weight <= 0) continue;
+					slot.keys.push_back(key);
+					slot.weights.push_back(static_cast<uint32_t>(std::min<long>(weight, 1 << 16)));
+				}
+				if (!slot.keys.empty()) LookTables[family].push_back(std::move(slot));
+			}
 		} else if (!kind.empty() && kind[0] != '#') {
 			LogWarn("HD: ignoring unknown hd.txt directive '{}'", kind);
 		}
@@ -5900,7 +6381,7 @@ void Init()
 	for (const auto &[file, palette] : Manifest) {
 		if (file.rfind("sprite/", 0) != 0) continue;
 		std::string stem = file.substr(0, file.rfind('/'));
-		const size_t swap = stem.find('@', stem.rfind('/'));
+		const size_t swap = stem.find_first_of("@%", stem.rfind('/')); // (a swap's "@<swap>", a look's piece "%body" / "%<slot>.<key>")
 		if (swap != std::string::npos) {
 			if (stem.size() > swap + 6 && stem[swap + 1] == 'c' && stem[swap + 5] == '~') ItemUniqueNames.insert(stem.substr(swap + 1)); // "@c057~<slug>"
 			ArtStems.insert(stem);                                                                                                       // files registered under an "@" name of their own: Hellfire's menu files ("ui_art/heros@hf", load_pcx.cpp)
@@ -5918,12 +6399,17 @@ void Init()
 		PairFolder.rel.clear();
 		PairFolder.kits.clear();
 		PairFolder.kitCount = 0;
+		LayerFolder.dir.clear();
+		LayerFolder.rel.clear();
+		LayerFolder.kits.clear();
+		LayerFolder.kitCount = 0;
 		HeldBy.clear();
 		++HeldGeneration;
 	}
 	HeldPalette.clear();
 	LoadHeroArt(HeldFolder, held, "DEVILUTIONX_HD_HELD");
 	LoadHeroArt(PairFolder, pairs, "DEVILUTIONX_HD_PAIRS");
+	LoadHeroArt(LayerFolder, layers, "DEVILUTIONX_HD_LAYERS");
 	if (const char *dump = std::getenv("DEVILUTIONX_HD_DUMP"); dump != nullptr) {
 		DumpDir = dump;
 		const char *every = std::getenv("DEVILUTIONX_HD_DUMP_EVERY");
@@ -6254,6 +6740,20 @@ std::vector<std::string> HeldFoldersFor(HeldPiece weapon, HeldPiece shield)
 		for (const std::string &w : weapons)
 			if (HeldFolder.kits.count(w) != 0) folders.push_back(HeldFolder.prefix + w);
 	}
+	// Then the body with a layer for each hand ("layers <dir>"): the item's own (the unique's, then its picture's) where the level shows it,
+	// else the set's generic item ("_weapon", "_shield"). A frame without any of them is the set's art as it is (ComposeLayers, LayersOf)
+	if (!LayerFolder.kits.empty() && level >= HeroArt::ScaledUp) {
+		const auto keys = [](const std::vector<std::string> &own, const char *generic) {
+			std::string list;
+			for (const std::string &key : own)
+				if (LayerFolder.kits.count(key) != 0) list += (list.empty() ? "" : ",") + key;
+			if (LayerFolder.kits.count(generic) != 0) list += (list.empty() ? "" : ",") + std::string(generic);
+			return list.empty() ? std::string("-") : list;
+		};
+		const std::string w = keys(level >= HeroArt::UniqueWeapons ? weapons : std::vector<std::string> {}, "_weapon");
+		const std::string s = keys(level >= HeroArt::UniqueWeaponsAndShields ? names(shield) : std::vector<std::string> {}, "_shield");
+		if (w != "-" || s != "-") folders.push_back("layered/" + w + "/" + s);
+	}
 	return folders;
 }
 
@@ -6273,7 +6773,7 @@ const HeldChoice *HeldChoiceOf(std::vector<std::string> folders)
 
 HeldItem::HeldItem(const void *who, HeldPiece weapon, HeldPiece shield)
 {
-	if (!Active || who == nullptr || (HeldFolder.kits.empty() && PairFolder.kits.empty())) return;
+	if (!Active || who == nullptr || (HeldFolder.kits.empty() && PairFolder.kits.empty() && LayerFolder.kits.empty())) return;
 	std::vector<std::string> folders = HeldFoldersFor(weapon, shield); // where to look, most specific first; none: the set's art, as before
 	const std::lock_guard<std::mutex> lock(ImagesMutex);
 	const HeldChoice *choice = HeldChoiceOf(std::move(folders));
@@ -6318,6 +6818,9 @@ HeldUse Held()
 	use.kits = HeldFolder.kitCount;
 	use.pairs = static_cast<uint32_t>(PairFolder.kits.size());
 	use.pairKits = PairFolder.kitCount;
+	use.layers = static_cast<uint32_t>(LayerFolder.kits.size());
+	use.layerKits = LayerFolder.kitCount;
+	use.composed = ComposedLoads;
 	for (const auto &[key, entry] : Sprites)
 		use.frames += entry.heldImage != 0 && entry.heldGeneration == HeldGeneration ? 1 : 0; // (of this pack)
 	return use;
@@ -6342,6 +6845,8 @@ void SetHeroArt(HeroArt level)
 	QueuedIcons.clear();
 	DrawOutlines.clear();
 	DrawLights.clear();
+	DrawLevels.clear();
+	BlendAlphas.clear();
 	ChromaticLocalDraws.clear();
 	std::fill(Plane.begin(), Plane.end(), PixelProvenance {});
 	std::fill(BehindProv.begin(), BehindProv.end(), PixelProvenance {});
@@ -6356,7 +6861,7 @@ HeroArt GetHeroArt()
 void PreloadHeroArt(HeldPiece weapon, HeldPiece shield, const std::vector<ClxSpriteSheet> &sheets)
 {
 	if (!Active || !ShowHd() || sheets.empty()) return;
-	const bool anyHeld = !HeldFolder.kits.empty() || !PairFolder.kits.empty();
+	const bool anyHeld = !HeldFolder.kits.empty() || !PairFolder.kits.empty() || !LayerFolder.kits.empty();
 	std::vector<std::string> folders = anyHeld ? HeldFoldersFor(weapon, shield) : std::vector<std::string> {};
 	std::vector<AheadFile> files;
 	{
@@ -6391,6 +6896,312 @@ DecodeUse Decoding()
 	use.levelFrames = LevelArt.frames;
 	use.levelFramesWithout = LevelArt.without;
 	use.levelLastWithout = LevelArt.last;
+	return use;
+}
+
+uint32_t LookHash(uint32_t seed, uint32_t slot)
+{
+	uint32_t h = seed ^ (0x9E3779B9U * (slot + 1)) ^ 0x6A09E667U; // (murmur3's finaliser over the seed and the slot)
+	h ^= h >> 16;
+	h *= 0x7FEB352DU;
+	h ^= h >> 15;
+	h *= 0x846CA68BU;
+	h ^= h >> 16;
+	return h;
+}
+
+size_t LookPick(uint32_t hash, const std::vector<uint32_t> &weights)
+{
+	uint64_t total = 0;
+	for (const uint32_t w : weights)
+		total += w;
+	if (total == 0) return 0;
+	uint64_t at = hash % total;
+	for (size_t i = 0; i < weights.size(); ++i) {
+		if (at < weights[i]) return i;
+		at -= weights[i];
+	}
+	return weights.size() - 1;
+}
+
+std::string LookOf(std::string_view family, uint32_t seed)
+{
+	const auto table = LookTables.find(std::string(family));
+	if (table == LookTables.end()) return {};
+	std::string keys;
+	for (size_t i = 0; i < table->second.size(); ++i) {
+		const LookSlot &slot = table->second[i];
+		if (i != 0) keys += '.';
+		keys += slot.keys[LookPick(LookHash(seed, static_cast<uint32_t>(i)), slot.weights)];
+	}
+	return keys;
+}
+
+bool HasLooks()
+{
+	return Active && !LookTables.empty();
+}
+
+namespace {
+
+/** The look of the corpse on ``tile`` of the level now loaded: the one noted (NoteCorpseLook), else one picked from the square (seed, unique). */
+std::pair<uint32_t, bool> CorpseLookAt(Point tile)
+{
+	const uint32_t at = static_cast<uint32_t>(tile.x & 0xFFFF) | (static_cast<uint32_t>(tile.y & 0xFFFF) << 16);
+	const std::lock_guard<std::mutex> lock(CorpseLooksMutex);
+	if (const auto level = CorpseLooks.find(LookLevel); level != CorpseLooks.end()) {
+		if (const auto found = level->second.find(at); found != level->second.end()) return found->second;
+	}
+	return { LookHash(at, 0xC0FFEEU ^ static_cast<uint32_t>(LookLevel)), false };
+}
+
+/** A monster frame of a look to compose ahead: its file ("vlayered/..."), its body's palette and its sprite's size. */
+struct LookWork {
+	std::string file;
+	std::string palette;
+	int w = 0;
+	int h = 0;
+	HdImage img;
+	bool ok = false;
+};
+
+/** Adds to ``work`` the looks of ``seeds`` for the registered frame ``sprite`` that are neither loaded nor made ahead. Under ImagesMutex. */
+void CollectLooks(ClxSprite sprite, const std::vector<uint32_t> &seeds, std::vector<LookWork> &work, std::unordered_set<std::string> &seen)
+{
+	if (sprite.width() == 0 || sprite.height() == 0) return;
+	const auto found = Sprites.find(sprite.pixelData());
+	if (found == Sprites.end() || found->second.check != Checksum(sprite)) return;
+	const SpriteEntry &entry = found->second;
+	if (entry.stem.compare(0, 16, "sprite/monsters/") != 0) return;
+	const std::string family = entry.stem.substr(7, entry.stem.rfind('/') - 7);
+	if (LookTables.count(family) == 0) return;
+	std::vector<std::string> keys;
+	for (const uint32_t seed : seeds) {
+		std::string k = LookOf(family, seed);
+		if (std::find(keys.begin(), keys.end(), k) == keys.end()) keys.push_back(std::move(k));
+	}
+	for (const std::string &k : keys) {
+		std::string file = "vlayered/" + k + "/" + entry.stem.substr(7) + (entry.swapArt ? "@" + entry.recolour : std::string()) + entry.frame;
+		if (!seen.insert(file).second) continue;
+		if (const auto known = ImageIds.find(file); known != ImageIds.end() && (known->second == 0 || Images[known->second].resident)) continue;
+		{
+			const std::lock_guard<std::mutex> lock(LooksAheadMutex);
+			if (LooksAhead.count(file) != 0) continue;
+		}
+		LookWork item;
+		if (!PackImage(file, item.palette)) continue; // (no body for this frame: the type's art)
+		item.file = std::move(file);
+		item.w = sprite.width();
+		item.h = sprite.height();
+		work.push_back(std::move(item));
+	}
+}
+
+/** Composes ``work`` on up to ``threads`` threads and keeps what was made for the level of ``generation`` (LooksAhead), within the budget. */
+void MakeLooksAhead(std::vector<LookWork> &work, size_t threads, uint32_t generation)
+{
+	std::atomic<size_t> next { 0 };
+	const auto worker = [&]() {
+		for (;;) {
+			if (LooksGeneration.load(std::memory_order_relaxed) != generation) break;
+			if (BudgetBytes != 0 && ResidentBytes.load(std::memory_order_relaxed) > BudgetBytes) break; // (the rest: when first drawn)
+			const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+			if (i >= work.size()) break;
+			LookWork &item = work[i];
+			item.img.loW = item.img.spriteW = item.w;
+			item.img.loH = item.img.spriteH = item.h;
+			if (ComposeLayers(item.file, item.img)) {
+				FinishLoad(item.file, item.palette, false, item.img);
+				item.ok = true;
+			}
+		}
+	};
+	const size_t n = std::min(work.size(), std::max<size_t>(1, threads));
+	std::vector<std::thread> pool;
+	for (size_t t = 1; t < n; ++t)
+		pool.emplace_back(worker);
+	worker();
+	for (std::thread &t : pool)
+		t.join();
+	const std::lock_guard<std::mutex> lock(LooksAheadMutex);
+	for (LookWork &item : work) {
+		if (!item.ok) continue;
+		if (LooksGeneration.load() != generation || LooksAhead.count(item.file) != 0) {
+			Unload(item.img);
+			continue;
+		}
+		LooksAhead.emplace(item.file, std::pair<uint32_t, HdImage> { generation, std::move(item.img) });
+		++LooksMadeAhead;
+	}
+}
+
+/** Looks composed ahead in the background (a monster spawned during play), one request after the other on a thread of its own. */
+struct LookWorker {
+	std::mutex mtx;
+	std::condition_variable cv;
+	std::deque<std::pair<std::vector<LookWork>, uint32_t>> jobs;
+	bool stop = false;
+	std::thread thread;
+
+	LookWorker()
+	    : thread([this]() { Loop(); })
+	{
+	}
+
+	void Loop()
+	{
+		for (;;) {
+			std::pair<std::vector<LookWork>, uint32_t> job;
+			{
+				std::unique_lock<std::mutex> lk(mtx);
+				cv.wait(lk, [&]() { return stop || !jobs.empty(); });
+				if (stop) return;
+				job = std::move(jobs.front());
+				jobs.pop_front();
+			}
+			MakeLooksAhead(job.first, 2, job.second);
+		}
+	}
+
+	void Add(std::vector<LookWork> &&work, uint32_t generation)
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			jobs.emplace_back(std::move(work), generation);
+		}
+		cv.notify_all();
+	}
+
+	~LookWorker()
+	{
+		{
+			const std::lock_guard<std::mutex> lk(mtx);
+			jobs.clear();
+			stop = true;
+		}
+		cv.notify_all();
+		thread.join();
+	}
+};
+
+void RunLookWork(std::vector<LookWork> &&work, bool background)
+{
+	if (work.empty()) return;
+	const uint32_t generation = LooksGeneration.load();
+	if (background) {
+		static LookWorker lookWorker;
+		lookWorker.Add(std::move(work), generation);
+		return;
+	}
+	MakeLooksAhead(work, std::clamp<size_t>(std::thread::hardware_concurrency(), 1, 16), generation);
+}
+
+} // namespace
+
+MonsterLook::MonsterLook(uint32_t seed, bool fixed)
+{
+	if (!Active || fixed || LookTables.empty()) return;
+	active_ = true;
+	prevOn_ = LookNow;
+	prevSeed_ = LookSeedNow;
+	LookNow = true;
+	LookSeedNow = seed;
+}
+
+MonsterLook::MonsterLook(Point corpseTile, bool fixed)
+{
+	if (!Active || fixed || LookTables.empty()) return;
+	const auto [seed, unique] = CorpseLookAt(corpseTile);
+	if (unique) return;
+	active_ = true;
+	prevOn_ = LookNow;
+	prevSeed_ = LookSeedNow;
+	LookNow = true;
+	LookSeedNow = seed;
+}
+
+MonsterLook::~MonsterLook()
+{
+	if (!active_) return;
+	LookNow = prevOn_;
+	LookSeedNow = prevSeed_;
+}
+
+void PreloadLooks(ClxSpriteListOrSheet sprites, const std::vector<uint32_t> &seeds, bool background)
+{
+	if (!Active || LookTables.empty() || seeds.empty()) return;
+	std::vector<LookWork> work;
+	std::unordered_set<std::string> seen;
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		const auto addList = [&](ClxSpriteList list) {
+			for (uint32_t f = 0; f < list.numSprites(); ++f)
+				CollectLooks(list[f], seeds, work, seen);
+		};
+		if (sprites.isSheet()) {
+			const ClxSpriteSheet sheet = sprites.sheet();
+			for (uint16_t g = 0; g < sheet.numLists(); ++g)
+				addList(sheet[g]);
+		} else {
+			addList(sprites.list());
+		}
+	}
+	RunLookWork(std::move(work), background);
+}
+
+void PreloadLook(ClxSprite sprite, Point tile)
+{
+	if (!Active || LookTables.empty()) return;
+	const auto [seed, unique] = CorpseLookAt(tile);
+	if (unique) return;
+	std::vector<LookWork> work;
+	std::unordered_set<std::string> seen;
+	{
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		CollectLooks(sprite, { seed }, work, seen);
+	}
+	RunLookWork(std::move(work), false);
+}
+
+void SetLookLevel(int level, bool newGame)
+{
+	{
+		const std::lock_guard<std::mutex> lock(CorpseLooksMutex);
+		if (newGame) CorpseLooks.clear();
+		LookLevel = level;
+	}
+	++LooksGeneration;
+	const std::lock_guard<std::mutex> lock(LooksAheadMutex);
+	for (auto &[file, made] : LooksAhead)
+		Unload(made.second);
+	LooksAhead.clear();
+}
+
+void NoteCorpseLook(Point tile, uint32_t seed, bool fixed)
+{
+	if (!Active || LookTables.empty()) return;
+	const uint32_t at = static_cast<uint32_t>(tile.x & 0xFFFF) | (static_cast<uint32_t>(tile.y & 0xFFFF) << 16);
+	const std::lock_guard<std::mutex> lock(CorpseLooksMutex);
+	CorpseLooks[LookLevel][at] = { seed, fixed };
+}
+
+LookUse Looks()
+{
+	LookUse use;
+	use.families = static_cast<uint32_t>(LookTables.size());
+	use.ahead = LooksMadeAhead;
+	use.onDraw = LooksOnDraw;
+	use.taken = LooksTaken;
+	{
+		const std::lock_guard<std::mutex> lock(LooksAheadMutex);
+		use.waiting = static_cast<uint32_t>(LooksAhead.size());
+		for (const auto &[file, made] : LooksAhead)
+			use.waitingBytes += made.second.bytes;
+	}
+	{
+		const std::lock_guard<std::mutex> lock(CorpseLooksMutex);
+		if (const auto level = CorpseLooks.find(LookLevel); level != CorpseLooks.end()) use.corpses = static_cast<uint32_t>(level->second.size());
+	}
 	return use;
 }
 
@@ -6488,12 +7299,29 @@ struct PreloadJob {
 };
 
 /**
+ * Whether ``file`` (under a stem of ``stem`` characters) is a monster look's piece ("...%body/", "...%<slot>.<key>/", see "look" in hd.hpp),
+ * or a frame of a family with looks that has a body ("...[@<swap>]/<group>.<frame>.png" beside "...[@<swap>]%body/..."): what is drawn of
+ * it is composed (PreloadLooks), and uniques and frames without a body load the type's own art when first drawn.
+ */
+bool LookPiece(const std::string &file, size_t stem)
+{
+	if (LookTables.empty() || file.size() <= stem) return false;
+	const size_t slash = file.rfind('/');
+	if (slash == std::string::npos || slash < stem) return false;
+	if (file.find('%', stem) < slash) return true;
+	const size_t dir = file.rfind('/', stem - 1);
+	if (dir == std::string::npos || dir < 7 || LookTables.count(file.substr(7, dir - 7)) == 0) return false;
+	return Manifest.count(file.substr(0, slash) + "%body" + file.substr(slash)) != 0;
+}
+
+/**
  * Whether ``file`` (under the job's stem, or under ``stem`` of that length: its effect layers') is art the job preloads: its frames, and its
  * palette swaps' (with ownSwap, only its own).
  */
 bool PreloadsFile(const PreloadJob &job, const std::string &file, size_t stem = 0)
 {
 	if (stem == 0) stem = job.stem.size();
+	if (LookPiece(file, stem)) return false; // (looks: PreloadLooks)
 	if (!job.ownSwap || file[stem] != '@') return true;
 	const size_t at = stem + 1;
 	const size_t end = file.find('/', at);
@@ -6949,6 +7777,27 @@ void SetCycledColors(uint8_t first, uint8_t last)
 	CycledRange.store(static_cast<uint16_t>(first | (last << 8)), std::memory_order_relaxed);
 }
 
+BlendAlphaScope::BlendAlphaScope(uint8_t alpha)
+    : prev_(BlendAlphaNow)
+{
+	BlendAlphaNow = OnMainThread() ? std::max<uint8_t>(alpha, 1) : 0;
+}
+
+BlendAlphaScope::~BlendAlphaScope()
+{
+	BlendAlphaNow = prev_;
+}
+
+void SetLightTint(const uint16_t *tint)
+{
+	if (tint != nullptr) {
+		for (size_t l = 0; l < LightTint.size(); ++l)
+			for (size_t k = 0; k < 3; ++k)
+				LightTint[l][k] = tint[l * 3 + k];
+	}
+	LightTintOn.store(tint != nullptr, std::memory_order_relaxed);
+}
+
 void SetLightTables(const uint8_t *tables, size_t size)
 {
 	LightTablesBegin = tables;
@@ -7170,6 +8019,8 @@ void ForgetView(const Surface &out)
 	ViewY1 = std::min(out.region.y + out.region.h, Target->h);
 	SceneSerial = NextSerial;
 	DrawLights.clear();
+	DrawLevels.clear();
+	BlendAlphas.clear();
 	DrawOutlines.clear();
 	ChromaticLocalDraws.clear();
 	FrameCasters.clear();
@@ -7264,6 +8115,8 @@ void LoadAhead(const std::vector<AheadFile> &files)
 			item.palette = std::move(palette);
 			item.img.loW = Images[id].loW;
 			item.img.loH = Images[id].loH;
+			item.img.spriteW = Images[id].spriteW;
+			item.img.spriteH = Images[id].spriteH;
 			item.img.boxed = Images[id].boxed;
 			item.img.boxDx = Images[id].boxDx;
 			item.img.boxDy = Images[id].boxDy;
@@ -7387,6 +8240,18 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 					image = ImageId(entry.Key(entry.recolour + "+" + unique->name), clx.width(), clx.height());
 				if (image != 0) marks = drawTrn;
 			}
+			if (image == 0 && LookNow && !LookTables.empty() && entry.stem.compare(0, 16, "sprite/monsters/") == 0) {
+				// a monster's look (see "look" in hd.hpp): its body and its slots' layers, the swap's body as its art is
+				const std::string family = entry.stem.substr(7, entry.stem.rfind('/') - 7);
+				const std::string keys = LookOf(family, LookSeedNow);
+				if (!keys.empty()) {
+					image = ImageId("vlayered/" + keys + "/" + entry.stem.substr(7) + (entry.swapArt ? "@" + entry.recolour : std::string()) + entry.frame, clx.width(), clx.height());
+					if (image != 0 && !entry.swapArt && !entry.original.empty()) { // (graded through the recolour, as the plain art is)
+						original = entry.original.data();
+						trn = entry.trn.data();
+					}
+				}
+			}
 			if (image == 0 && entry.swapArt)
 				image = ImageId(entry.Key(entry.recolour), clx.width(), clx.height());
 			if (image == 0) {
@@ -7442,6 +8307,8 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 	if (TrackOutline != 0 && (TrackOutlineColor != 0 || TrackOutlineSkipShadow)) {
 		DrawOutlines[TrackSerial] = { TrackOutlineColor, TrackOutlineSkipShadow };
 	}
+	if (LightTintOn.load(std::memory_order_relaxed) && drawTrn != nullptr && drawTrn >= LightTablesBegin && drawTrn < LightTablesEnd)
+		DrawLevels[TrackSerial] = LightLevelOf(drawTrn); // (its grade takes the light's colour: SetLightTint)
 	if (MinBright > 0 && Images[image].monster) {
 		// the light the game lit this monster draw with (a light table's level), for the floor's fade; a TRN that isn't a light table
 		// (Infravision, Stone Curse, a unique's colours) is a recolour and not dim light, so the floor leaves it alone
@@ -8163,13 +9030,71 @@ bool DrawPackIcon(const Surface &out, std::string_view packPath, Rectangle dest)
 {
 	if (!ShowHd() || out.surface != Target || dest.size.width <= 0 || dest.size.height <= 0 || packPath.empty())
 		return false;
-	const PackIcon *icon = LoadPackIcon(packPath);
+	std::shared_ptr<const PackIcon> icon = LoadPackIcon(packPath);
 	if (icon == nullptr)
 		return false;
 	const int x = out.region.x + dest.position.x;
 	const int y = out.region.y + dest.position.y;
-	QueuedIcons.push_back({ icon, x, y, dest.size.width, dest.size.height });
+	QueuedIcons.push_back({ std::move(icon), x, y, dest.size.width, dest.size.height });
 	return true;
+}
+
+bool DrawPackImage(const Surface &out, std::string_view packPath, Rectangle dest, const PackImageOptions &options)
+{
+	if (!ShowHd() || out.surface != Target || dest.size.width <= 0 || dest.size.height <= 0 || packPath.empty())
+		return false;
+	std::shared_ptr<const PackIcon> icon = LoadPackIcon(packPath);
+	if (icon == nullptr)
+		return false;
+	const int w = dest.size.width * Scale;
+	const int h = dest.size.height * Scale;
+	if (icon->w != w || icon->h != h) {
+		// resampled once for the size it is shown at, kept beside the picture (ForgetPackImages lets go of both)
+		const std::string key = std::string(packPath) + "#" + std::to_string(w) + "x" + std::to_string(h);
+		std::shared_ptr<const PackIcon> &sized = PackIcons[key];
+		if (sized == nullptr) {
+			PackIconPixels src { icon->w, icon->h, icon->px };
+			PackIconPixels scaled = ResamplePackPicture(src, w, h);
+			auto made = std::make_shared<PackIcon>();
+			made->w = scaled.w;
+			made->h = scaled.h;
+			made->px = std::move(scaled.px);
+			sized = std::move(made);
+		}
+		icon = sized;
+	}
+	const int x = out.region.x + dest.position.x;
+	const int y = out.region.y + dest.position.y;
+	QueuedIcons.push_back({ std::move(icon), x, y, dest.size.width, dest.size.height, options.brightness, options.behind, options.key });
+	return true;
+}
+
+bool HasPackImage(std::string_view packPath)
+{
+	return ShowHd() && !packPath.empty() && LoadPackIcon(packPath) != nullptr;
+}
+
+size_t ForgetPackImages(std::string_view prefix)
+{
+	size_t forgotten = 0;
+	for (auto it = PackIcons.begin(); it != PackIcons.end();) {
+		if (std::string_view(it->first).substr(0, prefix.size()) == prefix) {
+			it = PackIcons.erase(it);
+			++forgotten;
+		} else {
+			++it;
+		}
+	}
+	return forgotten;
+}
+
+size_t PackImagesLoaded(std::string_view prefix)
+{
+	size_t loaded = 0;
+	for (const auto &[key, icon] : PackIcons) {
+		if (icon != nullptr && icon->w > 0 && std::string_view(key).substr(0, prefix.size()) == prefix) ++loaded;
+	}
+	return loaded;
 }
 
 bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
@@ -8334,6 +9259,11 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		                                     << " lockMs " << LockMs << " unlockMs " << UnlockMs
 		                                     << " betweenMs " << BetweenMs << " loadMs " << LoadMicros / 1000.0 << " loadMaxMs " << LoadMaxMicros / 1000.0
 		                                     << " decoded " << DecodedCount.load() << " pendingDraws " << TotalPendingDraws << " framesWithout " << FramesWithout << '\n';
+		if (!LookTables.empty()) {
+			const LookUse looks = Looks();
+			std::ofstream(MemLog, std::ios::app) << "looks " << PresentCount << " ahead " << looks.ahead << " taken " << looks.taken << " onDraw " << looks.onDraw
+			                                     << " waiting " << looks.waiting << " waitingBytes " << looks.waitingBytes << " corpses " << looks.corpses << '\n';
+		}
 	}
 	LastPresentEnd = std::chrono::steady_clock::now();
 	return renderer != nullptr;
@@ -8407,6 +9337,40 @@ std::string HeldArt(const void * /*who*/) { return {}; }
 HeldUse Held() { return {}; }
 void SetHeroArt(HeroArt /*level*/) { }
 HeroArt GetHeroArt() { return HeroArt::Original; }
+MonsterLook::MonsterLook(uint32_t /*seed*/, bool /*fixed*/) { }
+MonsterLook::MonsterLook(Point /*corpseTile*/, bool /*fixed*/) { }
+MonsterLook::~MonsterLook() = default;
+uint32_t LookHash(uint32_t seed, uint32_t slot)
+{
+	uint32_t h = seed ^ (0x9E3779B9U * (slot + 1)) ^ 0x6A09E667U; // (murmur3's finaliser over the seed and the slot)
+	h ^= h >> 16;
+	h *= 0x7FEB352DU;
+	h ^= h >> 15;
+	h *= 0x846CA68BU;
+	h ^= h >> 16;
+	return h;
+}
+
+size_t LookPick(uint32_t hash, const std::vector<uint32_t> &weights)
+{
+	uint64_t total = 0;
+	for (const uint32_t w : weights)
+		total += w;
+	if (total == 0) return 0;
+	uint64_t at = hash % total;
+	for (size_t i = 0; i < weights.size(); ++i) {
+		if (at < weights[i]) return i;
+		at -= weights[i];
+	}
+	return weights.size() - 1;
+}
+std::string LookOf(std::string_view /*family*/, uint32_t /*seed*/) { return {}; }
+bool HasLooks() { return false; }
+void PreloadLooks(ClxSpriteListOrSheet /*sprites*/, const std::vector<uint32_t> & /*seeds*/, bool /*background*/) { }
+void PreloadLook(ClxSprite /*sprite*/, Point /*tile*/) { }
+void SetLookLevel(int /*level*/, bool /*newGame*/) { }
+void NoteCorpseLook(Point /*tile*/, uint32_t /*seed*/, bool /*fixed*/) { }
+LookUse Looks() { return {}; }
 void SetTarget(SDL_Surface * /*palSurface*/) { }
 void RequestDump(std::string_view /*name*/) { }
 void NewScene() { }
@@ -8414,6 +9378,9 @@ void ForgetView(const Surface & /*out*/) { }
 void SetTileset(std::string_view /*name*/, int /*rows*/) { }
 void SetCycledColors(uint8_t /*first*/, uint8_t /*last*/) { }
 void SetLightTables(const uint8_t * /*tables*/, size_t /*size*/) { }
+void SetLightTint(const uint16_t * /*tint*/) { }
+BlendAlphaScope::BlendAlphaScope(uint8_t /*alpha*/) { }
+BlendAlphaScope::~BlendAlphaScope() = default;
 void SetLevelColours(const SDL_Color * /*palette*/, int /*levelType*/) { }
 SpriteScope::SpriteScope(const Surface & /*out*/, Point /*position*/, ClxSprite /*clx*/, const uint8_t * /*drawTrn*/, bool /*local*/) { }
 SpriteScope::~SpriteScope() = default;
@@ -8468,6 +9435,11 @@ uint32_t ShadeNormalPixel(uint8_t /*albedoR*/, uint8_t /*albedoG*/, uint8_t /*al
 	return 0xFF000000U;
 }
 bool DrawPackIcon(const Surface & /*out*/, std::string_view /*packPath*/, Rectangle /*dest*/) { return false; }
+bool DrawPackImage(const Surface & /*out*/, std::string_view /*packPath*/, Rectangle /*dest*/, const PackImageOptions & /*options*/) { return false; }
+bool HasPackImage(std::string_view /*packPath*/) { return false; }
+size_t ForgetPackImages(std::string_view /*prefix*/) { return 0; }
+size_t PackImagesLoaded(std::string_view /*prefix*/) { return 0; }
+PackIconPixels ResamplePackPicture(const PackIconPixels & /*src*/, int /*dstW*/, int /*dstH*/) { return {}; }
 bool Present(SDL_Renderer * /*renderer*/, SDL_Surface * /*palSurface*/, int /*dumpStep*/) { return false; }
 void PreloadHeroArt(HeldPiece /*weapon*/, HeldPiece /*shield*/, const std::vector<ClxSpriteSheet> & /*sheets*/) { }
 void DecodeInBackground(bool /*on*/) { }

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -35,6 +36,8 @@ struct TownerDataEntry {
 	int16_t animDelay;
 	std::vector<_speech_id> gossipTexts;
 	std::vector<uint8_t> animOrder;
+	/** A custom town's NPC drawn with a later square (TownNpc::drawAfter); never set from towners.tsv. */
+	std::optional<Point> drawAfter;
 };
 
 /** Contains the data for all towners loaded from TSV. */

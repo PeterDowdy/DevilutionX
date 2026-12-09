@@ -549,6 +549,8 @@ void LoadDeltaSpawnedMonster(size_t typeIndex, size_t monsterId, uint32_t seed, 
  * @brief Initialize a spanwed monster (from a network message or from SpawnMonster-function).
  */
 void InitializeSpawnedMonster(Point position, Direction dir, size_t typeIndex, size_t monsterId, uint32_t seed, uint8_t golemOwnerPlayerId, int16_t golemSpellLevel);
+/** The HD pack's monster looks (hd::PreloadLooks) of the level's monsters and corpses, composed ahead: once its monsters are all there. */
+void PreloadHdMonsterLooks();
 void AddDoppelganger(Monster &monster);
 void ApplyMonsterDamage(DamageType damageType, Monster &monster, int damage);
 void MonsterReducePlayerAttribute(Monster &monster, Player &player);

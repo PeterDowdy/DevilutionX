@@ -117,7 +117,7 @@ void DoUnLight(Point position, uint8_t radius)
 	}
 }
 
-void DoLighting(Point position, uint8_t radius, DisplacementOf<int8_t> offset)
+void DoLighting(Point position, uint8_t radius, DisplacementOf<int8_t> offset, uint8_t intensity)
 {
 	assert(radius >= 0 && radius <= NumLightRadiuses);
 	assert(InDungeonBounds(position));
@@ -157,8 +157,10 @@ void DoLighting(Point position, uint8_t radius, DisplacementOf<int8_t> offset)
 	if (IsAnyOf(leveltype, DTYPE_NEST, DTYPE_CRYPT)) {
 		if (GetLight(position) > LightFalloffs[radius][0])
 			SetLight(position, LightFalloffs[radius][0]);
-	} else {
+	} else if (intensity >= LightsMax) {
 		SetLight(position, 0);
+	} else if (GetLight(position) > LightsMax - intensity) {
+		SetLight(position, LightsMax - intensity);
 	}
 
 	for (int i = 0; i < 4; i++) {
@@ -170,7 +172,9 @@ void DoLighting(Point position, uint8_t radius, DisplacementOf<int8_t> offset)
 				if (linearDistance >= 128)
 					continue;
 				const Point temp = position + (Displacement { x, y }).Rotate(-i);
-				const uint8_t v = LightFalloffs[radius][linearDistance];
+				uint8_t v = LightFalloffs[radius][linearDistance];
+				if (intensity < LightsMax)
+					v = static_cast<uint8_t>(LightsMax - ((LightsMax - v) * intensity + LightsMax / 2) / LightsMax);
 				if (!InDungeonBounds(temp))
 					continue;
 				if (v < GetLight(temp))
@@ -270,10 +274,30 @@ int AddLight(Point position, uint8_t radius)
 	light.position.offset = { 0, 0 };
 	light.isInvalid = false;
 	light.hasChanged = false;
+	light.intensity = LightsMax;
+	light.fixture = false;
 
 	UpdateLighting = true;
 
 	return lid;
+}
+
+int AddFixtureLight(Point position, uint8_t radius, uint8_t intensity)
+{
+	const int lid = AddLight(position, radius);
+	if (lid == NO_LIGHT)
+		return NO_LIGHT;
+	Lights[lid].intensity = std::clamp<uint8_t>(intensity, 1, LightsMax);
+	Lights[lid].fixture = true;
+	return lid;
+}
+
+void ChangeLightRadiusAndIntensity(int i, uint8_t radius, uint8_t intensity)
+{
+	if (i == NO_LIGHT)
+		return;
+	Lights[i].intensity = std::clamp<uint8_t>(intensity, 1, LightsMax);
+	ChangeLightRadius(i, radius);
 }
 
 void AddUnLight(int i)
@@ -392,9 +416,9 @@ void ProcessLightList()
 			i--;
 			continue;
 		}
-		if (TileHasAny(light.position.tile, TileProperties::Solid))
+		if (!light.fixture && TileHasAny(light.position.tile, TileProperties::Solid))
 			continue; // Monster hidden in a wall, don't spoil the surprise
-		DoLighting(light.position.tile, light.radius, light.position.offset);
+		DoLighting(light.position.tile, light.radius, light.position.offset, light.intensity);
 	}
 
 	UpdateLighting = false;

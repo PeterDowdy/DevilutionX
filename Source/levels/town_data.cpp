@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "game_mode.hpp"
 #include "utils/log.hpp"
 
 namespace devilution {
@@ -44,11 +45,75 @@ void TownRegistry::RegisterTown(const TownConfig &config)
 		LogWarn("RegisterTown: overwriting town {} ({})", config.townId, existing->second.name);
 	TownConfig &town = towns.insert_or_assign(config.townId, config).first->second;
 	const auto added = additions.find(config.townId);
-	if (added != additions.end()) {
-		town.triggers.insert(town.triggers.end(), added->second.triggers.begin(), added->second.triggers.end());
-		town.entries.insert(town.entries.end(), added->second.entries.begin(), added->second.entries.end());
-	}
+	if (added != additions.end())
+		added->second.ApplyAdditions(town);
 	LogVerbose("Registered town {} ({})", config.townId, config.name);
+}
+
+void TownRegistry::Additions::ApplyAdditions(TownConfig &town) const
+{
+	town.triggers.insert(town.triggers.end(), triggers.begin(), triggers.end());
+	town.entries.insert(town.entries.end(), entries.begin(), entries.end());
+	// What changes the town's map needs the tileset it was made for: Diablo's Tristram (a Hellfire game's has pieces of its own)
+	if (town.townId == TristramTownId && gbIsHellfire)
+		return;
+	if (assets.has_value())
+		town.assets = *assets;
+	town.sectors.insert(town.sectors.end(), sectors.begin(), sectors.end());
+	town.questPieces.insert(town.questPieces.end(), questPieces.begin(), questPieces.end());
+	town.lights.insert(town.lights.end(), lights.begin(), lights.end());
+	town.decorations.insert(town.decorations.end(), decorations.begin(), decorations.end());
+	town.interiors.insert(town.interiors.end(), interiors.begin(), interiors.end());
+	if (automapPath.has_value()) {
+		town.automapPath = *automapPath;
+		town.automapOrigin = automapOrigin;
+	}
+}
+
+void TownRegistry::SetAssets(uint8_t townId, const TownAssets &assets)
+{
+	additions[townId].assets = assets;
+	if (const auto town = towns.find(townId); town != towns.end() && !(townId == TristramTownId && gbIsHellfire))
+		town->second.assets = assets;
+}
+
+void TownRegistry::AddSector(uint8_t townId, const TownSector &sector)
+{
+	additions[townId].sectors.push_back(sector);
+	if (const auto town = towns.find(townId); town != towns.end() && !(townId == TristramTownId && gbIsHellfire))
+		town->second.sectors.push_back(sector);
+}
+
+void TownRegistry::SetAutomap(uint8_t townId, std::string path, Point origin)
+{
+	Additions &added = additions[townId];
+	added.automapPath = path;
+	added.automapOrigin = origin;
+	if (const auto town = towns.find(townId); town != towns.end() && !(townId == TristramTownId && gbIsHellfire)) {
+		town->second.automapPath = std::move(path);
+		town->second.automapOrigin = origin;
+	}
+}
+
+void TownRegistry::AddInterior(uint8_t townId, const TownInterior &interior, const std::vector<TownLight> &lights,
+    const std::vector<TownDecoration> &decorations, const std::vector<TownQuestPiece> &questPieces)
+{
+	Additions &added = additions[townId];
+	added.interiors.push_back(interior);
+	added.lights.insert(added.lights.end(), lights.begin(), lights.end());
+	added.decorations.insert(added.decorations.end(), decorations.begin(), decorations.end());
+	added.questPieces.insert(added.questPieces.end(), questPieces.begin(), questPieces.end());
+	if (const auto town = towns.find(townId); town != towns.end() && !(townId == TristramTownId && gbIsHellfire)) {
+		town->second.interiors.push_back(interior);
+		town->second.lights.insert(town->second.lights.end(), lights.begin(), lights.end());
+		town->second.decorations.insert(town->second.decorations.end(), decorations.begin(), decorations.end());
+		town->second.questPieces.insert(town->second.questPieces.end(), questPieces.begin(), questPieces.end());
+	}
+}
+
+void TownRegistry::SetNpc(uint8_t townId, const TownNpc &npc)
+{
+	additions[townId].npcPlacements.push_back({ npc.role, npc.position, std::make_shared<const TownNpc>(npc) });
 }
 
 void TownRegistry::AddTrigger(uint8_t townId, const TownTrigger &trigger)
@@ -69,7 +134,7 @@ void TownRegistry::AddEntry(uint8_t townId, const TownEntryPoint &entry)
 
 void TownRegistry::PlaceNpc(uint8_t townId, std::string_view role, std::optional<Point> position)
 {
-	additions[townId].npcPlacements.push_back({ std::string(role), position });
+	additions[townId].npcPlacements.push_back({ std::string(role), position, nullptr });
 }
 
 const std::vector<TownNpcPlacement> &TownRegistry::GetNpcPlacements(uint8_t townId) const

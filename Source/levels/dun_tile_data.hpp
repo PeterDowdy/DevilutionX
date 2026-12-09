@@ -26,10 +26,10 @@
 namespace devilution {
 
 #define MAXTHEMES 50
-#define MAXTILES 1379
+#define MAXTILES 2048
 
 extern DVL_API_FOR_TEST uint8_t currlevel;
-extern bool setlevel;
+extern DVL_API_FOR_TEST bool setlevel;
 
 enum class DungeonFlag : uint8_t {
 	// clang-format off
@@ -209,5 +209,20 @@ constexpr bool IsTileLit(Point position)
 void ApplyLevelSOLDataFixes(dungeon_type type);
 std::expected<void, std::string> LoadLevelSOLData();
 void SetDungeonMicros(std::unique_ptr<std::byte[]> &dungeonCels, uint_fast8_t &microTileLen);
+
+struct TownAssets;
+
+// ---- Added pieces (TownAssets::added) ----
+
+/**
+ * @brief Once a town's .cel and .til are loaded (LoadLvlGFX): its added pieces' frames and megatiles after them, and their solidity into
+ * SOLData (loaded before); nothing when the town has none, or its own tileset isn't the one they count on (logged).
+ */
+void AppendTownAddedTiles(const TownAssets &assets, std::unique_ptr<std::byte[]> &cels, std::unique_ptr<MegaTile[]> &megaTiles, size_t megaTileCount);
+/** @brief The town's .min with its added pieces after its own (their frames moved after the town's), when they were added. */
+std::unique_ptr<uint16_t[]> AppendTownAddedMin(const TownAssets &assets, std::unique_ptr<uint16_t[]> min, size_t &words);
+bool AreTownAddedTilesLoaded();
+/** @brief The loaded town's megatiles, the added ones included (SIZE_MAX before any town was loaded). */
+size_t TownMegaTileCount();
 
 } // namespace devilution

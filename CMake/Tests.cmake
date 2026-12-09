@@ -60,6 +60,7 @@ set(standalone_tests
   data_file_test
   file_util_test
   format_int_test
+  hero_panels_test
   ini_test
   mod_identity_test
   palette_blending_test
@@ -168,6 +169,7 @@ target_link_dependencies(dun_render_benchmark
 )
 target_link_dependencies(file_util_test PRIVATE libdevilutionx_file_util app_fatal_for_testing)
 target_link_dependencies(format_int_test PRIVATE libdevilutionx_format_int language_for_testing)
+target_sources(hero_panels_test PRIVATE "${PROJECT_SOURCE_DIR}/Source/DiabloUI/hero/hero_panels.cpp")
 if(NOT USE_SDL1 AND NOT USE_SDL3)
   target_link_dependencies(hd_test PRIVATE libdevilutionx_clx_render libdevilutionx_primitive_render libdevilutionx_surface DevilutionX::SDL app_fatal_for_testing language_for_testing)
 endif()

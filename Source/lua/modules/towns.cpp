@@ -1,5 +1,6 @@
 #include "lua/modules/towns.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -111,6 +112,156 @@ std::optional<TownTrigger> ParseTownTrigger(const sol::table &t)
 	return tr;
 }
 
+std::optional<TownLight> ParseTownLight(const sol::table &t)
+{
+	sol::optional<int> lx = t["x"];
+	sol::optional<int> ly = t["y"];
+	sol::optional<int> radius = t["radius"];
+	if (!lx || !ly || !radius || !InDungeonBounds({ *lx, *ly }) || *radius < 1 || *radius > 15) {
+		LogError("registerTown: lights[] needs x, y on the map and radius 1..15");
+		return std::nullopt;
+	}
+	TownLight light;
+	light.position = { *lx, *ly };
+	light.radius = static_cast<uint8_t>(*radius);
+	if (sol::optional<int> intensity = t["intensity"])
+		light.intensity = static_cast<uint8_t>(std::clamp(*intensity, 1, 15));
+	const std::string flicker = t["flicker"].get_or<std::string>("none");
+	if (flicker == "fire")
+		light.flicker = TownLightFlicker::Fire;
+	else if (flicker == "candle")
+		light.flicker = TownLightFlicker::Candle;
+	else if (flicker != "none") {
+		LogError("registerTown: lights[].flicker '{}': expected none, candle or fire", flicker);
+		return std::nullopt;
+	}
+	if (sol::optional<std::string> name = t["quest"]) {
+		light.quest = ParseTownQuestName(*name);
+		if (!light.quest) {
+			LogError("registerTown: lights[].quest '{}' is not a known quest", *name);
+			return std::nullopt;
+		}
+	} else if (sol::optional<int> id = t["quest"]) {
+		light.quest = static_cast<int8_t>(*id);
+	}
+	return light;
+}
+
+std::optional<TownDecoration> ParseTownDecoration(const sol::table &t)
+{
+	sol::optional<int> dx = t["x"];
+	sol::optional<int> dy = t["y"];
+	sol::optional<std::string> sprite = t["sprite"];
+	sol::optional<int> width = t["width"];
+	if (!dx || !dy || !sprite || !width || !InDungeonBounds({ *dx, *dy }) || *width < 1 || *width > 1024) {
+		LogError("registerTown: decorations[] needs x, y on the map, sprite and width");
+		return std::nullopt;
+	}
+	TownDecoration decoration;
+	decoration.position = { *dx, *dy };
+	decoration.spritePath = *sprite;
+	decoration.width = static_cast<uint16_t>(*width);
+	decoration.delay = static_cast<uint8_t>(std::clamp(t["delay"].get_or(2), 1, 255));
+	decoration.offset = { t["offsetX"].get_or(0), t["offsetY"].get_or(0) };
+	decoration.lit = t["lit"].get_or(false);
+	return decoration;
+}
+
+void ParseTownAssets(const sol::table &t, TownAssets &assets)
+{
+	if (sol::optional<std::string> v = t["dungeonCel"])
+		assets.dungeonCelPath = *v;
+	if (sol::optional<std::string> v = t["megaTile"])
+		assets.megaTilePath = *v;
+	if (sol::optional<std::string> v = t["min"])
+		assets.pieceMinPath = *v;
+	if (sol::optional<std::string> v = t["specialCels"])
+		assets.specialCelsPath = *v;
+	if (sol::optional<std::string> v = t["sol"])
+		assets.solPath = *v;
+	if (sol::optional<std::string> v = t["palette"])
+		assets.palettePath = *v;
+	if (sol::optional<int> v = t["microTileLen"])
+		assets.microTileLen = static_cast<uint_fast8_t>(*v);
+	if (sol::optional<std::string> v = t["loadingScreen"])
+		assets.loadingScreenPath = *v;
+	if (sol::optional<std::string> v = t["hdTileset"])
+		assets.hdTileset = *v;
+	if (sol::optional<sol::table> added = t["added"]) {
+		TownAssets::Added a;
+		a.celPath = (*added)["cel"].get_or<std::string>("");
+		a.minPath = (*added)["min"].get_or<std::string>("");
+		a.solPath = (*added)["sol"].get_or<std::string>("");
+		a.tilPath = (*added)["til"].get_or<std::string>("");
+		a.firstPiece = static_cast<uint16_t>(std::clamp((*added)["firstPiece"].get_or(0), 0, 0xFFFF));
+		a.firstMegaTile = static_cast<uint16_t>(std::clamp((*added)["firstMegaTile"].get_or(0), 0, 0xFFFF));
+		if (a.celPath.empty() || a.minPath.empty() || a.solPath.empty() || a.tilPath.empty() || a.firstPiece == 0 || a.firstMegaTile == 0)
+			LogError("towns: assets.added needs cel, min, sol, til, firstPiece and firstMegaTile");
+		else
+			assets.added = std::move(a);
+	}
+}
+
+std::optional<TownQuestPiece> ParseTownQuestPiece(const sol::table &t)
+{
+	sol::optional<int> qx = t["x"];
+	sol::optional<int> qy = t["y"];
+	sol::optional<int> piece = t["piece"];
+	std::optional<int8_t> quest;
+	if (sol::optional<std::string> name = t["quest"])
+		quest = ParseTownQuestName(*name);
+	else if (sol::optional<int> id = t["quest"])
+		quest = static_cast<int8_t>(*id);
+	if (!qx || !qy || !piece || !quest) {
+		LogError("towns: questPieces[] needs x, y, piece and a known quest");
+		return std::nullopt;
+	}
+	return TownQuestPiece { { *qx, *qy }, static_cast<uint16_t>(*piece), *quest };
+}
+
+std::optional<TownNpc> ParseTownNpc(const sol::table &t)
+{
+	TownNpc npc;
+	sol::optional<std::string> role = t["role"];
+	if (!role.has_value() || !ParseTownerRole(*role).has_value()) {
+		LogError("towns: npcs[] has unknown or missing role '{}'", role.value_or(""));
+		return std::nullopt;
+	}
+	npc.role = *role;
+	sol::optional<int> nx = t["x"];
+	sol::optional<int> ny = t["y"];
+	npc.position = { nx.value_or(0), ny.value_or(0) };
+	if (sol::optional<std::string> v = t["name"])
+		npc.name = *v;
+	if (sol::optional<std::string> v = t["anim"])
+		npc.animPath = *v;
+	if (sol::optional<int> v = t["frames"])
+		npc.animFrames = static_cast<uint8_t>(*v);
+	if (sol::optional<int> v = t["delay"])
+		npc.animDelay = static_cast<int16_t>(*v);
+	if (sol::optional<sol::table> order = t["order"]) {
+		std::vector<uint8_t> frames;
+		for (const auto &f : *order)
+			frames.push_back(static_cast<uint8_t>(f.second.as<int>()));
+		npc.animOrder = std::move(frames);
+	}
+	if (sol::optional<sol::table> after = t["drawAfter"]) {
+		sol::optional<int> ax = (*after)["x"];
+		sol::optional<int> ay = (*after)["y"];
+		if (ax && ay)
+			npc.drawAfter = Point { *ax, *ay };
+		else
+			LogError("towns: npcs[].drawAfter needs x and y");
+	}
+	if (sol::optional<sol::table> gossip = t["gossip"]) {
+		std::vector<std::string> ids;
+		for (const auto &g : *gossip)
+			ids.push_back(g.second.as<std::string>());
+		npc.gossip = std::move(ids);
+	}
+	return npc;
+}
+
 std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 {
 	sol::optional<int> townId = config["townId"];
@@ -124,27 +275,8 @@ std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 	sol::optional<std::string> name = config["name"];
 	townConfig.name = name.value_or("Town");
 
-	if (sol::optional<sol::table> assets = config["assets"]) {
-		sol::table t = *assets;
-		if (sol::optional<std::string> v = t["dungeonCel"])
-			townConfig.assets.dungeonCelPath = *v;
-		if (sol::optional<std::string> v = t["megaTile"])
-			townConfig.assets.megaTilePath = *v;
-		if (sol::optional<std::string> v = t["min"])
-			townConfig.assets.pieceMinPath = *v;
-		if (sol::optional<std::string> v = t["specialCels"])
-			townConfig.assets.specialCelsPath = *v;
-		if (sol::optional<std::string> v = t["sol"])
-			townConfig.assets.solPath = *v;
-		if (sol::optional<std::string> v = t["palette"])
-			townConfig.assets.palettePath = *v;
-		if (sol::optional<int> v = t["microTileLen"])
-			townConfig.assets.microTileLen = static_cast<uint_fast8_t>(*v);
-		if (sol::optional<std::string> v = t["loadingScreen"])
-			townConfig.assets.loadingScreenPath = *v;
-		if (sol::optional<std::string> v = t["hdTileset"])
-			townConfig.assets.hdTileset = *v;
-	}
+	if (sol::optional<sol::table> assets = config["assets"])
+		ParseTownAssets(*assets, townConfig.assets);
 
 	if (sol::optional<sol::table> automap = config["automap"]) {
 		sol::optional<std::string> path = (*automap)["path"];
@@ -198,51 +330,41 @@ std::optional<uint8_t> LuaRegisterTown(const sol::table &config)
 
 	if (sol::optional<sol::table> questPieces = config["questPieces"]) {
 		for (const auto &kv : *questPieces) {
-			sol::table t = kv.second.as<sol::table>();
-			sol::optional<int> qx = t["x"];
-			sol::optional<int> qy = t["y"];
-			sol::optional<int> piece = t["piece"];
-			std::optional<int8_t> quest;
-			if (sol::optional<std::string> name = t["quest"])
-				quest = ParseTownQuestName(*name);
-			else if (sol::optional<int> id = t["quest"])
-				quest = static_cast<int8_t>(*id);
-			if (!qx || !qy || !piece || !quest) {
-				LogError("registerTown: questPieces[] needs x, y, piece and a known quest");
-				continue;
-			}
-			townConfig.questPieces.push_back({ { *qx, *qy }, static_cast<uint16_t>(*piece), *quest });
+			if (std::optional<TownQuestPiece> qp = ParseTownQuestPiece(kv.second.as<sol::table>()))
+				townConfig.questPieces.push_back(*qp);
+		}
+	}
+
+	if (sol::optional<int> ambient = config["ambient"]) {
+		if (*ambient < 0 || *ambient > 15)
+			LogError("registerTown: ambient must be 0 (fully lit) .. 15 (dark)");
+		else
+			townConfig.ambientLight = static_cast<uint8_t>(*ambient);
+	}
+	if (sol::optional<sol::table> tint = config["tint"]) {
+		const auto channel = [&](int i) { return static_cast<uint8_t>(std::clamp((*tint)[i].get_or(255), 0, 255)); };
+		townConfig.tint = std::array<uint8_t, 3> { channel(1), channel(2), channel(3) };
+	}
+	if (sol::optional<sol::table> lights = config["lights"]) {
+		for (const auto &kv : *lights) {
+			if (std::optional<TownLight> light = ParseTownLight(kv.second.as<sol::table>()))
+				townConfig.lights.push_back(*light);
+		}
+		if (!townConfig.lights.empty() && !townConfig.ambientLight)
+			LogWarn("registerTown: town {} has lights but no ambient: it is drawn fully lit and they show nothing", *townId);
+	}
+	if (sol::optional<sol::table> decorations = config["decorations"]) {
+		for (const auto &kv : *decorations) {
+			if (std::optional<TownDecoration> decoration = ParseTownDecoration(kv.second.as<sol::table>()))
+				townConfig.decorations.push_back(std::move(*decoration));
 		}
 	}
 
 	if (sol::optional<sol::table> npcs = config["npcs"]) {
+		townConfig.ownNpcs = true;
 		for (const auto &kv : *npcs) {
-			sol::table t = kv.second.as<sol::table>();
-			TownNpc npc;
-			sol::optional<std::string> role = t["role"];
-			if (!role.has_value() || !ParseTownerRole(*role).has_value()) {
-				LogError("registerTown: npcs[] has unknown or missing role '{}'", role.value_or(""));
-				continue;
-			}
-			npc.role = *role;
-			sol::optional<int> nx = t["x"];
-			sol::optional<int> ny = t["y"];
-			npc.position = { nx.value_or(0), ny.value_or(0) };
-			if (sol::optional<std::string> v = t["name"])
-				npc.name = *v;
-			if (sol::optional<std::string> v = t["anim"])
-				npc.animPath = *v;
-			if (sol::optional<int> v = t["frames"])
-				npc.animFrames = static_cast<uint8_t>(*v);
-			if (sol::optional<int> v = t["delay"])
-				npc.animDelay = static_cast<int16_t>(*v);
-			if (sol::optional<sol::table> gossip = t["gossip"]) {
-				std::vector<std::string> ids;
-				for (const auto &g : *gossip)
-					ids.push_back(g.second.as<std::string>());
-				npc.gossip = std::move(ids);
-			}
-			townConfig.npcs.push_back(std::move(npc));
+			if (std::optional<TownNpc> npc = ParseTownNpc(kv.second.as<sol::table>()))
+				townConfig.npcs.push_back(std::move(*npc));
 		}
 	}
 
@@ -342,6 +464,123 @@ bool LuaAddEntry(int townId, const sol::table &entry)
 	return true;
 }
 
+bool LuaSetNpc(int townId, const sol::table &npc)
+{
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId) {
+		LogError("towns.setNpc: town id {} is out of range", townId);
+		return false;
+	}
+	std::optional<TownNpc> parsed = ParseTownNpc(npc);
+	if (!parsed.has_value() || !InDungeonBounds(parsed->position)) {
+		LogError("towns.setNpc: needs a known role and x, y on the map");
+		return false;
+	}
+	GetTownRegistry().SetNpc(static_cast<uint8_t>(townId), *parsed);
+	return true;
+}
+
+bool LuaSetAssets(int townId, const sol::table &assets)
+{
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId) {
+		LogError("towns.setAssets: town id {} is out of range", townId);
+		return false;
+	}
+	// over the town's own (Tristram's defaults while Tristram isn't registered yet)
+	const uint8_t id = static_cast<uint8_t>(townId);
+	TownAssets parsed = GetTownRegistry().HasTown(id) ? GetTownRegistry().GetTown(id).assets : TownAssets {};
+	ParseTownAssets(assets, parsed);
+	GetTownRegistry().SetAssets(static_cast<uint8_t>(townId), parsed);
+	return true;
+}
+
+bool LuaAddSector(int townId, const sol::table &sector)
+{
+	sol::optional<std::string> path = sector["path"];
+	sol::optional<int> sx = sector["x"];
+	sol::optional<int> sy = sector["y"];
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId || !path || !sx || !sy || !InDungeonBounds({ *sx, *sy })) {
+		LogError("towns.addSector: needs a town id, path and x, y on the map");
+		return false;
+	}
+	GetTownRegistry().AddSector(static_cast<uint8_t>(townId), { *path, *sx, *sy, /*overlay=*/true });
+	return true;
+}
+
+bool LuaSetAutomap(int townId, const sol::table &automap)
+{
+	sol::optional<std::string> path = automap["path"];
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId || !path) {
+		LogError("towns.setAutomap: needs a town id and path");
+		return false;
+	}
+	GetTownRegistry().SetAutomap(static_cast<uint8_t>(townId), *path, { automap["x"].get_or(0), automap["y"].get_or(0) });
+	return true;
+}
+
+bool LuaAddInterior(int townId, const sol::table &config)
+{
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId) {
+		LogError("towns.addInterior: town id {} is out of range", townId);
+		return false;
+	}
+	TownInterior interior;
+	interior.name = config["name"].get_or<std::string>("");
+	if (sol::optional<sol::table> squares = config["squares"]) {
+		for (const auto &kv : *squares) {
+			sol::table r = kv.second.as<sol::table>();
+			sol::optional<int> x0 = r["x0"], y0 = r["y0"], x1 = r["x1"], y1 = r["y1"];
+			if (!x0 || !y0 || !x1 || !y1 || *x0 > *x1 || *y0 > *y1 || !InDungeonBounds({ *x0, *y0 }) || !InDungeonBounds({ *x1, *y1 })) {
+				LogError("towns.addInterior: squares[] needs x0 <= x1, y0 <= y1 on the map");
+				return false;
+			}
+			interior.squares.push_back({ { *x0, *y0 }, { *x1, *y1 } });
+		}
+	}
+	if (interior.squares.empty()) {
+		LogError("towns.addInterior: no squares");
+		return false;
+	}
+	if (sol::optional<sol::table> roof = config["roof"]) {
+		sol::optional<std::string> path = (*roof)["path"];
+		interior.roof = { path.value_or(""), (*roof)["x"].get_or(0), (*roof)["y"].get_or(0) };
+	}
+	interior.fadeMs = static_cast<uint16_t>(std::clamp(config["fade"].get_or(250), 0, 5000));
+	if (sol::optional<int> ambient = config["ambient"]) {
+		if (*ambient < 0 || *ambient > 15) {
+			LogError("towns.addInterior: ambient must be 0 (fully lit) .. 15 (dark)");
+			return false;
+		}
+		interior.ambientLight = static_cast<uint8_t>(*ambient);
+	}
+	if (sol::optional<sol::table> tint = config["tint"]) {
+		const auto channel = [&](int i) { return static_cast<uint8_t>(std::clamp((*tint)[i].get_or(255), 0, 255)); };
+		interior.tint = std::array<uint8_t, 3> { channel(1), channel(2), channel(3) };
+	}
+	std::vector<TownLight> lights;
+	if (sol::optional<sol::table> list = config["lights"]) {
+		for (const auto &kv : *list) {
+			if (std::optional<TownLight> light = ParseTownLight(kv.second.as<sol::table>()))
+				lights.push_back(*light);
+		}
+	}
+	std::vector<TownDecoration> decorations;
+	if (sol::optional<sol::table> list = config["decorations"]) {
+		for (const auto &kv : *list) {
+			if (std::optional<TownDecoration> decoration = ParseTownDecoration(kv.second.as<sol::table>()))
+				decorations.push_back(std::move(*decoration));
+		}
+	}
+	std::vector<TownQuestPiece> questPieces;
+	if (sol::optional<sol::table> list = config["questPieces"]) {
+		for (const auto &kv : *list) {
+			if (std::optional<TownQuestPiece> qp = ParseTownQuestPiece(kv.second.as<sol::table>()))
+				questPieces.push_back(*qp);
+		}
+	}
+	GetTownRegistry().AddInterior(static_cast<uint8_t>(townId), interior, lights, decorations, questPieces);
+	return true;
+}
+
 std::optional<uint8_t> LuaGetCurrentTown()
 {
 	return GetTownRegistry().GetCurrentTown();
@@ -388,9 +627,21 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "  for a sector's empty tiles (default 218); a town with its own tileset names a solid blank piece of its own.\n"
 	    "Optional questPieces: array of { x, y, piece, quest }: once the quest (\"butcher\", \"skeletonking\", \"warlord\",\n"
 	    "  \"lazarus\", \"diablo\", ... or a quest id) is done, square x, y gets that piece (0-based .min entry) when the town is built.\n"
+	    "Optional ambient: 0 (fully lit) .. 15 (dark): the town is lit as a dungeon level, its light where no light reaches this.\n"
+	    "  Without it the town is drawn fully lit (as Tristram) and lights are unused.\n"
+	    "Optional tint: { r, g, b }, the colour of the town's light (firelight), given to its squares as they get darker.\n"
+	    "Optional lights: array of { x, y, radius, intensity?, flicker?, quest? }: radius 1..15 (the hero's is 10), intensity 1..15\n"
+	    "  (15, the default: full light on its square), flicker \"none\", \"candle\" or \"fire\", quest: lit once that quest is done.\n"
+	    "Optional decorations: array of { x, y, sprite, width, delay?, offsetX?, offsetY?, lit? }: an animated CL2 (sprite = its path\n"
+	    "  without .cl2, width = its frames' width) drawn on square x, y after its pillar, a frame every delay game ticks (2),\n"
+	    "  offset from the pillar's bottom-left; lit = drawn through the square's light (default: fully lit, as a flame).\n"
 	    "Optional npcs: array of tables { role, x, y, name?, anim?, frames?, delay?, gossip? }.\n"
 	    "  role selects the behavior: smith, healer, deadguy, tavern, storyteller, drunk, witch, barmaid, boy, cow, farmer, girl, cowfarmer.\n"
 	    "  Omitted fields fall back to Tristram's data for that role. gossip is a list of speech ids such as \"TEXT_PEPIN2\".\n"
+	    "  anim, frames, delay: the NPC's sprite in this town (a CEL path such as \"towners\\\\twnf\\\\twnflean\", its frame count and\n"
+	    "  ticks per frame); also order: its frame sequence (0-based frames, as towners.tsv's animOrder). Also drawAfter = { x, y }: the\n"
+	    "  sprite is drawn when that later square is drawn (at the NPC's own place), so it can overlap what stands there, e.g. arms on a\n"
+	    "  counter; the sprite must leave out what that square hides.\n"
 	    "  A renamed NPC is addressed by its name in menus (\"Talk to ...\"). Without npcs, the default Tristram NPCs are used.",
 	    LuaRegisterTown);
 
@@ -413,6 +664,38 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	LuaSetDocFn(table, "addEntry", "(townId: integer, entry: table) -> boolean",
 	    "Adds an entry point (as in register's entries) to a town, Tristram (0) included; kept when the town is registered again.",
 	    LuaAddEntry);
+
+	LuaSetDocFn(table, "setNpc", "(townId: integer, npc: table) -> boolean",
+	    "Moves the NPC of npc.role in a town, Tristram (0) included, to npc.x, npc.y, with the optional fields of register's npcs\n"
+	    "(name, anim, frames, delay, order, drawAfter, gossip): e.g. Ogden leaning on the bar of a tavern built into Tristram.\n"
+	    "Kept when the town is registered again. In Tristram not in a Hellfire game (its map has no such building).",
+	    LuaSetNpc);
+
+	LuaSetDocFn(table, "setAssets", "(townId: integer, assets: table) -> boolean",
+	    "Replaces a registered town's tileset (register's assets keys; omitted keys keep the town's): for Tristram, a tileset\n"
+	    "made of Tristram's own pieces with new ones after them (pieces 0..1257 must stay as they are). Name hdTileset \"town\"\n"
+	    "so the HD pack's Tristram art stays in use. Kept when the town is registered again; not in a Hellfire game.",
+	    LuaSetAssets);
+
+	LuaSetDocFn(table, "addSector", "(townId: integer, sector: table) -> boolean",
+	    "Places a .dun { path, x, y } over a town's own sectors (Tristram included): its megatiles replace the squares it covers\n"
+	    "(an empty tile, 0, gets the town's emptyPiece). Kept when the town is registered again; in Tristram not in a Hellfire game.",
+	    LuaAddSector);
+
+	LuaSetDocFn(table, "setAutomap", "(townId: integer, automap: table) -> boolean",
+	    "Replaces a town's automap .dun { path, x, y } (as register's automap). Kept; in Tristram not in a Hellfire game.",
+	    LuaSetAutomap);
+
+	LuaSetDocFn(table, "addInterior", "(townId: integer, interior: table) -> boolean",
+	    "Adds a building's inside to a town (Tristram included): its squares are part of the town's map for every player, under a\n"
+	    "roof each player's own view takes away while that player's hero is inside (render only: nothing is saved or sent).\n"
+	    "squares: array of { x0, y0, x1, y1 } (inclusive) - the inside. roof: { path, x, y } - a .dun of the town's megatiles\n"
+	    "giving each square its closed building piece (seen from outside, drawn fully lit). fade: milliseconds the roof takes to\n"
+	    "open or close (250). From outside, nothing standing on the squares is drawn or can be clicked (players, NPCs, items).\n"
+	    "ambient: 0..15, the inside's own light where no light reaches (the town around stays as it is); tint = { r, g, b }: the\n"
+	    "colour of its light, given to its squares as they get darker (firelight); lights, decorations, questPieces: as register's,\n"
+	    "added to the town's. Kept when the town is registered again; in Tristram not in a Hellfire game.",
+	    LuaAddInterior);
 
 	LuaSetDocFn(table, "current", "() -> integer|nil",
 	    "Returns the current town id, or nil if none is set.",
