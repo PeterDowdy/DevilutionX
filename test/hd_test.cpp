@@ -2939,7 +2939,7 @@ std::vector<uint8_t> SpriteOf(uint8_t index)
  * ``light`` (one of the game's light tables: ClxDrawBlendedTRN), or plainly (ClxDrawBlended). paletteTransparencyLookup gives Blend for the
  * pair. Returns the HD frame (scale 2); the PalSurface comes back in ``palOut``.
  */
-SDL_Surface *DrawBlendedSprites(const std::string &name, const uint8_t *light, int width, SDL_Surface **palOut)
+SDL_Surface *DrawBlendedSprites(const std::string &name, const uint8_t *light, int width, SDL_Surface **palOut, uint8_t alpha = 0)
 {
 	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
 	const fs::path dump = pack / "dump";
@@ -2979,10 +2979,14 @@ SDL_Surface *DrawBlendedSprites(const std::string &name, const uint8_t *light, i
 	hd::RegisterSpriteList(name + "\\Back.CL2", 0, ClxSpriteList { back.data() });
 	hd::RegisterSpriteList(name + "\\Front.CL2", 0, ClxSpriteList { over.data() });
 	ClxDraw(out, { 4, 4 }, ClxSpriteList { back.data() }[0]);
-	if (light != nullptr)
-		ClxDrawBlendedTRN(out, { 4, 4 }, ClxSpriteList { over.data() }[0], light);
-	else
-		ClxDrawBlended(out, { 4, 4 }, ClxSpriteList { over.data() }[0]);
+	{
+		std::optional<hd::BlendAlphaScope> share;
+		if (alpha != 0) share.emplace(alpha);
+		if (light != nullptr)
+			ClxDrawBlendedTRN(out, { 4, 4 }, ClxSpriteList { over.data() }[0], light);
+		else
+			ClxDrawBlended(out, { 4, 4 }, ClxSpriteList { over.data() }[0]);
+	}
 	hd::Present(nullptr, pal);
 	SDL_Surface *frame = LoadFrame(dump);
 	paletteTransparencyLookup[Other][front] = saved[0];
@@ -2991,6 +2995,19 @@ SDL_Surface *DrawBlendedSprites(const std::string &name, const uint8_t *light, i
 	fs::remove_all(pack);
 	*palOut = pal;
 	return frame;
+}
+
+TEST(HdTest, ABlendAlphaScopeGivesTheSeeThroughArtItsShareInTheHdFrame)
+{
+	// a fading roof (town interiors): the 8-bit frame keeps the game's half blend, the HD frame shows the art's own share over what is behind
+	SDL_Surface *pal = nullptr;
+	SDL_Surface *frame = DrawBlendedSprites("blendalpha", nullptr, 26, &pal, 64);
+	ASSERT_NE(frame, nullptr);
+	EXPECT_EQ(static_cast<uint8_t *>(pal->pixels)[2 * pal->pitch + 5], Blend) << "the game's own picture is the half blend";
+	const auto mix = [](uint8_t a, uint8_t b) { return static_cast<uint8_t>((a * 64 + b * (255 - 64) + 127) / 255); };
+	ExpectColor(At(frame, 8, 2), mix(FrontArt.r, BackArt.r), mix(FrontArt.g, BackArt.g), mix(FrontArt.b, BackArt.b), "a quarter of the front art");
+	SDL_FreeSurface(frame);
+	SDL_FreeSurface(pal);
 }
 
 TEST(HdTest, ABlendedSpriteIsDrawnHalfOverWhatIsBehindItInTrueColour)
