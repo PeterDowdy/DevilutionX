@@ -48,9 +48,6 @@ protected:
 		if (IsSkipped()) return; // (no game data: UITest skipped the test, and there is no player to set up)
 
 		SetRndSeed(42);
-
-		// Enable the visual store UI for these tests.
-		GetOptions().Gameplay.storeUi.SetValue(StoreUi::VisualGrid);
 	}
 
 	void TearDown() override

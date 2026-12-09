@@ -20,6 +20,8 @@
  *                                                    it plays the light armour's death: `keep` leaves the armour on (as a duel's death does)
  *   shot <name>                                      dump <name>.json (the camera) and hd-/low-/ids-<name>.png
  *   mem <label>                                      log what the HD images take (hd::Memory) and the process's resident memory (VmRSS, VmHWM)
+ *   decode <sync|async>                              sync: the draws load the HD art they show, so a shot never shows a 1997 sprite while
+ *                                                    its art loads in the background (the game's own way, async, is the default)
  *   quit
  *
  * Every tick the level is fully lit, monsters are gone and the player is not drawn (unless `dim` and `hero` say otherwise).

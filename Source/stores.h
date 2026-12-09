@@ -44,23 +44,15 @@ constexpr int NumStoreLines = 104;
 enum class TalkID : uint8_t {
 	None,
 	Smith,
-	SmithBuy,
-	SmithSell,
-	SmithRepair,
 	Witch,
-	WitchBuy,
-	WitchSell,
 	WitchRecharge,
 	NoMoney,
 	NoRoom,
 	Confirm,
 	Boy,
-	BoyBuy,
 	Healer,
 	Storyteller,
-	HealerBuy,
 	StorytellerIdentify,
-	SmithPremiumBuy,
 	Gossip,
 	StorytellerIdentifyShow,
 	Tavern,
@@ -123,7 +115,7 @@ extern DVL_API_FOR_TEST std::vector<std::pair<std::string, std::vector<TownerDia
  * @brief Returns the towner short name for a top-level TalkID, or nullptr if not a towner store.
  *
  * Only maps top-level store entries (Smith, Witch, Boy, Healer, Storyteller, Tavern, Drunk, Barmaid).
- * Sub-pages (SmithBuy, WitchSell, etc.) return nullptr.
+ * Sub-pages (WitchRecharge, Gossip, etc.) return nullptr.
  */
 const char *TownerNameForTalkID(TalkID s);
 
@@ -156,8 +148,6 @@ void RegisterTownerDialogOption(std::string_view townerName,
  */
 void ClearTownerDialogOptions();
 
-void AddStoreHoldRepair(Item *itm, int8_t i);
-
 /** Clears premium items sold by Griswold and Wirt. */
 void InitStores();
 
@@ -166,7 +156,7 @@ void SetupTownStores();
 
 void FreeStoreMem();
 
-void PrintSString(const Surface &out, int margin, int line, std::string_view text, UiFlags flags, int price = 0, int cursId = -1, bool cursIndent = false);
+void PrintSString(const Surface &out, int margin, int line, std::string_view text, UiFlags flags, int price = 0);
 void DrawSLine(const Surface &out, int sy);
 void DrawSTextHelp();
 void ClearSText(int s, int e);

@@ -164,8 +164,6 @@ struct STextStruct {
 	Type type;
 	uint8_t _sx;
 	uint8_t _syoff;
-	int cursId;
-	bool cursIndent;
 
 	[[nodiscard]] bool isDivider() const
 	{
@@ -298,8 +296,6 @@ void AddSLine(size_t y)
 	TextLine[y].text.clear();
 	TextLine[y].text.shrink_to_fit();
 	TextLine[y].type = STextStruct::Divider;
-	TextLine[y].cursId = -1;
-	TextLine[y].cursIndent = false;
 }
 
 void AddSTextVal(size_t y, int val)
@@ -307,7 +303,7 @@ void AddSTextVal(size_t y, int val)
 	TextLine[y]._sval = val;
 }
 
-void AddSText(uint8_t x, size_t y, std::string_view text, UiFlags flags, bool sel, int cursId = -1, bool cursIndent = false)
+void AddSText(uint8_t x, size_t y, std::string_view text, UiFlags flags, bool sel)
 {
 	TextLine[y]._sx = x;
 	TextLine[y]._syoff = 0;
@@ -315,8 +311,6 @@ void AddSText(uint8_t x, size_t y, std::string_view text, UiFlags flags, bool se
 	TextLine[y].text.append(text);
 	TextLine[y].flags = flags;
 	TextLine[y].type = sel ? STextStruct::Selectable : STextStruct::Label;
-	TextLine[y].cursId = cursId;
-	TextLine[y].cursIndent = cursIndent;
 }
 
 /** A row of a top-level towner menu. */
@@ -377,7 +371,7 @@ void AddItemListBackButton(bool selectable = false)
 	}
 }
 
-void PrintStoreItem(const Item &item, int l, UiFlags flags, bool cursIndent = false)
+void PrintStoreItem(const Item &item, int l, UiFlags flags)
 {
 	std::string productLine;
 
@@ -399,7 +393,7 @@ void PrintStoreItem(const Item &item, int l, UiFlags flags, bool cursIndent = fa
 		productLine.append(FormatRuntime(_("Charges: {:d}/{:d}"), item._iCharges, item._iMaxCharges));
 	}
 	if (!productLine.empty()) {
-		AddSText(40, l, productLine, flags, false, -1, cursIndent);
+		AddSText(40, l, productLine, flags, false);
 		l++;
 		productLine.clear();
 	}
@@ -430,7 +424,7 @@ void PrintStoreItem(const Item &item, int l, UiFlags flags, bool cursIndent = fa
 		if (dex != 0)
 			productLine.append(FormatRuntime(_(" {:d} Dex"), dex));
 	}
-	AddSText(40, l++, productLine, flags, false, -1, cursIndent);
+	AddSText(40, l++, productLine, flags, false);
 }
 
 void ScrollVendorStore(std::span<Item> itemData, int storeLimit, int idx, int selling = true)
@@ -441,9 +435,9 @@ void ScrollVendorStore(std::span<Item> itemData, int storeLimit, int idx, int se
 	for (int l = 5; l < 20 && idx < storeLimit; l += 4) {
 		const Item &item = itemData[idx];
 		const UiFlags itemColor = item.getTextColorWithStatCheck();
-		AddSText(20, l, item.getName(), itemColor, true, item._iCurs, true);
+		AddSText(20, l, item.getName(), itemColor, true);
 		AddSTextVal(l, item._iIdentified ? item._iIvalue : item._ivalue);
-		PrintStoreItem(item, l + 1, itemColor, true);
+		PrintStoreItem(item, l + 1, itemColor);
 		NextScrollPos = l;
 		idx++;
 	}
@@ -463,23 +457,10 @@ void StartSmith()
 	AddSText(0, 3, _("Blacksmith's shop"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 7, _("Would you like to:"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddTalkMenuEntry(10, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_SMITH)));
-	if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
-		AddMenuEntry(12, _("Trade / Repair"));
-		AddMenuEntry(14, _("Leave the shop"));
-	} else {
-		AddMenuEntry(12, _("Buy basic items"));
-		AddMenuEntry(14, _("Buy premium items"));
-		AddMenuEntry(16, _("Sell items"));
-		AddMenuEntry(18, _("Repair items"));
-		AddMenuEntry(20, _("Leave the shop"));
-	}
+	AddMenuEntry(12, _("Trade / Repair"));
+	AddMenuEntry(14, _("Leave the shop"));
 	AddSLine(5);
 	CurrentItemIndex = 20;
-}
-
-void ScrollSmithBuy(int idx)
-{
-	ScrollVendorStore(SmithItems, static_cast<int>(SmithItems.size()), idx);
 }
 
 uint32_t TotalPlayerGold()
@@ -487,230 +468,9 @@ uint32_t TotalPlayerGold()
 	return MyPlayer->_pGold + Stash.gold;
 }
 
-void StartSmithBuy()
-{
-	IsTextFullSize = true;
-	HasScrollbar = true;
-	ScrollPos = 0;
-
-	RenderGold = true;
-	AddSText(20, 1, _("I have these items for sale:"), UiFlags::ColorWhitegold, false);
-	AddSLine(3);
-	ScrollSmithBuy(ScrollPos);
-	AddItemListBackButton();
-
-	CurrentItemIndex = 0;
-	for (Item &item : SmithItems) {
-		item._iStatFlag = MyPlayer->CanUseItem(item);
-		CurrentItemIndex++;
-	}
-
-	NumTextLines = std::max(CurrentItemIndex - 4, 0);
-}
-
-void ScrollSmithPremiumBuy(int boughtitems)
-{
-	int idx = 0;
-	for (; boughtitems != 0; idx++) {
-		if (!PremiumItems[idx].isEmpty())
-			boughtitems--;
-	}
-
-	ScrollVendorStore(PremiumItems, static_cast<int>(PremiumItems.size()), idx);
-}
-
-bool StartSmithPremiumBuy()
-{
-	CurrentItemIndex = 0;
-	for (Item &item : PremiumItems) {
-		item._iStatFlag = MyPlayer->CanUseItem(item);
-		CurrentItemIndex++;
-	}
-	if (CurrentItemIndex == 0) {
-		StartStore(TalkID::Smith);
-		CurrentTextLine = 14;
-		return false;
-	}
-
-	IsTextFullSize = true;
-	HasScrollbar = true;
-	ScrollPos = 0;
-
-	RenderGold = true;
-	AddSText(20, 1, _("I have these premium items for sale:"), UiFlags::ColorWhitegold, false);
-	AddSLine(3);
-	AddItemListBackButton();
-
-	NumTextLines = std::max(CurrentItemIndex - 4, 0);
-
-	ScrollSmithPremiumBuy(ScrollPos);
-
-	return true;
-}
-
-bool SmithSellOk(int i)
-{
-	const Item *pI;
-
-	if (i >= 0) {
-		pI = &MyPlayer->InvList[i];
-	} else {
-		pI = &MyPlayer->SpdList[-(i + 1)];
-	}
-
-	return SmithWillBuy(*pI);
-}
-
 void ScrollSmithSell(int idx)
 {
 	ScrollVendorStore(PlayerItems, CurrentItemIndex, idx, false);
-}
-
-void StartSmithSell()
-{
-	IsTextFullSize = true;
-	bool sellOk = false;
-	CurrentItemIndex = 0;
-
-	for (auto &item : PlayerItems) {
-		item.clear();
-	}
-
-	const Player &myPlayer = *MyPlayer;
-
-	for (int8_t i = 0; i < myPlayer._pNumInv; i++) {
-		if (CurrentItemIndex >= 48)
-			break;
-		if (SmithSellOk(i)) {
-			sellOk = true;
-			PlayerItems[CurrentItemIndex] = myPlayer.InvList[i];
-
-			if (PlayerItems[CurrentItemIndex]._iMagical != ITEM_QUALITY_NORMAL && PlayerItems[CurrentItemIndex]._iIdentified)
-				PlayerItems[CurrentItemIndex]._ivalue = PlayerItems[CurrentItemIndex]._iIvalue;
-
-			PlayerItems[CurrentItemIndex]._ivalue = std::max(PlayerItems[CurrentItemIndex]._ivalue / 4, 1);
-			PlayerItems[CurrentItemIndex]._iIvalue = PlayerItems[CurrentItemIndex]._ivalue;
-			PlayerItemIndexes[CurrentItemIndex] = i;
-			CurrentItemIndex++;
-		}
-	}
-
-	for (int i = 0; i < MaxBeltItems; i++) {
-		if (CurrentItemIndex >= 48)
-			break;
-		if (SmithSellOk(-(i + 1))) {
-			sellOk = true;
-			PlayerItems[CurrentItemIndex] = myPlayer.SpdList[i];
-
-			if (PlayerItems[CurrentItemIndex]._iMagical != ITEM_QUALITY_NORMAL && PlayerItems[CurrentItemIndex]._iIdentified)
-				PlayerItems[CurrentItemIndex]._ivalue = PlayerItems[CurrentItemIndex]._iIvalue;
-
-			PlayerItems[CurrentItemIndex]._ivalue = std::max(PlayerItems[CurrentItemIndex]._ivalue / 4, 1);
-			PlayerItems[CurrentItemIndex]._iIvalue = PlayerItems[CurrentItemIndex]._ivalue;
-			PlayerItemIndexes[CurrentItemIndex] = -(i + 1);
-			CurrentItemIndex++;
-		}
-	}
-
-	if (!sellOk) {
-		HasScrollbar = false;
-
-		RenderGold = true;
-		AddSText(20, 1, _("You have nothing I want."), UiFlags::ColorWhitegold, false);
-		AddSLine(3);
-		AddItemListBackButton(/*selectable=*/true);
-		return;
-	}
-
-	HasScrollbar = true;
-	ScrollPos = 0;
-	NumTextLines = myPlayer._pNumInv;
-
-	RenderGold = true;
-	AddSText(20, 1, _("Which item is for sale?"), UiFlags::ColorWhitegold, false);
-	AddSLine(3);
-	ScrollSmithSell(ScrollPos);
-	AddItemListBackButton();
-}
-
-bool SmithRepairOk(int i)
-{
-	const Player &myPlayer = *MyPlayer;
-	const Item &item = myPlayer.InvList[i];
-
-	if (item.isEmpty())
-		return false;
-	if (item._itype == ItemType::Misc)
-		return false;
-	if (item._itype == ItemType::Gold)
-		return false;
-	if (item._iDurability == item._iMaxDur)
-		return false;
-	if (item._iMaxDur == DUR_INDESTRUCTIBLE)
-		return false;
-
-	return true;
-}
-
-void StartSmithRepair()
-{
-	IsTextFullSize = true;
-	CurrentItemIndex = 0;
-
-	for (auto &item : PlayerItems) {
-		item.clear();
-	}
-
-	Player &myPlayer = *MyPlayer;
-
-	auto &helmet = myPlayer.InvBody[INVLOC_HEAD];
-	if (!helmet.isEmpty() && helmet._iDurability != helmet._iMaxDur) {
-		AddStoreHoldRepair(&helmet, -1);
-	}
-
-	auto &armor = myPlayer.InvBody[INVLOC_CHEST];
-	if (!armor.isEmpty() && armor._iDurability != armor._iMaxDur) {
-		AddStoreHoldRepair(&armor, -2);
-	}
-
-	auto &leftHand = myPlayer.InvBody[INVLOC_HAND_LEFT];
-	if (!leftHand.isEmpty() && leftHand._iDurability != leftHand._iMaxDur) {
-		AddStoreHoldRepair(&leftHand, -3);
-	}
-
-	auto &rightHand = myPlayer.InvBody[INVLOC_HAND_RIGHT];
-	if (!rightHand.isEmpty() && rightHand._iDurability != rightHand._iMaxDur) {
-		AddStoreHoldRepair(&rightHand, -4);
-	}
-
-	for (int i = 0; i < myPlayer._pNumInv; i++) {
-		if (CurrentItemIndex >= 48)
-			break;
-		if (SmithRepairOk(i)) {
-			AddStoreHoldRepair(&myPlayer.InvList[i], i);
-		}
-	}
-
-	if (CurrentItemIndex == 0) {
-		HasScrollbar = false;
-
-		RenderGold = true;
-		AddSText(20, 1, _("You have nothing to repair."), UiFlags::ColorWhitegold, false);
-		AddSLine(3);
-		AddItemListBackButton(/*selectable=*/true);
-		return;
-	}
-
-	HasScrollbar = true;
-	ScrollPos = 0;
-	NumTextLines = myPlayer._pNumInv;
-
-	RenderGold = true;
-	AddSText(20, 1, _("Repair which item?"), UiFlags::ColorWhitegold, false);
-	AddSLine(3);
-
-	ScrollSmithSell(ScrollPos);
-	AddItemListBackButton();
 }
 
 void StartWitch()
@@ -720,143 +480,12 @@ void StartWitch()
 	AddSText(0, 2, _("Witch's shack"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 9, _("Would you like to:"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddTalkMenuEntry(12, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_WITCH)));
-	if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
-		AddMenuEntry(14, _("Buy / Sell"));
-		AddMenuEntry(16, _("Recharge staves"));
-		AddMenuEntry(18, _("Leave the shack"));
-		AddSLine(4);
-	} else {
-		AddMenuEntry(14, _("Buy items"));
-		AddMenuEntry(16, _("Sell items"));
-		AddMenuEntry(18, _("Recharge staves"));
-		AddMenuEntry(20, _("Leave the shack"));
-		AddSLine(5);
-	}
+	AddMenuEntry(14, _("Buy / Sell"));
+	AddMenuEntry(16, _("Recharge staves"));
+	AddMenuEntry(18, _("Leave the shack"));
+	AddSLine(4);
 
 	CurrentItemIndex = 20;
-}
-
-void ScrollWitchBuy(int idx)
-{
-	ScrollVendorStore(WitchItems, static_cast<int>(WitchItems.size()), idx);
-}
-
-void WitchBookLevel(Item &bookItem)
-{
-	if (bookItem._iMiscId != IMISC_BOOK)
-		return;
-	bookItem._iMinMag = GetSpellData(bookItem._iSpell).minInt;
-	uint8_t spellLevel = MyPlayer->_pSplLvl[static_cast<int8_t>(bookItem._iSpell)];
-	while (spellLevel > 0) {
-		bookItem._iMinMag += 20 * bookItem._iMinMag / 100;
-		spellLevel--;
-		if (bookItem._iMinMag + 20 * bookItem._iMinMag / 100 > 255) {
-			bookItem._iMinMag = 255;
-			spellLevel = 0;
-		}
-	}
-}
-
-void StartWitchBuy()
-{
-	IsTextFullSize = true;
-	HasScrollbar = true;
-	ScrollPos = 0;
-	NumTextLines = 20;
-
-	RenderGold = true;
-	AddSText(20, 1, _("I have these items for sale:"), UiFlags::ColorWhitegold, false);
-	AddSLine(3);
-	ScrollWitchBuy(ScrollPos);
-	AddItemListBackButton();
-
-	CurrentItemIndex = 0;
-	for (Item &item : WitchItems) {
-		WitchBookLevel(item);
-		item._iStatFlag = MyPlayer->CanUseItem(item);
-		CurrentItemIndex++;
-	}
-	NumTextLines = std::max(CurrentItemIndex - 4, 0);
-}
-
-bool WitchSellOk(int i)
-{
-	const Item *pI;
-
-	if (i >= 0)
-		pI = &MyPlayer->InvList[i];
-	else
-		pI = &MyPlayer->SpdList[-(i + 1)];
-
-	return WitchWillBuy(*pI);
-}
-
-void StartWitchSell()
-{
-	IsTextFullSize = true;
-	bool sellok = false;
-	CurrentItemIndex = 0;
-
-	for (auto &item : PlayerItems) {
-		item.clear();
-	}
-
-	const Player &myPlayer = *MyPlayer;
-
-	for (int i = 0; i < myPlayer._pNumInv; i++) {
-		if (CurrentItemIndex >= 48)
-			break;
-		if (WitchSellOk(i)) {
-			sellok = true;
-			PlayerItems[CurrentItemIndex] = myPlayer.InvList[i];
-
-			if (PlayerItems[CurrentItemIndex]._iMagical != ITEM_QUALITY_NORMAL && PlayerItems[CurrentItemIndex]._iIdentified)
-				PlayerItems[CurrentItemIndex]._ivalue = PlayerItems[CurrentItemIndex]._iIvalue;
-
-			PlayerItems[CurrentItemIndex]._ivalue = std::max(PlayerItems[CurrentItemIndex]._ivalue / 4, 1);
-			PlayerItems[CurrentItemIndex]._iIvalue = PlayerItems[CurrentItemIndex]._ivalue;
-			PlayerItemIndexes[CurrentItemIndex] = i;
-			CurrentItemIndex++;
-		}
-	}
-
-	for (int i = 0; i < MaxBeltItems; i++) {
-		if (CurrentItemIndex >= 48)
-			break;
-		if (!myPlayer.SpdList[i].isEmpty() && WitchSellOk(-(i + 1))) {
-			sellok = true;
-			PlayerItems[CurrentItemIndex] = myPlayer.SpdList[i];
-
-			if (PlayerItems[CurrentItemIndex]._iMagical != ITEM_QUALITY_NORMAL && PlayerItems[CurrentItemIndex]._iIdentified)
-				PlayerItems[CurrentItemIndex]._ivalue = PlayerItems[CurrentItemIndex]._iIvalue;
-
-			PlayerItems[CurrentItemIndex]._ivalue = std::max(PlayerItems[CurrentItemIndex]._ivalue / 4, 1);
-			PlayerItems[CurrentItemIndex]._iIvalue = PlayerItems[CurrentItemIndex]._ivalue;
-			PlayerItemIndexes[CurrentItemIndex] = -(i + 1);
-			CurrentItemIndex++;
-		}
-	}
-
-	if (!sellok) {
-		HasScrollbar = false;
-
-		RenderGold = true;
-		AddSText(20, 1, _("You have nothing I want."), UiFlags::ColorWhitegold, false);
-
-		AddSLine(3);
-		AddItemListBackButton(/*selectable=*/true);
-		return;
-	}
-
-	HasScrollbar = true;
-	ScrollPos = 0;
-	NumTextLines = myPlayer._pNumInv;
-
-	RenderGold = true;
-	AddSText(20, 1, _("Which item is for sale?"), UiFlags::ColorWhitegold, false);
-	AddSLine(3);
-	ScrollSmithSell(ScrollPos);
-	AddItemListBackButton();
 }
 
 bool WitchRechargeOk(int i)
@@ -964,27 +593,11 @@ void StoreConfirm(Item &item)
 	std::string_view prompt;
 
 	switch (OldActiveStore) {
-	case TalkID::BoyBuy:
-		prompt = _("Do we have a deal?");
-		break;
 	case TalkID::StorytellerIdentify:
 		prompt = _("Are you sure you want to identify this item?");
 		break;
-	case TalkID::HealerBuy:
-	case TalkID::SmithPremiumBuy:
-	case TalkID::WitchBuy:
-	case TalkID::SmithBuy:
-		prompt = _("Are you sure you want to buy this item?");
-		break;
 	case TalkID::WitchRecharge:
 		prompt = _("Are you sure you want to recharge this item?");
-		break;
-	case TalkID::SmithSell:
-	case TalkID::WitchSell:
-		prompt = _("Are you sure you want to sell this item?");
-		break;
-	case TalkID::SmithRepair:
-		prompt = _("Are you sure you want to repair this item?");
 		break;
 	default:
 		app_fatal(StrCat("Unknown store dialog ", static_cast<int>(OldActiveStore)));
@@ -1013,34 +626,6 @@ void StartBoy()
 	}
 }
 
-void SStartBoyBuy()
-{
-	IsTextFullSize = true;
-	HasScrollbar = false;
-
-	RenderGold = true;
-	AddSText(20, 1, _("I have this item for sale:"), UiFlags::ColorWhitegold, false);
-	AddSLine(3);
-
-	BoyItem._iStatFlag = MyPlayer->CanUseItem(BoyItem);
-	const UiFlags itemColor = BoyItem.getTextColorWithStatCheck();
-	AddSText(20, 10, BoyItem.getName(), itemColor, true, BoyItem._iCurs, true);
-	if (gbIsHellfire)
-		AddSTextVal(10, BoyItem._iIvalue - (BoyItem._iIvalue / 4));
-	else
-		AddSTextVal(10, BoyItem._iIvalue + (BoyItem._iIvalue / 2));
-	PrintStoreItem(BoyItem, 11, itemColor, true);
-
-	{
-		// Add a Leave button. Unlike the other item list back buttons,
-		// this one has different text and different layout in LargerSmallFont locales.
-		const int line = BackButtonLine();
-		AddSLine(line - 1);
-		AddSText(0, line, _("Leave"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-		TextLine[line]._syoff = 6;
-	}
-}
-
 void HealPlayer()
 {
 	Player &myPlayer = *MyPlayer;
@@ -1066,33 +651,6 @@ void StartHealer()
 	AddMenuEntry(18, _("Leave Healer's home"));
 	AddSLine(5);
 	CurrentItemIndex = 20;
-}
-
-void ScrollHealerBuy(int idx)
-{
-	ScrollVendorStore(HealerItems, static_cast<int>(HealerItems.size()), idx);
-}
-
-void StartHealerBuy()
-{
-	IsTextFullSize = true;
-	HasScrollbar = true;
-	ScrollPos = 0;
-
-	RenderGold = true;
-	AddSText(20, 1, _("I have these items for sale:"), UiFlags::ColorWhitegold, false);
-	AddSLine(3);
-
-	ScrollHealerBuy(ScrollPos);
-	AddItemListBackButton();
-
-	CurrentItemIndex = 0;
-	for (Item &item : HealerItems) {
-		item._iStatFlag = MyPlayer->CanUseItem(item);
-		CurrentItemIndex++;
-	}
-
-	NumTextLines = std::max(CurrentItemIndex - 4, 0);
 }
 
 void StartStoryteller()
@@ -1310,25 +868,6 @@ void StartDrunk()
 
 void SmithEnter()
 {
-	if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
-		switch (CurrentTextLine) {
-		case 10:
-			TownerId = TOWN_SMITH;
-			OldTextLine = 10;
-			OldActiveStore = TalkID::Smith;
-			StartStore(TalkID::Gossip);
-			break;
-		case 12:
-			ActiveStore = TalkID::None;
-			OpenVisualStore(VisualStoreVendor::Smith);
-			break;
-		case 14:
-			ActiveStore = TalkID::None;
-			break;
-		}
-		return;
-	}
-
 	switch (CurrentTextLine) {
 	case 10:
 		TownerId = TOWN_SMITH;
@@ -1337,247 +876,17 @@ void SmithEnter()
 		StartStore(TalkID::Gossip);
 		break;
 	case 12:
-		StartStore(TalkID::SmithBuy);
+		ActiveStore = TalkID::None;
+		OpenVisualStore(VisualStoreVendor::Smith);
 		break;
 	case 14:
-		StartStore(TalkID::SmithPremiumBuy);
-		break;
-	case 16:
-		StartStore(TalkID::SmithSell);
-		break;
-	case 18:
-		StartStore(TalkID::SmithRepair);
-		break;
-	case 20:
 		ActiveStore = TalkID::None;
 		break;
 	}
 }
 
-/**
- * @brief Purchases an item from the smith.
- */
-void SmithBuyItem(Item &item)
-{
-	TakePlrsMoney(item._iIvalue);
-	if (item._iMagical == ITEM_QUALITY_NORMAL)
-		item._iIdentified = false;
-	StoreAutoPlace(item, true);
-	int idx = OldScrollPos + ((OldTextLine - PreviousScrollPos) / 4);
-	SmithItems.erase(SmithItems.begin() + idx);
-	CalcPlrInv(*MyPlayer, true);
-}
-
-void SmithBuyEnter()
-{
-	if (CurrentTextLine == BackButtonLine()) {
-		StartStore(TalkID::Smith);
-		CurrentTextLine = 12;
-		return;
-	}
-
-	OldTextLine = CurrentTextLine;
-	OldScrollPos = ScrollPos;
-	OldActiveStore = TalkID::SmithBuy;
-
-	const int idx = ScrollPos + ((CurrentTextLine - PreviousScrollPos) / 4);
-	if (!PlayerCanAfford(SmithItems[idx]._iIvalue)) {
-		StartStore(TalkID::NoMoney);
-		return;
-	}
-
-	if (!StoreAutoPlace(SmithItems[idx], false)) {
-		StartStore(TalkID::NoRoom);
-		return;
-	}
-
-	TempItem = SmithItems[idx];
-	StartStore(TalkID::Confirm);
-}
-
-/**
- * @brief Purchases a premium item from the smith.
- */
-void SmithBuyPItem(Item &item)
-{
-	TakePlrsMoney(item._iIvalue);
-	if (item._iMagical == ITEM_QUALITY_NORMAL)
-		item._iIdentified = false;
-	StoreAutoPlace(item, true);
-
-	int idx = OldScrollPos + ((OldTextLine - PreviousScrollPos) / 4);
-	ReplacePremium(*MyPlayer, idx);
-}
-
-void SmithPremiumBuyEnter()
-{
-	if (CurrentTextLine == BackButtonLine()) {
-		StartStore(TalkID::Smith);
-		CurrentTextLine = 14;
-		return;
-	}
-
-	OldActiveStore = TalkID::SmithPremiumBuy;
-	OldTextLine = CurrentTextLine;
-	OldScrollPos = ScrollPos;
-
-	int idx = ScrollPos + ((CurrentTextLine - PreviousScrollPos) / 4);
-
-	if (!PlayerCanAfford(PremiumItems[idx]._iIvalue)) {
-		StartStore(TalkID::NoMoney);
-		return;
-	}
-
-	if (!StoreAutoPlace(PremiumItems[idx], false)) {
-		StartStore(TalkID::NoRoom);
-		return;
-	}
-
-	TempItem = PremiumItems[idx];
-	StartStore(TalkID::Confirm);
-}
-
-bool StoreGoldFit(Item &item)
-{
-	const int cost = item._iIvalue;
-
-	const Size itemSize = GetInventorySize(item);
-	const int itemRoomForGold = itemSize.width * itemSize.height * MaxGold;
-
-	if (cost <= itemRoomForGold) {
-		return true;
-	}
-
-	return cost <= itemRoomForGold + RoomForGold();
-}
-
-/**
- * @brief Sells an item from the player's inventory or belt.
- */
-void StoreSellItem()
-{
-	Player &myPlayer = *MyPlayer;
-
-	int idx = OldScrollPos + ((OldTextLine - PreviousScrollPos) / 4);
-	if (PlayerItemIndexes[idx] >= 0)
-		myPlayer.RemoveInvItem(PlayerItemIndexes[idx]);
-	else
-		myPlayer.RemoveSpdBarItem(-(PlayerItemIndexes[idx] + 1));
-
-	const int cost = PlayerItems[idx]._iIvalue;
-	CurrentItemIndex--;
-	if (idx != CurrentItemIndex) {
-		while (idx < CurrentItemIndex) {
-			PlayerItems[idx] = PlayerItems[idx + 1];
-			PlayerItemIndexes[idx] = PlayerItemIndexes[idx + 1];
-			idx++;
-		}
-	}
-
-	AddGoldToInventory(myPlayer, cost);
-
-	myPlayer._pGold += cost;
-}
-
-void SmithSellEnter()
-{
-	if (CurrentTextLine == BackButtonLine()) {
-		StartStore(TalkID::Smith);
-		CurrentTextLine = 16;
-		return;
-	}
-
-	OldTextLine = CurrentTextLine;
-	OldActiveStore = TalkID::SmithSell;
-	OldScrollPos = ScrollPos;
-
-	const int idx = ScrollPos + ((CurrentTextLine - PreviousScrollPos) / 4);
-
-	if (!StoreGoldFit(PlayerItems[idx])) {
-		StartStore(TalkID::NoRoom);
-		return;
-	}
-
-	TempItem = PlayerItems[idx];
-	StartStore(TalkID::Confirm);
-}
-
-/**
- * @brief Repairs an item in the player's inventory or body in the smith.
- */
-void SmithRepairItem(int price)
-{
-	const int idx = OldScrollPos + ((OldTextLine - PreviousScrollPos) / 4);
-	PlayerItems[idx]._iDurability = PlayerItems[idx]._iMaxDur;
-
-	const int8_t i = PlayerItemIndexes[idx];
-
-	Player &myPlayer = *MyPlayer;
-
-	if (i < 0) {
-		if (i == -1)
-			myPlayer.InvBody[INVLOC_HEAD]._iDurability = myPlayer.InvBody[INVLOC_HEAD]._iMaxDur;
-		if (i == -2)
-			myPlayer.InvBody[INVLOC_CHEST]._iDurability = myPlayer.InvBody[INVLOC_CHEST]._iMaxDur;
-		if (i == -3)
-			myPlayer.InvBody[INVLOC_HAND_LEFT]._iDurability = myPlayer.InvBody[INVLOC_HAND_LEFT]._iMaxDur;
-		if (i == -4)
-			myPlayer.InvBody[INVLOC_HAND_RIGHT]._iDurability = myPlayer.InvBody[INVLOC_HAND_RIGHT]._iMaxDur;
-		TakePlrsMoney(price);
-		return;
-	}
-
-	myPlayer.InvList[i]._iDurability = myPlayer.InvList[i]._iMaxDur;
-	TakePlrsMoney(price);
-}
-
-void SmithRepairEnter()
-{
-	if (CurrentTextLine == BackButtonLine()) {
-		StartStore(TalkID::Smith);
-		CurrentTextLine = 18;
-		return;
-	}
-
-	OldActiveStore = TalkID::SmithRepair;
-	OldTextLine = CurrentTextLine;
-	OldScrollPos = ScrollPos;
-
-	const int idx = ScrollPos + ((CurrentTextLine - PreviousScrollPos) / 4);
-
-	if (!PlayerCanAfford(PlayerItems[idx]._iIvalue)) {
-		StartStore(TalkID::NoMoney);
-		return;
-	}
-
-	TempItem = PlayerItems[idx];
-	StartStore(TalkID::Confirm);
-}
-
 void WitchEnter()
 {
-	if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
-		switch (CurrentTextLine) {
-		case 12:
-			OldTextLine = 12;
-			TownerId = TOWN_WITCH;
-			OldActiveStore = TalkID::Witch;
-			StartStore(TalkID::Gossip);
-			break;
-		case 14:
-			ActiveStore = TalkID::None;
-			OpenVisualStore(VisualStoreVendor::Witch);
-			break;
-		case 16:
-			StartStore(TalkID::WitchRecharge);
-			break;
-		case 18:
-			ActiveStore = TalkID::None;
-			break;
-		}
-		return;
-	}
-
 	switch (CurrentTextLine) {
 	case 12:
 		OldTextLine = 12;
@@ -1586,89 +895,16 @@ void WitchEnter()
 		StartStore(TalkID::Gossip);
 		break;
 	case 14:
-		StartStore(TalkID::WitchBuy);
+		ActiveStore = TalkID::None;
+		OpenVisualStore(VisualStoreVendor::Witch);
 		break;
 	case 16:
-		StartStore(TalkID::WitchSell);
-		break;
-	case 18:
 		StartStore(TalkID::WitchRecharge);
 		break;
-	case 20:
+	case 18:
 		ActiveStore = TalkID::None;
 		break;
 	}
-}
-
-/**
- * @brief Purchases an item from the witch.
- */
-void WitchBuyItem(Item &item)
-{
-	int idx = OldScrollPos + ((OldTextLine - PreviousScrollPos) / 4);
-
-	if (idx < 3)
-		item._iSeed = AdvanceRndSeed();
-
-	TakePlrsMoney(item._iIvalue);
-	StoreAutoPlace(item, true);
-
-	if (idx >= 3) {
-		WitchItems.erase(WitchItems.begin() + idx);
-	}
-
-	CalcPlrInv(*MyPlayer, true);
-}
-
-void WitchBuyEnter()
-{
-	if (CurrentTextLine == BackButtonLine()) {
-		StartStore(TalkID::Witch);
-		CurrentTextLine = 14;
-		return;
-	}
-
-	OldTextLine = CurrentTextLine;
-	OldScrollPos = ScrollPos;
-	OldActiveStore = TalkID::WitchBuy;
-
-	const int idx = ScrollPos + ((CurrentTextLine - PreviousScrollPos) / 4);
-
-	if (!PlayerCanAfford(WitchItems[idx]._iIvalue)) {
-		StartStore(TalkID::NoMoney);
-		return;
-	}
-
-	if (!StoreAutoPlace(WitchItems[idx], false)) {
-		StartStore(TalkID::NoRoom);
-		return;
-	}
-
-	TempItem = WitchItems[idx];
-	StartStore(TalkID::Confirm);
-}
-
-void WitchSellEnter()
-{
-	if (CurrentTextLine == BackButtonLine()) {
-		StartStore(TalkID::Witch);
-		CurrentTextLine = 16;
-		return;
-	}
-
-	OldTextLine = CurrentTextLine;
-	OldActiveStore = TalkID::WitchSell;
-	OldScrollPos = ScrollPos;
-
-	const int idx = ScrollPos + ((CurrentTextLine - PreviousScrollPos) / 4);
-
-	if (!StoreGoldFit(PlayerItems[idx])) {
-		StartStore(TalkID::NoRoom);
-		return;
-	}
-
-	TempItem = PlayerItems[idx];
-	StartStore(TalkID::Confirm);
 }
 
 /**
@@ -1698,7 +934,7 @@ void WitchRechargeEnter()
 {
 	if (CurrentTextLine == BackButtonLine()) {
 		StartStore(TalkID::Witch);
-		CurrentTextLine = *GetOptions().Gameplay.storeUi == StoreUi::VisualGrid ? 16 : 18;
+		CurrentTextLine = 16;
 		return;
 	}
 
@@ -1727,12 +963,8 @@ void BoyEnter()
 			StartStore(TalkID::NoMoney);
 		} else {
 			TakePlrsMoney(50);
-			if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
-				ActiveStore = TalkID::None;
-				OpenVisualStore(VisualStoreVendor::Boy);
-			} else {
-				StartStore(TalkID::BoyBuy);
-			}
+			ActiveStore = TalkID::None;
+			OpenVisualStore(VisualStoreVendor::Boy);
 		}
 		return;
 	}
@@ -1746,78 +978,6 @@ void BoyEnter()
 	OldActiveStore = TalkID::Boy;
 	OldTextLine = CurrentTextLine;
 	StartStore(TalkID::Gossip);
-}
-
-void BoyBuyItem(Item &item, int itemPrice)
-{
-	TakePlrsMoney(itemPrice);
-	StoreAutoPlace(item, true);
-	item.clear();
-	OldActiveStore = TalkID::Boy;
-	CalcPlrInv(*MyPlayer, true);
-	OldTextLine = 12;
-}
-
-/**
- * @brief Purchases an item from the healer.
- */
-void HealerBuyItem(Item &item)
-{
-	int idx = OldScrollPos + ((OldTextLine - PreviousScrollPos) / 4);
-	if (!gbIsMultiplayer) {
-		if (idx < 2)
-			item._iSeed = AdvanceRndSeed();
-	} else {
-		if (idx < 3)
-			item._iSeed = AdvanceRndSeed();
-	}
-
-	TakePlrsMoney(item._iIvalue);
-	if (item._iMagical == ITEM_QUALITY_NORMAL)
-		item._iIdentified = false;
-	StoreAutoPlace(item, true);
-
-	if (!gbIsMultiplayer) {
-		if (idx < 2)
-			return;
-	} else {
-		if (idx < 3)
-			return;
-	}
-	idx = OldScrollPos + ((OldTextLine - PreviousScrollPos) / 4);
-	HealerItems.erase(HealerItems.begin() + idx);
-	CalcPlrInv(*MyPlayer, true);
-}
-
-void BoyBuyEnter()
-{
-	if (CurrentTextLine != 10) {
-		ActiveStore = TalkID::None;
-		return;
-	}
-
-	OldActiveStore = TalkID::BoyBuy;
-	OldScrollPos = ScrollPos;
-	OldTextLine = 10;
-	int price = BoyItem._iIvalue;
-	if (gbIsHellfire)
-		price -= BoyItem._iIvalue / 4;
-	else
-		price += BoyItem._iIvalue / 2;
-
-	if (!PlayerCanAfford(price)) {
-		StartStore(TalkID::NoMoney);
-		return;
-	}
-
-	if (!StoreAutoPlace(BoyItem, false)) {
-		StartStore(TalkID::NoRoom);
-		return;
-	}
-
-	TempItem = BoyItem;
-	TempItem._iIvalue = price;
-	StartStore(TalkID::Confirm);
 }
 
 void StorytellerIdentifyItem(Item &item)
@@ -1860,35 +1020,13 @@ void ConfirmEnter(Item &item)
 {
 	if (CurrentTextLine == 18) {
 		switch (OldActiveStore) {
-		case TalkID::SmithBuy:
-			SmithBuyItem(item);
-			break;
-		case TalkID::SmithSell:
-		case TalkID::WitchSell:
-			StoreSellItem();
-			break;
-		case TalkID::SmithRepair:
-			SmithRepairItem(item._iIvalue);
-			break;
-		case TalkID::WitchBuy:
-			WitchBuyItem(item);
-			break;
 		case TalkID::WitchRecharge:
 			WitchRechargeItem(item._iIvalue);
-			break;
-		case TalkID::BoyBuy:
-			BoyBuyItem(BoyItem, item._iIvalue);
-			break;
-		case TalkID::HealerBuy:
-			HealerBuyItem(item);
 			break;
 		case TalkID::StorytellerIdentify:
 			StorytellerIdentifyItem(item);
 			StartStore(TalkID::StorytellerIdentifyShow);
 			return;
-		case TalkID::SmithPremiumBuy:
-			SmithBuyPItem(item);
-			break;
 		default:
 			break;
 		}
@@ -1917,45 +1055,13 @@ void HealerEnter()
 		StartStore(TalkID::Gossip);
 		break;
 	case 14:
-		if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
-			ActiveStore = TalkID::None;
-			OpenVisualStore(VisualStoreVendor::Healer);
-		} else {
-			StartStore(TalkID::HealerBuy);
-		}
+		ActiveStore = TalkID::None;
+		OpenVisualStore(VisualStoreVendor::Healer);
 		break;
 	case 18:
 		ActiveStore = TalkID::None;
 		break;
 	}
-}
-
-void HealerBuyEnter()
-{
-	if (CurrentTextLine == BackButtonLine()) {
-		StartStore(TalkID::Healer);
-		CurrentTextLine = 14;
-		return;
-	}
-
-	OldTextLine = CurrentTextLine;
-	OldScrollPos = ScrollPos;
-	OldActiveStore = TalkID::HealerBuy;
-
-	const int idx = ScrollPos + ((CurrentTextLine - PreviousScrollPos) / 4);
-
-	if (!PlayerCanAfford(HealerItems[idx]._iIvalue)) {
-		StartStore(TalkID::NoMoney);
-		return;
-	}
-
-	if (!StoreAutoPlace(HealerItems[idx], false)) {
-		StartStore(TalkID::NoRoom);
-		return;
-	}
-
-	TempItem = HealerItems[idx];
-	StartStore(TalkID::Confirm);
 }
 
 void StorytellerEnter()
@@ -2152,29 +1258,6 @@ bool StoreAutoPlace(Item &item, bool persistItem)
 	return CanFitItemInInventory(player, item);
 }
 
-void AddStoreHoldRepair(Item *itm, int8_t i)
-{
-	Item *item;
-	int v;
-
-	item = &PlayerItems[CurrentItemIndex];
-	PlayerItems[CurrentItemIndex] = *itm;
-
-	const int due = item->_iMaxDur - item->_iDurability;
-	if (item->_iMagical != ITEM_QUALITY_NORMAL && item->_iIdentified) {
-		v = 30 * item->_iIvalue * due / (item->_iMaxDur * 100 * 2);
-		if (v == 0)
-			return;
-	} else {
-		v = item->_ivalue * due / (item->_iMaxDur * 2);
-		v = std::max(v, 1);
-	}
-	item->_iIvalue = v;
-	item->_ivalue = v;
-	PlayerItemIndexes[CurrentItemIndex] = i;
-	CurrentItemIndex++;
-}
-
 void InitStores()
 {
 	ClearSText(0, NumStoreLines);
@@ -2216,9 +1299,6 @@ void SetupTownStores()
 
 void FreeStoreMem()
 {
-	if (*GetOptions().Gameplay.storeUi == StoreUi::ListWithItemGraphics) {
-		FreeHalfSizeItemSprites();
-	}
 	ActiveStore = TalkID::None;
 	for (STextStruct &entry : TextLine) {
 		entry.text.clear();
@@ -2226,7 +1306,7 @@ void FreeStoreMem()
 	}
 }
 
-void PrintSString(const Surface &out, int margin, int line, std::string_view text, UiFlags flags, int price, int cursId, bool cursIndent)
+void PrintSString(const Surface &out, int margin, int line, std::string_view text, UiFlags flags, int price)
 {
 	const Point uiPosition = GetUIRectangle().position;
 	int sx = uiPosition.x + 32 + margin;
@@ -2243,35 +1323,7 @@ void PrintSString(const Surface &out, int margin, int line, std::string_view tex
 	width -= margin * 2;
 
 	const Rectangle rect { { sx, sy }, { width, 0 } };
-
-	// Space reserved for item graphic is based on the size of 2x3 cursor sprites
-	constexpr int CursWidth = INV_SLOT_SIZE_PX * 2;
-	constexpr int HalfCursWidth = CursWidth / 2;
-
-	if (*GetOptions().Gameplay.storeUi == StoreUi::ListWithItemGraphics && cursId >= 0) {
-		const Size size = GetInvItemSize(static_cast<int>(CURSOR_FIRSTITEM) + cursId);
-		const bool useHalfSize = size.width > INV_SLOT_SIZE_PX || size.height > INV_SLOT_SIZE_PX;
-		const bool useRed = HasAnyOf(flags, UiFlags::ColorRed);
-		const ClxSprite sprite = useHalfSize
-		    ? (useRed ? GetHalfSizeItemSpriteRed(cursId) : GetHalfSizeItemSprite(cursId))
-		    : GetInvItemSprite(static_cast<int>(CURSOR_FIRSTITEM) + cursId);
-		const Point position {
-			rect.position.x + ((HalfCursWidth - sprite.width()) / 2),
-			rect.position.y + ((TextHeight() * 3 + sprite.height()) / 2)
-		};
-		if (useHalfSize || !useRed) {
-			ClxDraw(out, position, sprite);
-		} else {
-			ClxDrawTRN(out, position, sprite, GetInfravisionTRN());
-		}
-	}
-
-	if (*GetOptions().Gameplay.storeUi == StoreUi::ListWithItemGraphics && cursIndent) {
-		const Rectangle textRect { { rect.position.x + HalfCursWidth + 8, rect.position.y }, { rect.size.width - HalfCursWidth + 8, rect.size.height } };
-		DrawString(out, text, textRect, { .flags = flags });
-	} else {
-		DrawString(out, text, rect, { .flags = flags });
-	}
+	DrawString(out, text, rect, { .flags = flags });
 
 	if (price > 0)
 		DrawString(out, FormatInteger(price), rect, { .flags = flags | UiFlags::AlignRight });
@@ -2320,9 +1372,6 @@ void ClearSText(int s, int e)
 
 void StartStore(TalkID s)
 {
-	if (*GetOptions().Gameplay.storeUi == StoreUi::ListWithItemGraphics) {
-		CreateHalfSizeItemSprites();
-	}
 	SpellbookFlag = false;
 	CloseInventory();
 	CloseCharPanel();
@@ -2341,32 +1390,8 @@ void StartStore(TalkID s)
 	case TalkID::Smith:
 		StartSmith();
 		break;
-	case TalkID::SmithBuy: {
-		if (!SmithItems.empty())
-			StartSmithBuy();
-		else {
-			ActiveStore = TalkID::SmithBuy;
-			OldTextLine = 12;
-			StoreESC();
-			return;
-		}
-		break;
-	}
-	case TalkID::SmithSell:
-		StartSmithSell();
-		break;
-	case TalkID::SmithRepair:
-		StartSmithRepair();
-		break;
 	case TalkID::Witch:
 		StartWitch();
-		break;
-	case TalkID::WitchBuy:
-		if (CurrentItemIndex > 0)
-			StartWitchBuy();
-		break;
-	case TalkID::WitchSell:
-		StartWitchSell();
 		break;
 	case TalkID::WitchRecharge:
 		StartWitchRecharge();
@@ -2383,25 +1408,14 @@ void StartStore(TalkID s)
 	case TalkID::Boy:
 		StartBoy();
 		break;
-	case TalkID::BoyBuy:
-		SStartBoyBuy();
-		break;
 	case TalkID::Healer:
 		StartHealer();
 		break;
 	case TalkID::Storyteller:
 		StartStoryteller();
 		break;
-	case TalkID::HealerBuy:
-		if (CurrentItemIndex > 0)
-			StartHealerBuy();
-		break;
 	case TalkID::StorytellerIdentify:
 		StartStorytellerIdentify();
-		break;
-	case TalkID::SmithPremiumBuy:
-		if (!StartSmithPremiumBuy())
-			return;
 		break;
 	case TalkID::Gossip:
 		StartTalk();
@@ -2475,24 +1489,9 @@ void DrawSText(const Surface &out)
 
 	if (HasScrollbar) {
 		switch (ActiveStore) {
-		case TalkID::SmithBuy:
-			ScrollSmithBuy(ScrollPos);
-			break;
-		case TalkID::SmithSell:
-		case TalkID::SmithRepair:
-		case TalkID::WitchSell:
 		case TalkID::WitchRecharge:
 		case TalkID::StorytellerIdentify:
 			ScrollSmithSell(ScrollPos);
-			break;
-		case TalkID::WitchBuy:
-			ScrollWitchBuy(ScrollPos);
-			break;
-		case TalkID::HealerBuy:
-			ScrollHealerBuy(ScrollPos);
-			break;
-		case TalkID::SmithPremiumBuy:
-			ScrollSmithPremiumBuy(ScrollPos);
 			break;
 		default:
 			break;
@@ -2505,7 +1504,7 @@ void DrawSText(const Surface &out)
 		if (TextLine[i].isDivider())
 			DrawSLine(out, uiPosition.y + PaddingTop + TextLine[i].y + (TextHeight() / 2));
 		else if (TextLine[i].hasText())
-			PrintSString(out, TextLine[i]._sx, i, TextLine[i].text, TextLine[i].flags, TextLine[i]._sval, TextLine[i].cursId, TextLine[i].cursIndent);
+			PrintSString(out, TextLine[i]._sx, i, TextLine[i].text, TextLine[i].flags, TextLine[i]._sval);
 	}
 
 	if (RenderGold) {
@@ -2529,7 +1528,6 @@ void StoreESC()
 	case TalkID::Smith:
 	case TalkID::Witch:
 	case TalkID::Boy:
-	case TalkID::BoyBuy:
 	case TalkID::Healer:
 	case TalkID::Storyteller:
 	case TalkID::Tavern:
@@ -2541,37 +1539,9 @@ void StoreESC()
 		StartStore(OldActiveStore);
 		CurrentTextLine = OldTextLine;
 		break;
-	case TalkID::SmithBuy:
-		StartStore(TalkID::Smith);
-		CurrentTextLine = 12;
-		break;
-	case TalkID::SmithPremiumBuy:
-		StartStore(TalkID::Smith);
-		CurrentTextLine = 14;
-		break;
-	case TalkID::SmithSell:
-		StartStore(TalkID::Smith);
-		CurrentTextLine = 16;
-		break;
-	case TalkID::SmithRepair:
-		StartStore(TalkID::Smith);
-		CurrentTextLine = 18;
-		break;
-	case TalkID::WitchBuy:
-		StartStore(TalkID::Witch);
-		CurrentTextLine = 14;
-		break;
-	case TalkID::WitchSell:
-		StartStore(TalkID::Witch);
-		CurrentTextLine = 16;
-		break;
 	case TalkID::WitchRecharge:
 		StartStore(TalkID::Witch);
-		CurrentTextLine = *GetOptions().Gameplay.storeUi == StoreUi::VisualGrid ? 16 : 18;
-		break;
-	case TalkID::HealerBuy:
-		StartStore(TalkID::Healer);
-		CurrentTextLine = 14;
+		CurrentTextLine = 16;
 		break;
 	case TalkID::StorytellerIdentify:
 		StartStore(TalkID::Storyteller);
@@ -2739,26 +1709,8 @@ void StoreEnter()
 	case TalkID::Smith:
 		SmithEnter();
 		break;
-	case TalkID::SmithPremiumBuy:
-		SmithPremiumBuyEnter();
-		break;
-	case TalkID::SmithBuy:
-		SmithBuyEnter();
-		break;
-	case TalkID::SmithSell:
-		SmithSellEnter();
-		break;
-	case TalkID::SmithRepair:
-		SmithRepairEnter();
-		break;
 	case TalkID::Witch:
 		WitchEnter();
-		break;
-	case TalkID::WitchBuy:
-		WitchBuyEnter();
-		break;
-	case TalkID::WitchSell:
-		WitchSellEnter();
 		break;
 	case TalkID::WitchRecharge:
 		WitchRechargeEnter();
@@ -2775,17 +1727,11 @@ void StoreEnter()
 	case TalkID::Boy:
 		BoyEnter();
 		break;
-	case TalkID::BoyBuy:
-		BoyBuyEnter();
-		break;
 	case TalkID::Healer:
 		HealerEnter();
 		break;
 	case TalkID::Storyteller:
 		StorytellerEnter();
-		break;
-	case TalkID::HealerBuy:
-		HealerBuyEnter();
 		break;
 	case TalkID::StorytellerIdentify:
 		StorytellerIdentifyEnter();
