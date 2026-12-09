@@ -359,11 +359,11 @@ void SelheroListSelect(size_t value)
 				continue;
 			}
 
-			if (heroClass == HeroClass::Bard && !HaveBardAssets() && !(*GetOptions().Gameplay.testBard)) {
+			if (heroClass == HeroClass::Bard && !HaveBardAssets()) {
 				continue;
 			}
 
-			if (heroClass == HeroClass::Barbarian && !HaveBarbarianAssets() && !(*GetOptions().Gameplay.testBarbarian)) {
+			if (heroClass == HeroClass::Barbarian && !HaveBarbarianAssets()) {
 				continue;
 			}
 

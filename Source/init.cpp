@@ -25,7 +25,6 @@
 #include "engine/events.hpp"
 #include "game_mode.hpp"
 #include "headless_mode.hpp"
-#include "hwcursor.hpp"
 #include "options.h"
 #include "pfile.h"
 #include "utils/file_util.h"
@@ -167,13 +166,6 @@ void MainWndProc(const SDL_Event &event)
 #endif
 		gbActive = true;
 		RedrawEverything();
-		break;
-#ifdef USE_SDL3
-	case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-#else
-	case SDL_WINDOWEVENT_SIZE_CHANGED:
-#endif
-		ReinitializeHardwareCursor();
 		break;
 #ifdef USE_SDL3
 	case SDL_EVENT_WINDOW_MOUSE_LEAVE:

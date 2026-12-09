@@ -12,6 +12,7 @@
 #include "engine/point.hpp"
 #include "engine/render/clx_render.hpp"
 #include "engine/render/primitive_render.hpp"
+#include "engine/render/scrollrt.h"
 #include "gmenu.h"
 #include "inv.h"
 #include "options.h"
@@ -124,7 +125,7 @@ void AddItemToLabelQueue(int id, Point position)
 
 	position.x += *labelCenterOffsets[index];
 	position.y -= TILE_HEIGHT;
-	if (*GetOptions().Graphics.zoom) {
+	if (ZoomView) {
 		position *= 2;
 	}
 	position.x -= nameWidth / 2;

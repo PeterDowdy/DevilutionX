@@ -20,9 +20,10 @@
 #include "engine/backbuffer_state.hpp"
 #include "engine/demomode.h"
 #include "engine/events.hpp"
+#include "engine/palette.h"
 #include "engine/sound.h"
 #include "headless_mode.hpp"
-#include "hwcursor.hpp"
+#include "options.h"
 #include "storm/storm_svid.h"
 #include "utils/display.h"
 #include "utils/sdl_compat.h"
@@ -48,10 +49,6 @@ void play_movie(const char *pszMovie, bool userCanClose)
 
 	sound_disable_music(true);
 	stream_stop();
-
-	if (IsHardwareCursorEnabled() && ControlDevice == ControlTypes::KeyboardAndMouse) {
-		SetHardwareCursorVisible(false);
-	}
 
 	if (SVidPlayBegin(pszMovie, loop_movie ? 0x100C0808 : 0x10280808)) {
 		SDL_Event event;

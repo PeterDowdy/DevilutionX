@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <vector>
 
 #include <ankerl/unordered_dense.h>
 #include <benchmark/benchmark.h>
@@ -62,7 +63,6 @@ void InitOnce()
 				}
 			}
 		}
-		GetOptions().Graphics.perPixelLighting.SetValue(false);
 		return true;
 	}();
 }
@@ -70,8 +70,9 @@ void InitOnce()
 void RunForTileMaskLight(benchmark::State &state, TileType tileType, MaskType maskType, const uint8_t *lightTable)
 {
 	const Surface out = Surface(SdlSurface.get());
-	std::array<std::array<uint8_t, LightTableSize>, NumLightingLevels> lightTables;
-	const Lightmap lightmap(/*outBuffer=*/nullptr, /*lightmapBuffer=*/ {}, /*pitch=*/1, lightTables, FullyLitLightTable, FullyDarkLightTable);
+	// (tiles are lit per pixel: every pixel of the surface at the light level of ``lightTable``)
+	const std::vector<uint8_t> levels(static_cast<size_t>(out.pitch()) * out.h(), static_cast<uint8_t>((lightTable - LightTables[0].data()) / LightTableSize));
+	const Lightmap lightmap(out.at(0, 0), levels, out.pitch(), LightTables, FullyLitLightTable, FullyDarkLightTable);
 	const std::span<const LevelCelBlock> tiles = Tiles[tileType];
 	for (auto _ : state) {
 		for (const LevelCelBlock &levelCelBlock : tiles) {

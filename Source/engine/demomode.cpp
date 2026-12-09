@@ -635,9 +635,6 @@ void OverrideOptions()
 #ifndef USE_SDL1
 	GetOptions().Graphics.fitToScreen.SetValue(false);
 #endif
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-	GetOptions().Graphics.hardwareCursor.SetValue(false);
-#endif
 	if (Timedemo) {
 		GetOptions().Graphics.frameRateControl.SetValue(FrameRateControl::None);
 	}

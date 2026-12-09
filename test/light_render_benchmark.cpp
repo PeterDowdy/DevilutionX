@@ -47,8 +47,7 @@ void BM_BuildLightmap(benchmark::State &state)
 	const uint16_t outPitch = out.pitch();
 
 	for (auto _ : state) {
-		const Lightmap lightmap = Lightmap::build(/*perPixelLighting=*/true,
-		    tilePosition, targetBufferPosition,
+		const Lightmap lightmap = Lightmap::build(tilePosition, targetBufferPosition,
 		    viewportWidth, viewportHeight, rows, columns,
 		    outBuffer, outPitch, lightTables, lightTables[0].data(), lightTables.back().data(),
 		    dLight, /*microTileLen=*/10);

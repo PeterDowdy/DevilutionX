@@ -26,7 +26,6 @@
 #include "engine/render/clx_render.hpp"
 #include "engine/render/text_render.hpp"
 #include "engine/surface.hpp"
-#include "hwcursor.hpp"
 #include "utils/display.h"
 #include "utils/is_of.hpp"
 #include "utils/language.h"
@@ -152,9 +151,6 @@ bool TextDialog(const char *const *text, std::size_t textLines)
 {
 	CreditsRenderer creditsRenderer(text, textLines);
 	bool endMenu = false;
-
-	if (IsHardwareCursor())
-		SetHardwareCursorVisible(false);
 
 	SDL_Event event;
 	do {

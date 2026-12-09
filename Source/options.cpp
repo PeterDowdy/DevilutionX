@@ -66,9 +66,6 @@ namespace devilution {
 #ifndef DEFAULT_AUDIO_RESAMPLING_QUALITY
 #define DEFAULT_AUDIO_RESAMPLING_QUALITY 3
 #endif
-#ifndef DEFAULT_PER_PIXEL_LIGHTING
-#define DEFAULT_PER_PIXEL_LIGHTING true
-#endif
 
 namespace {
 
@@ -185,19 +182,6 @@ void SaveIni()
 	out.Close();
 }
 
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-bool HardwareCursorDefault()
-{
-#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE == 1) || defined(__EMSCRIPTEN__)
-	// See https://github.com/diasurgical/devilutionX/issues/2502
-	// Emscripten: Software cursor works better in browsers
-	return false;
-#else
-	return HardwareCursorSupported();
-#endif
-}
-#endif
-
 } // namespace
 
 Options &GetOptions()
@@ -205,21 +189,6 @@ Options &GetOptions()
 	static Options options;
 	return options;
 }
-
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-bool HardwareCursorSupported()
-{
-#if (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE == 1) || __DJGPP__
-	return false;
-#elif USE_SDL3
-	return true;
-#else
-	SDL_version v;
-	SDL_GetVersion(&v);
-	return SDL_VERSIONNUM(v.major, v.minor, v.patch) >= SDL_VERSIONNUM(2, 0, 12);
-#endif
-}
-#endif
 
 void LoadOptions()
 {
@@ -799,15 +768,6 @@ GraphicsOptions::GraphicsOptions()
               { FrameRateControl::CPUSleep, N_("Limit FPS") },
           })
     , brightness("Brightness Correction", OptionEntryFlags::Invisible, "Brightness Correction", "Brightness correction level.", 0)
-    , zoom("Zoom", OptionEntryFlags::None, N_("Zoom"), N_("Zoom on when enabled."), false)
-    , perPixelLighting("Per-pixel Lighting", OptionEntryFlags::None, N_("Per-pixel Lighting"), N_("Subtile lighting for smoother light gradients."), DEFAULT_PER_PIXEL_LIGHTING)
-    , colorCycling("Color Cycling", OptionEntryFlags::None, N_("Color Cycling"), N_("Color cycling effect used for water, lava, and acid animation."), true)
-    , alternateNestArt("Alternate nest art", OptionEntryFlags::OnlyHellfire | OptionEntryFlags::CantChangeInGame, N_("Alternate nest art"), N_("The game will use an alternative palette for Hellfire’s nest tileset."), false)
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-    , hardwareCursor("Hardware Cursor", OptionEntryFlags::CantChangeInGame | OptionEntryFlags::RecreateUI | (HardwareCursorSupported() ? OptionEntryFlags::None : OptionEntryFlags::Invisible), N_("Hardware Cursor"), N_("Use a hardware cursor"), HardwareCursorDefault())
-    , hardwareCursorForItems("Hardware Cursor For Items", OptionEntryFlags::CantChangeInGame | (HardwareCursorSupported() ? OptionEntryFlags::None : OptionEntryFlags::Invisible), N_("Hardware Cursor For Items"), N_("Use a hardware cursor for items."), false)
-    , hardwareCursorMaxSize("Hardware Cursor Maximum Size", OptionEntryFlags::CantChangeInGame | OptionEntryFlags::RecreateUI | (HardwareCursorSupported() ? OptionEntryFlags::None : OptionEntryFlags::Invisible), N_("Hardware Cursor Maximum Size"), N_("Maximum width / height for the hardware cursor. Larger cursors fall back to software."), 128, { 0, 64, 128, 256, 512 })
-#endif
     , showFPS("Show FPS", OptionEntryFlags::None, N_("Show FPS"), N_("Displays the FPS in the upper left corner of the screen."), false)
 {
 }
@@ -829,16 +789,7 @@ std::vector<OptionEntryBase *> GraphicsOptions::GetEntries()
 #endif
 		&frameRateControl,
 		&brightness,
-		&zoom,
 		&showFPS,
-		&perPixelLighting,
-		&colorCycling,
-		&alternateNestArt,
-#if SDL_VERSION_ATLEAST(2, 0, 0)
-		&hardwareCursor,
-		&hardwareCursorForItems,
-		&hardwareCursorMaxSize,
-#endif
 	};
 	// clang-format on
 }
@@ -856,8 +807,6 @@ GameplayOptions::GameplayOptions()
 #ifdef DEVILUTIONX_SCORING
     , scoring("Scoring", OptionEntryFlags::CantChangeInMultiPlayer, N_("Scoring"), N_("Multiplayer games you host keep a score and a leader board (kills, uniques, gold, potions, identifying). Point values are in the [Scoring] section of diablo.ini."), false)
 #endif
-    , testBard("Test Bard", OptionEntryFlags::CantChangeInGame | OptionEntryFlags::OnlyHellfire, N_("Test Bard"), N_("Force the Bard character type to appear in the hero selection menu."), false)
-    , testBarbarian("Test Barbarian", OptionEntryFlags::CantChangeInGame | OptionEntryFlags::OnlyHellfire, N_("Test Barbarian"), N_("Force the Barbarian character type to appear in the hero selection menu."), false)
     , experienceBar("Experience Bar", OptionEntryFlags::None, N_("Experience Bar"), N_("Experience Bar is added to the UI at the bottom of the screen."), false)
     , showHealthValues("Show health values", OptionEntryFlags::None, N_("Show health values"), N_("Displays current / max health value on health globe."), false)
     , showManaValues("Show mana values", OptionEntryFlags::None, N_("Show mana values"), N_("Displays current / max mana value on mana globe."), false)
@@ -903,8 +852,6 @@ std::vector<OptionEntryBase *> GameplayOptions::GetEntries()
 		&cowQuest,
 		&runInTown,
 		&quickCast,
-		&testBard,
-		&testBarbarian,
 		&experienceBar,
 		&floatingInfoBox,
 		&showHealthValues,

@@ -38,12 +38,12 @@
 #include "engine/render/primitive_render.hpp"
 #include "game_mode.hpp"
 #include "headless_mode.hpp"
-#include "hwcursor.hpp"
 #include "levels/town_data.h"
 #include "levels/trigs.h"
 #include "loadsave.h"
 #include "monster.h"
 #include "multi.h"
+#include "options.h"
 #include "pfile.h"
 #include "plrmsg.h"
 #include "score/score.h"
@@ -799,9 +799,6 @@ void ShowProgress(interface_mode uMsg, uint8_t destinationTownId)
 		interface_msg_pump();
 		ClearScreenBuffer();
 		scrollrt_draw_game_screen();
-
-		if (IsHardwareCursor())
-			SetHardwareCursorVisible(false);
 
 		BlackPalette();
 
