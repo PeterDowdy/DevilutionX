@@ -93,7 +93,7 @@ struct HdImage {
 	bool cropped = false;         ///< storedTop, storedRows aren't 0, h
 	std::array<uint8_t, 768> ref; ///< the palette the art was authored against
 	bool hasRef = false;
-	bool townRef = false; ///< ``ref`` is town.pal: in a dungeon its level colours (1..127) are the level's own (RefOf)
+	bool townRef = false;              ///< ``ref`` is town.pal: in a dungeon its level colours (1..127) are the level's own (RefOf)
 	uint32_t palette = 0;              ///< which reference palette (PaletteKeys): pillars are graded by light level and palette
 	bool world = false;                ///< art of the game world (monsters, heroes, towners, items, objects, missiles, levels), not of the panels and menus
 	bool figure = false;               ///< a monster's, hero's or towner's art (OverEarlierFigure)
@@ -238,21 +238,21 @@ struct AheadFile {
 	int loH = 0;
 	const uint8_t *key = nullptr;
 };
-bool TrimHeap = true;                                                  ///< DEVILUTIONX_HD_TRIM=0: the C library keeps the memory images let go of (glibc's malloc_trim)
-size_t UntrimmedBytes = 0;                                             ///< what images let go of since the heap was last trimmed (Collect)
-uint64_t LowMemoryBytes = uint64_t { 1536 } << 20;                     ///< DEVILUTIONX_HD_LOW_MEMORY_MB: below this much system memory available, Collect lets go of art (0: never)
-constexpr uint32_t LowMemoryEvery = 30;                                ///< presents between looks at the system's memory
+bool TrimHeap = true;                              ///< DEVILUTIONX_HD_TRIM=0: the C library keeps the memory images let go of (glibc's malloc_trim)
+size_t UntrimmedBytes = 0;                         ///< what images let go of since the heap was last trimmed (Collect)
+uint64_t LowMemoryBytes = uint64_t { 1536 } << 20; ///< DEVILUTIONX_HD_LOW_MEMORY_MB: below this much system memory available, Collect lets go of art (0: never)
+constexpr uint32_t LowMemoryEvery = 30;            ///< presents between looks at the system's memory
 uint32_t LastMemoryCheck = 0;
 uint32_t LowMemoryEvents = 0; ///< times memory was found low (MemLog)
 /** A level is loading (SetTileset) and its game view not drawn yet (ViewClock != LevelSwitchView): Collect swaps the art (see Collect). */
 std::atomic<bool> LevelSwitch { false };
 std::atomic<uint32_t> LevelSwitchView { 0 };
-bool CropArt = true;    ///< DEVILUTIONX_HD_CROP=0: every row of an image kept, the clear ones too (CropRows)
-bool IndexedArt = true; ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
-size_t BudgetBytes = 0; ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
+bool CropArt = true;                     ///< DEVILUTIONX_HD_CROP=0: every row of an image kept, the clear ones too (CropRows)
+bool IndexedArt = true;                  ///< DEVILUTIONX_HD_INDEXED=0: every image kept in full colour, as before
+size_t BudgetBytes = 0;                  ///< DEVILUTIONX_HD_MEMORY_MB / "memory <MB>": what held but idle images may take (0: no bound)
 constexpr size_t DefaultBudgetMb = 8192; ///< 8 GB (was 4 GB; with monster looks caves level 11 holds 4.16 GB)
-constexpr uint32_t IdlePresents = 600; ///< how long an image must go undrawn before the budget lets go of it
-std::atomic<uint32_t> UseClock { 0 };  ///< counts presents: HdImage::lastUse
+constexpr uint32_t IdlePresents = 600;   ///< how long an image must go undrawn before the budget lets go of it
+std::atomic<uint32_t> UseClock { 0 };    ///< counts presents: HdImage::lastUse
 /**
  * Counts the game view's draws (ForgetView). An image nothing holds is let go of only once the view has been drawn GraceViews times since (or,
  * without a game view, after GracePresents presents): the game frees sprites and loads the same ones again (a hero's graphics on every level
@@ -566,7 +566,7 @@ std::vector<QueuedIcon> QueuedIcons;
  */
 constexpr uint8_t FreeZoomed = 3; ///< PixelProvenance::free of a pixel of the doubled view (image 0)
 struct ZoomCapture {
-	uint32_t gen = 0;      ///< which capture (TakeSnapshot copies a new one)
+	uint32_t gen = 0;        ///< which capture (TakeSnapshot copies a new one)
 	int pitch = 0, rows = 0; ///< the rows 0 .. rows of the PalSurface, its pitch and width
 	int width = 0;
 	int srcX = 0, srcY = 0, srcW = 0, srcH = 0; ///< the half-size view
@@ -1774,7 +1774,7 @@ struct Decoder {
 	{
 		for (size_t i = 0; i < n; ++i) {
 			threads.emplace_back([this]() {
-				// below the game's threads: what the main thread and the compose threads need comes first
+			// below the game's threads: what the main thread and the compose threads need comes first
 #ifdef USE_SDL3
 				SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_LOW);
 #else
@@ -2901,16 +2901,20 @@ struct GradeSums {
 		chromatic = chromatic || isChromatic;
 		++count[source];
 		written[source] = index;
-		if (art == 0) art = image;
-		else if (image != art) oneArt = false;
+		if (art == 0)
+			art = image;
+		else if (image != art)
+			oneArt = false;
 	}
 
 	void Merge(const GradeSums &o)
 	{
 		if (palette == nullptr) palette = o.palette;
 		chromatic = chromatic || o.chromatic;
-		if (art == 0) art = o.art;
-		else if (o.art != 0 && o.art != art) oneArt = false;
+		if (art == 0)
+			art = o.art;
+		else if (o.art != 0 && o.art != art)
+			oneArt = false;
 		oneArt = oneArt && o.oneArt;
 		for (int s = 0; s < 256; ++s) {
 			if (o.count[s] == 0) continue;
@@ -3055,7 +3059,7 @@ struct LocalSums {
 		++n;
 	}
 
-	uint64_t art = 0;   ///< the art's r+g+b over the pixels' blocks (ArtMatch), when artN == n
+	uint64_t art = 0; ///< the art's r+g+b over the pixels' blocks (ArtMatch), when artN == n
 	uint32_t artN = 0;
 	uint16_t arts[Most]; ///< each block's art r+g+b
 

@@ -73,9 +73,9 @@ bool LevelLoaded = false;
 bool God = false; ///< "god": the hero's life and mana are refilled every tick (perf runs among many monsters)
 bool ShowHero = false;
 bool KeepLight = false;
-bool KeepMonsters = false;       ///< "monster": the script's monster stays (frozen: the game doesn't run it)
-bool KeepObjects = false;        ///< "keep objects": the level's objects stay
-bool UseLightMap = false;        ///< anim-audit: "light"/"lightbox" set dLight from LightMap after every tick
+bool KeepMonsters = false; ///< "monster": the script's monster stays (frozen: the game doesn't run it)
+bool KeepObjects = false;  ///< "keep objects": the level's objects stay
+bool UseLightMap = false;  ///< anim-audit: "light"/"lightbox" set dLight from LightMap after every tick
 uint8_t LightMap[MAXDUNX][MAXDUNY] {};
 Monster *ShownMonster = nullptr; ///< the script's monster ("monster"), posed by "mpose"
 /** "hover": what the cursor is kept on, set again after every tick (CheckCursMove runs before the game logic, the draw after it) */
@@ -119,8 +119,10 @@ void ReadScript()
 /** Fully lit, nobody about: what the tiles look like, not the game. `hero` and `dim` keep the player and the game's own lighting. */
 void Settle()
 {
-	if (UseLightMap) std::memcpy(dLight, LightMap, sizeof(dLight));
-	else if (!KeepLight) std::memset(dLight, 0, sizeof(dLight));
+	if (UseLightMap)
+		std::memcpy(dLight, LightMap, sizeof(dLight));
+	else if (!KeepLight)
+		std::memset(dLight, 0, sizeof(dLight));
 	if (!ShowHero) std::memset(dPlayer, 0, sizeof(dPlayer));
 	if (KeepMonsters) { // the script's monster shows wherever it stands, as everything shows here (DrawMonsterHelper draws it only on a lit square)
 		for (int x = 0; x < MAXDUNX; ++x)

@@ -1568,7 +1568,7 @@ void MonsterDeath(Monster &monster)
 		else
 			AddCorpse(monster.position.tile, monster.type().corpseId, monster.direction);
 		hd::NoteCorpseLook(monster.position.tile, monster.rndItemSeed, monster.isUnique()); // (its HD look: not saved)
-		if (!monster.isUnique() && monster.lightId != NO_LIGHT) { // a type light (HD pack) goes out with the corpse
+		if (!monster.isUnique() && monster.lightId != NO_LIGHT) {                           // a type light (HD pack) goes out with the corpse
 			AddUnLight(monster.lightId);
 			monster.lightId = NO_LIGHT;
 		}
