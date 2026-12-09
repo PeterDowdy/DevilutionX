@@ -3298,8 +3298,15 @@ void LoadGameLevelSyncPlayerEntry(lvl_entry lvldir)
 				continue;
 			if (player.plractive && player.isOnActiveLevel() && (!player._pLvlChanging || &player == MyPlayer)) {
 				if (player._pHitPoints > 0) {
-					if (lvldir != ENTRY_LOAD)
+					if (lvldir != ENTRY_LOAD) {
 						SyncInitPlrPos(player, local && gbIsMultiplayer ? player.getId() : 0);
+					} else if (local && leveltype == DTYPE_TOWN && TileHasAny(player.position.tile, TileProperties::Solid)) {
+						// a game saved on a town square that is solid now (a mod built something there, a tavern's table): the nearest free one
+						const Point old = player.position.tile;
+						if (dPlayer[old.x][old.y] == static_cast<int8_t>(player.getId() + 1))
+							dPlayer[old.x][old.y] = 0;
+						SyncInitPlrPos(player, 0);
+					}
 				} else {
 					dFlags[player.position.tile.x][player.position.tile.y] |= DungeonFlag::DeadPlayer;
 				}
