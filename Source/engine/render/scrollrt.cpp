@@ -920,12 +920,7 @@ void DrawDungeon(const Surface &out, const Lightmap &lightmap, Point tilePositio
 	} else {
 		DrawCell(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
 		if (hd::HasProps()) DrawHdProps(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
-		if (roofPiece.has_value()) {
-			// the 8-bit frame's half see-through step; the HD frame fades it smoothly (as much of the roof as is still closed)
-			const float closed = 1.F - TownInteriorOpenness(TownInteriorAt(tilePosition));
-			const hd::BlendAlphaScope fade(static_cast<uint8_t>(std::clamp(closed * 255.F + 0.5F, 1.F, 254.F)));
-			DrawCell(out, lightmap, tilePosition, targetBufferPosition, 0, *roofPiece, /*roofHalf=*/true);
-		}
+		// (a roof fading out or in is drawn over the whole inside afterwards: DrawTownRoofs)
 	}
 	if (!hidden)
 		DrawDungeonContent(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
@@ -1233,6 +1228,41 @@ void DrawTileContent(const Surface &out, const Lightmap &lightmap, Point tilePos
 	}
 }
 
+/**
+ * The roofs of a town's interiors while they fade (TownRoofStage::Half), over everything drawn inside: half see-through in the 8-bit frame, in
+ * HD as much of the roof as is still closed (hd::BlendAlphaScope). Drawn after the level, square by square back to front as DrawTileContent
+ * does, so that the inside's own pillars never cut into a roof drawn before them.
+ */
+void DrawTownRoofs(const Surface &out, const Lightmap &lightmap, Point tilePosition, Point targetBufferPosition, int rows, int columns)
+{
+	rows += MicroTileLen;
+	for (int i = 0; i < rows; i++) {
+		for (int j = 0; j < columns; j++) {
+			if (InDungeonBounds(tilePosition) && TownRoofStageAt(tilePosition) == TownRoofStage::Half) {
+				if (const std::optional<uint16_t> roof = TownRoofPieceAt(tilePosition); roof.has_value()) {
+					const float closed = 1.F - TownInteriorOpenness(TownInteriorAt(tilePosition));
+					const hd::BlendAlphaScope fade(static_cast<uint8_t>(std::clamp(closed * 255.F + 0.5F, 1.F, 254.F)));
+					DrawCell(out, lightmap, tilePosition, targetBufferPosition, 0, *roof, /*roofHalf=*/true);
+				}
+			}
+			tilePosition += Direction::East;
+			targetBufferPosition.x += TILE_WIDTH;
+		}
+		tilePosition += Displacement(Direction::West) * columns;
+		targetBufferPosition.x -= columns * TILE_WIDTH;
+		targetBufferPosition.y += TILE_HEIGHT / 2;
+		if ((i & 1) != 0) {
+			tilePosition.x++;
+			columns--;
+			targetBufferPosition.x += TILE_WIDTH / 2;
+		} else {
+			tilePosition.y++;
+			columns++;
+			targetBufferPosition.x -= TILE_WIDTH / 2;
+		}
+	}
+}
+
 void DrawDirtTile(const Surface &out, const Lightmap &lightmap, Point tilePosition, Point targetBufferPosition)
 {
 	// This should be the *top-left* of the 2×2 dirt pattern in the actual dungeon.
@@ -1481,6 +1511,8 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 
 	DrawFloor(out, lightmap, position, Point {} + offset, rows, columns);
 	DrawTileContent(out, lightmap, position, Point {} + offset, rows, columns);
+	if (HasTownInteriors())
+		DrawTownRoofs(out, lightmap, position, Point {} + offset, rows, columns);
 	DrawOOB(out, lightmap, position, Point {} + offset, rows, columns);
 
 	if (*GetOptions().Graphics.zoom) {
