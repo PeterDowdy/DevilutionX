@@ -103,7 +103,7 @@ struct HdImage {
 	bool isTile = false;               ///< a dungeon tile/pillar ("tile/...")
 	bool isProp = false;               ///< a 3D prop ("prop/...")
 	bool hasShadow2 = false;           ///< PNG tEXt "hdextras" contains "shadow2" (baked ground ellipse beneath feet)
-	std::vector<uint8_t> normalRgba;   ///< optional companion normal+roughness map (w*h*4 linear RGBA: R=enc(Nx), G=enc(Ny), B=roughness, A=mask)
+	std::vector<uint8_t> normalRgb;    ///< optional companion normal+roughness map (storedRows*w*3 RGB: R=enc(Nx), G=enc(Ny), B=roughness; 0,0,0 = mask 0)
 	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
 	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: the art (reach) or outlineAlpha is in its block
@@ -173,9 +173,7 @@ struct NamedTrn {
 
 bool Active = false;
 std::string PackDir;                              ///< DEVILUTIONX_HD_PACK: a folder, or one archive (OpenPack)
-std::string NormalDir;                            ///< DEVILUTIONX_HD_NORMAL_DIR: optional external companion normal/ directory override
 std::atomic<bool> DynamicLightingOption { true }; ///< Graphics option "Dynamic Lighting"
-int DynamicLightingEnv = -1;                      ///< DEVILUTIONX_HD_DYNAMIC_LIGHT override (-1 = unset, 0 = off, 1 = on)
 bool LooseFiles = true;                           ///< the pack is a folder: its loose files are read, and win over its archives
 /** The pack's archives (*.hdpk in its folder, in name order, or the one it is): a later one's entries replace an earlier one's. */
 std::vector<std::unique_ptr<Archive>> Archives;
@@ -582,6 +580,37 @@ bool IsZoomed(const PixelProvenance &p, uint8_t index)
  * view's rectangle (Stale), the effect layers, the queued icons and the draws' notes. While Present composes the frame itself, the live ones
  * (LiveSource); while the main thread already draws the next frame (pipelining, see Present), copies of the frame's own.
  */
+struct RecordedCaster {
+	uint32_t image = 0;
+	float footWx = 0.0f;
+	float footWy = 0.0f;
+	int16_t footSx = 0;
+	int16_t footSy = 0;
+	int16_t left = 0;
+	int16_t top = 0;
+	bool hasShadow2 = false;
+};
+
+/** Per-frame dynamic lighting inputs snapshotted on the main thread before pipelined compose runs. */
+struct DynamicLightSnapshot {
+	float camTx = 0.0f;
+	float camTy = 0.0f;
+	float camCx = 0.0f;
+	float camCy = 0.0f;
+	bool viewTransformValid = false;
+	bool viewIsTown = false;
+	uint32_t viewFrameTick = 0;
+	std::vector<uint8_t> occlusionGrid;
+	int occlusionW = 0;
+	int occlusionH = 0;
+	uint32_t occlusionGeneration = 1;
+	std::vector<uint8_t> dungeonLightGrid;
+	int dungeonLightW = 0;
+	int dungeonLightH = 0;
+	std::vector<DynamicLight> lights;
+	std::vector<RecordedCaster> casters;
+};
+
 struct ComposeSource {
 	PixelProvenance *plane = nullptr; ///< (PrepareRows clears its stale pixels)
 	int pitch = 0;                    ///< PlanePitch
@@ -602,6 +631,7 @@ struct ComposeSource {
 	const std::unordered_map<uint32_t, DrawOutlineInfo> *drawOutlines = nullptr;
 	const std::unordered_set<uint32_t> *chromaticLocal = nullptr;
 	ZoomCapture *zoom = nullptr; ///< the zoomed view's half-size picture (ZoomLive, or the snapshot's copy)
+	const DynamicLightSnapshot *dynLight = nullptr; ///< per-frame dynamic lighting inputs (LiveDynLight, or the snapshot's copy)
 
 	/** Stale, for this frame's game view. */
 	[[nodiscard]] bool Stale(const PixelProvenance &p, int x, int y) const
@@ -623,6 +653,8 @@ struct ComposeSource {
 };
 /** What the frame being composed reads: set before its threads start, read-only until they are done. */
 ComposeSource Src;
+/** Main-thread dynamic lighting inputs for the frame currently being drawn. */
+DynamicLightSnapshot LiveDynLight;
 
 std::vector<uint32_t> Frame;
 SDL_Texture *FrameTextures[2] = { nullptr, nullptr };
@@ -727,6 +759,14 @@ inline const uint32_t *Row32(const HdImage &img, int v)
 {
 	const auto r = static_cast<unsigned>(v - img.storedTop);
 	return r < static_cast<unsigned>(img.storedRows) ? &img.px[static_cast<size_t>(r) * img.w] : ClearPixels.data();
+}
+
+/** The HD row ``v`` of the art's compact RGB normal+roughness map, or null if absent or outside stored rows. */
+inline const uint8_t *RowNormal(const HdImage &img, int v)
+{
+	if (img.normalRgb.empty()) return nullptr;
+	const auto r = static_cast<unsigned>(v - img.storedTop);
+	return r < static_cast<unsigned>(img.storedRows) ? &img.normalRgb[static_cast<size_t>(r) * img.w * 3] : nullptr;
 }
 
 /** Where the art's pixel ``i`` (of the whole picture, row by row) is kept; SIZE_MAX when its row was left out (it is clear). */
@@ -1190,11 +1230,12 @@ struct LoadTimer {
 	}
 };
 
-/** Loads an optional companion normal+roughness PNG for ``file`` into ``img.normalRgba`` (R=enc(Nx), G=enc(Ny), B=roughness, A=mask). */
+/** Loads an optional companion normal+roughness PNG from ``normal/<file>`` into compact 3-byte/px ``img.normalRgb`` (only when Dynamic Lighting is enabled). */
 void LoadNormalMap(const std::string &file, HdImage &img)
 {
-	img.normalRgba.clear();
-	if (img.w <= 0 || img.h <= 0) return;
+	img.normalRgb.clear();
+	if (!DynamicLightingOption.load(std::memory_order_relaxed)) return;
+	if (img.w <= 0 || img.h <= 0 || img.storedRows <= 0) return;
 	if (file.compare(0, 3, "fx/") == 0) return;
 	const bool eligible = file.compare(0, 5, "tile/") == 0 || file.compare(0, 5, "prop/") == 0
 	    || file.compare(0, 7, "sprite/") == 0 || file.compare(0, 5, "held/") == 0 || file.compare(0, 6, "pairs/") == 0;
@@ -1202,16 +1243,7 @@ void LoadNormalMap(const std::string &file, HdImage &img)
 
 	SDL_Surface *loaded = nullptr;
 	const std::string normalFile = "normal/" + file;
-	if (!NormalDir.empty()) {
-		const std::string extPath = NormalDir + "/" + file;
-		if (FileExists(extPath)) {
-			loaded = LoadPng(extPath, nullptr);
-		} else {
-			const std::string extPath2 = NormalDir + "/" + normalFile;
-			if (FileExists(extPath2)) loaded = LoadPng(extPath2, nullptr);
-		}
-	}
-	if (loaded == nullptr && LooseFiles) {
+	if (LooseFiles) {
 		const std::string loosePath = PackDir + "/" + normalFile;
 		if (FileExists(loosePath)) loaded = LoadPng(loosePath, nullptr);
 	}
@@ -1228,10 +1260,26 @@ void LoadNormalMap(const std::string &file, HdImage &img)
 	SDL_FreeSurface(loaded);
 	if (rgba == nullptr) return;
 	if (rgba->w == img.w && rgba->h == img.h) {
-		img.normalRgba.resize(static_cast<size_t>(img.w) * img.h * 4);
+		img.normalRgb.resize(static_cast<size_t>(img.w) * img.storedRows * 3);
 		const auto *src = static_cast<const uint8_t *>(rgba->pixels);
-		for (int y = 0; y < img.h; ++y)
-			std::memcpy(&img.normalRgba[static_cast<size_t>(y) * img.w * 4], src + static_cast<size_t>(y) * rgba->pitch, static_cast<size_t>(img.w) * 4);
+		for (int r = 0; r < img.storedRows; ++r) {
+			const uint8_t *sRow = src + static_cast<size_t>(img.storedTop + r) * rgba->pitch;
+			uint8_t *dRow = &img.normalRgb[static_cast<size_t>(r) * img.w * 3];
+			for (int x = 0; x < img.w; ++x) {
+				const uint8_t a = sRow[x * 4 + 3];
+				if (a == 0) {
+					dRow[x * 3] = 0;
+					dRow[x * 3 + 1] = 0;
+					dRow[x * 3 + 2] = 0;
+				} else {
+					const uint8_t nx = sRow[x * 4];
+					const uint8_t ny = sRow[x * 4 + 1];
+					dRow[x * 3] = (nx == 0 && ny == 0) ? 1 : nx;
+					dRow[x * 3 + 1] = ny;
+					dRow[x * 3 + 2] = sRow[x * 4 + 2];
+				}
+			}
+		}
 	} else {
 		LogWarn("HD: ignoring normal map {} ({}x{} does not match albedo {}x{})", normalFile, rgba->w, rgba->h, img.w, img.h);
 	}
@@ -1379,7 +1427,7 @@ void FinishLoad(const std::string &file, const std::string &palette, bool keepCl
 	LoadNormalMap(file, img);
 	img.extendCache = {};
 	img.bytes = 0;
-	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgba.size() + img.shadowMask.size());
+	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgb.size() + img.shadowMask.size());
 	img.resident = true;
 	++LoadCount;
 }
@@ -1419,6 +1467,7 @@ void InstallPixels(HdImage &dst, HdImage &src)
 	dst.shadowMarked = src.shadowMarked;
 	dst.shadowIndex = src.shadowIndex;
 	dst.shadowMask = std::move(src.shadowMask);
+	dst.normalRgb = std::move(src.normalRgb);
 	dst.hasRef = src.hasRef;
 	dst.townRef = src.townRef;
 	dst.ref = src.ref;
@@ -1450,7 +1499,7 @@ void Unload(HdImage &img)
 	std::vector<uint8_t>().swap(img.outlineAlpha);
 	std::vector<uint8_t>().swap(img.outlineReach);
 	std::vector<uint8_t>().swap(img.propSource);
-	std::vector<uint8_t>().swap(img.normalRgba);
+	std::vector<uint8_t>().swap(img.normalRgb);
 	std::vector<uint8_t>().swap(img.shadowMask);
 	img.extendCache = {};
 	img.resident = false;
@@ -2109,6 +2158,7 @@ ComposeSource LiveSource()
 	s.drawOutlines = &DrawOutlines;
 	s.chromaticLocal = &ChromaticLocalDraws;
 	s.zoom = &ZoomLive;
+	s.dynLight = &LiveDynLight;
 	return s;
 }
 
@@ -3861,37 +3911,11 @@ const ColorSpaceLuts &GetColorLuts()
 	return luts;
 }
 
-// Camera / world state for the current frame (set by DrawGame via SetViewTransform / SetOcclusionGrid / SetDungeonLightGrid / SetDynamicLights)
-float CamTx = 0.0f;
-float CamTy = 0.0f;
-float CamCx = 0.0f;
-float CamCy = 0.0f;
-bool ViewTransformValid = false;
-bool ViewIsTown = false;
-uint32_t ViewFrameTick = 0;
-
-std::vector<uint8_t> OcclusionGrid;
-int OcclusionW = 0;
-int OcclusionH = 0;
-uint32_t OcclusionGeneration = 1;
-
-std::vector<uint8_t> DungeonLightGrid;
-int DungeonLightW = 0;
-int DungeonLightH = 0;
-
-std::vector<DynamicLight> PendingLights;
-
-struct RecordedCaster {
-	uint32_t image = 0;
-	float footWx = 0.0f;
-	float footWy = 0.0f;
-	int16_t footSx = 0;
-	int16_t footSy = 0;
-	int16_t left = 0;
-	int16_t top = 0;
-	bool hasShadow2 = false;
-};
-std::vector<RecordedCaster> FrameCasters;
+// Fast Schlick spherical-Gaussian approximation of pow(x, p) for specular highlights (zero transcendentals).
+inline float FastSpecPow(float x, float p)
+{
+	return x / (p - p * x + x);
+}
 
 struct PendingCasterScope {
 	bool active = false;
@@ -3911,6 +3935,7 @@ struct VisGrid {
 	std::vector<uint8_t> vis;
 };
 std::unordered_map<uint64_t, VisGrid> StaticVisCache;
+uint32_t StaticVisCacheGen = 0;
 
 struct PreparedLight {
 	DynamicLight l;
@@ -3947,7 +3972,6 @@ float FrameFadeFactor = 1.0f;
 
 bool DynamicLightingEnabled()
 {
-	if (DynamicLightingEnv >= 0) return DynamicLightingEnv != 0;
 	return DynamicLightingOption.load(std::memory_order_relaxed);
 }
 
@@ -4042,8 +4066,11 @@ float TraceWallVisibilityDDAImpl(const uint8_t *solidGrid, int width, int height
 	return 1.0f;
 }
 
-void BuildVisGrid(const DynamicLight &light, VisGrid &out)
+void BuildVisGrid(const DynamicLightSnapshot &dl, const DynamicLight &light, VisGrid &out)
 {
+	const uint8_t *occ = dl.occlusionGrid.data();
+	const int occW = dl.occlusionW;
+	const int occH = dl.occlusionH;
 	const int rTiles = std::clamp(static_cast<int>(std::ceil(light.radius)) + 1, 2, 16);
 	out.ox = static_cast<int>(std::floor(light.wx)) - rTiles;
 	out.oy = static_cast<int>(std::floor(light.wy)) - rTiles;
@@ -4064,7 +4091,7 @@ void BuildVisGrid(const DynamicLight &light, VisGrid &out)
 		const float sy = light.wy + tapOffsets[t][1];
 		const int stx = static_cast<int>(std::floor(sx));
 		const int sty = static_cast<int>(std::floor(sy));
-		if (t == 0 || (stx == lightTileX && sty == lightTileY) || !IsTileSolidAt(OcclusionGrid.data(), OcclusionW, OcclusionH, stx, sty)) {
+		if (t == 0 || (stx == lightTileX && sty == lightTileY) || !IsTileSolidAt(occ, occW, occH, stx, sty)) {
 			tapsX[tapCount] = sx;
 			tapsY[tapCount] = sy;
 			++tapCount;
@@ -4082,7 +4109,7 @@ void BuildVisGrid(const DynamicLight &light, VisGrid &out)
 			if (dx * dx + dy * dy > maxR2) continue;
 			float sum = 0.0f;
 			for (int t = 0; t < tapCount; ++t)
-				sum += TraceWallVisibilityDDAImpl(OcclusionGrid.data(), OcclusionW, OcclusionH, tapsX[t], tapsY[t], cx, cy);
+				sum += TraceWallVisibilityDDAImpl(occ, occW, occH, tapsX[t], tapsY[t], cx, cy);
 			raw[static_cast<size_t>(gy) * out.gw + gx] = static_cast<uint8_t>(std::clamp(static_cast<int>(sum * invTaps * 255.0f + 0.5f), 0, 255));
 		}
 	}
@@ -4094,8 +4121,8 @@ void BuildVisGrid(const DynamicLight &light, VisGrid &out)
 		const int ty = static_cast<int>(std::floor(out.oy + (gy + 0.5f) * (1.0f / VisSub)));
 		for (int gx = 0; gx < out.gw; ++gx) {
 			const int tx = static_cast<int>(std::floor(out.ox + (gx + 0.5f) * (1.0f / VisSub)));
-			const bool solid = IsTileSolidAt(OcclusionGrid.data(), OcclusionW, OcclusionH, tx, ty)
-			    && !IsFreestandingPillarAt(OcclusionGrid.data(), OcclusionW, OcclusionH, tx, ty);
+			const bool solid = IsTileSolidAt(occ, occW, occH, tx, ty)
+			    && !IsFreestandingPillarAt(occ, occW, occH, tx, ty);
 			solidCell[static_cast<size_t>(gy) * out.gw + gx] = solid ? 1 : 0;
 		}
 	}
@@ -4163,9 +4190,9 @@ float SampleVisGrid(const VisGrid *grid, float tx, float ty)
 	return (top + (bot - top) * v) * (1.0f / 255.0f);
 }
 
-float SampleDLightBilinear(float tx, float ty)
+float SampleDLightBilinear(const DynamicLightSnapshot &dl, float tx, float ty)
 {
-	if (DungeonLightGrid.empty() || DungeonLightW <= 0 || DungeonLightH <= 0) return 0.0f;
+	if (dl.dungeonLightGrid.empty() || dl.dungeonLightW <= 0 || dl.dungeonLightH <= 0) return 0.0f;
 	const float fx = tx - 0.5f;
 	const float fy = ty - 0.5f;
 	const int x0 = static_cast<int>(std::floor(fx));
@@ -4173,8 +4200,8 @@ float SampleDLightBilinear(float tx, float ty)
 	const float u = fx - x0;
 	const float v = fy - y0;
 	auto at = [&](int x, int y) -> float {
-		if (x < 0 || y < 0 || x >= DungeonLightW || y >= DungeonLightH) return 15.0f;
-		return static_cast<float>(DungeonLightGrid[static_cast<size_t>(y) * DungeonLightW + x]);
+		if (x < 0 || y < 0 || x >= dl.dungeonLightW || y >= dl.dungeonLightH) return 15.0f;
+		return static_cast<float>(dl.dungeonLightGrid[static_cast<size_t>(y) * dl.dungeonLightW + x]);
 	};
 	const float c00 = at(x0, y0);
 	const float c10 = at(x0 + 1, y0);
@@ -4202,12 +4229,12 @@ void ProjectShadowPointImpl(float fx, float fy, float lx, float ly, float lz, fl
 	dsy = (dtx + dty) * 16.0f;
 }
 
-void PrepareTier1Shadows(int palW, int palH)
+void PrepareTier1Shadows(const DynamicLightSnapshot &dl, int palW, int palH)
 {
 	ShadowLayerCount = 0;
 	ShadowW = palW * ShadowScale;
 	ShadowH = palH * ShadowScale;
-	if (FrameCasters.empty() || FrameLights.empty()) return;
+	if (dl.casters.empty() || FrameLights.empty()) return;
 
 	auto getOrAllocLayer = [&](int lightIdx) -> int {
 		if (FrameLights[lightIdx].shadowLayer >= 0) return FrameLights[lightIdx].shadowLayer;
@@ -4224,7 +4251,7 @@ void PrepareTier1Shadows(int palW, int palH)
 		return li;
 	};
 
-	for (const RecordedCaster &c : FrameCasters) {
+	for (const RecordedCaster &c : dl.casters) {
 		if (c.image == 0 || c.image >= Images.size()) continue;
 		const HdImage &img = Images[c.image];
 		if (!img.resident || img.w <= 0 || img.h <= 0 || img.loW <= 0 || img.loH <= 0) continue;
@@ -4269,7 +4296,9 @@ void PrepareTier1Shadows(int palW, int palH)
 			const DynamicLight &light = FrameLights[bestIdx[k]].l;
 			const float baseStrength = std::clamp(bestScore[k] * 0.72f, 0.18f, 0.68f);
 
-			for (int v = 0; v < img.h; v += step) {
+			const int vStart = std::max(0, img.storedTop);
+			const int vEnd = std::min(img.h, img.storedTop + img.storedRows);
+			for (int v = vStart; v < vEnd; v += step) {
 				const float sy1 = c.top + v * invScaleH;
 				const float h = std::max(0.0f, (c.footSy - sy1) * (1.0f / 32.0f));
 				if (h <= 0.0f && sy1 > c.footSy + 6.0f) continue;
@@ -4279,10 +4308,11 @@ void PrepareTier1Shadows(int palW, int palH)
 				const uint8_t sVal = static_cast<uint8_t>(std::clamp(1.0f - baseStrength * tipFade, 0.25f, 1.0f) * 255.0f);
 				const int ty2 = static_cast<int>((c.footSy + dsy) * ShadowScale);
 				if (ty2 < 0 || ty2 >= ShadowH) continue;
-				const size_t rowBase = static_cast<size_t>(v) * img.w;
+				const uint8_t *indices = indexed ? Row8(img, v) : nullptr;
+				const uint32_t *row32 = indexed ? nullptr : Row32(img, v);
 				uint8_t *dstRow = &layer.map[static_cast<size_t>(ty2) * ShadowW];
 				for (int u = 0; u < img.w; u += step) {
-					const uint32_t px = indexed ? img.colours[img.idx[rowBase + u]] : img.px[rowBase + u];
+					const uint32_t px = indexed ? img.colours[indices[u]] : row32[u];
 					if ((px >> 24) < 180) continue; // exclude baked shadow2 soft ellipse (alpha <= 165)
 					const float sx1 = c.left + u * invScaleW;
 					const int tx2 = static_cast<int>((sx1 + dsx) * ShadowScale);
@@ -4364,8 +4394,15 @@ void PrepareDynamicLighting(SDL_Surface *pal)
 	DynamicVisGrids.clear();
 	ShadowLayerCount = 0;
 
-	if (!DynamicLightingEnabled() || !ViewTransformValid || ViewIsTown || PendingLights.empty())
+	if (Src.dynLight == nullptr) return;
+	const DynamicLightSnapshot &dl = *Src.dynLight;
+	if (!DynamicLightingEnabled() || !dl.viewTransformValid || dl.viewIsTown || dl.lights.empty())
 		return;
+
+	if (dl.occlusionGeneration != StaticVisCacheGen) {
+		StaticVisCache.clear();
+		StaticVisCacheGen = dl.occlusionGeneration;
+	}
 
 	FrameFadeFactor = static_cast<float>(FadeLevel(pal->format->palette->colors)) * (1.0f / 256.0f);
 	if (FrameFadeFactor <= 0.001f) return;
@@ -4376,8 +4413,8 @@ void PrepareDynamicLighting(SDL_Surface *pal)
 	LightBinH = (h + (1 << LightBinShift) - 1) >> LightBinShift;
 	LightBins.assign(static_cast<size_t>(LightBinW) * LightBinH, LightBin {});
 
-	const float t = static_cast<float>(ViewFrameTick) * 0.18f;
-	for (const DynamicLight &src : PendingLights) {
+	const float t = static_cast<float>(dl.viewFrameTick) * 0.18f;
+	for (const DynamicLight &src : dl.lights) {
 		if (src.radius <= 0.1f || src.intensity <= 0.001f) continue;
 		PreparedLight pl;
 		pl.l = src;
@@ -4387,8 +4424,8 @@ void PrepareDynamicLighting(SDL_Surface *pal)
 			pl.l.intensity *= (1.0f + 0.07f * wave);
 		}
 		// Screen-space bounding box of this light in 1x pixels
-		const float lsx = CamCx + (pl.l.wx - CamTx) * 32.0f - (pl.l.wy - CamTy) * 32.0f;
-		const float lsy = CamCy + (pl.l.wx - CamTx) * 16.0f + (pl.l.wy - CamTy) * 16.0f;
+		const float lsx = dl.camCx + (pl.l.wx - dl.camTx) * 32.0f - (pl.l.wy - dl.camTy) * 32.0f;
+		const float lsy = dl.camCy + (pl.l.wx - dl.camTx) * 16.0f + (pl.l.wy - dl.camTy) * 16.0f;
 		const float radPxX = pl.l.radius * 36.0f + 48.0f;
 		const float radPxY = pl.l.radius * 22.0f + 128.0f; // extra headroom above for tall walls/pillars
 		const int bx0 = std::clamp(static_cast<int>(std::floor(lsx - radPxX)) >> LightBinShift, 0, LightBinW - 1);
@@ -4398,22 +4435,22 @@ void PrepareDynamicLighting(SDL_Surface *pal)
 		if (lsx + radPxX < 0 || lsx - radPxX > w || lsy + radPxY * 0.65f < 0 || lsy - radPxY > h)
 			continue; // off-screen
 
-		if ((pl.l.flags & LightFlagWallShadow) != 0 && !OcclusionGrid.empty()) {
+		if ((pl.l.flags & LightFlagWallShadow) != 0 && !dl.occlusionGrid.empty()) {
 			if ((pl.l.flags & LightFlagStatic) != 0) {
 				const uint64_t key = (static_cast<uint64_t>(pl.l.id) << 32)
 				    ^ (static_cast<uint64_t>(static_cast<int>(pl.l.wx * 16.0f) & 0xFFFF) << 16)
 				    ^ static_cast<uint64_t>(static_cast<int>(pl.l.wy * 16.0f) & 0xFFFF)
-				    ^ (static_cast<uint64_t>(OcclusionGeneration) * 0x9E3779B97F4A7C15ULL);
+				    ^ (static_cast<uint64_t>(dl.occlusionGeneration) * 0x9E3779B97F4A7C15ULL);
 				auto it = StaticVisCache.find(key);
 				if (it == StaticVisCache.end()) {
 					VisGrid g;
-					BuildVisGrid(pl.l, g);
+					BuildVisGrid(dl, pl.l, g);
 					it = StaticVisCache.emplace(key, std::move(g)).first;
 				}
 				pl.visGrid = &it->second;
 			} else {
 				DynamicVisGrids.emplace_back();
-				BuildVisGrid(pl.l, DynamicVisGrids.back());
+				BuildVisGrid(dl, pl.l, DynamicVisGrids.back());
 				pl.visGrid = &DynamicVisGrids.back();
 			}
 		}
@@ -4439,7 +4476,7 @@ void PrepareDynamicLighting(SDL_Surface *pal)
 	}
 
 	if (FrameLights.empty()) return;
-	PrepareTier1Shadows(w, h);
+	PrepareTier1Shadows(dl, w, h);
 	DynamicLightingActive = true;
 }
 
@@ -4474,8 +4511,9 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 	const bool inArt = sx >= 0 && sy >= 0 && sx < img.loW && sy < img.loH;
 	const bool exactScale = (img.w == img.loW * n && img.h == img.loH * n);
 	const bool indexed = !img.idx.empty();
-	const bool hasNormal = !img.normalRgba.empty();
+	const bool hasNormal = !img.normalRgb.empty();
 	const uint32_t *colours = img.colours.data();
+	const DynamicLightSnapshot &dl = *Src.dynLight;
 
 	int us[8];
 	if (sx >= 0 && sx < img.loW) {
@@ -4518,16 +4556,17 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 	const DecodedNormal fallbackTile { 0.30f, 0.30f, 0.905f, 0.85f };
 	const DecodedNormal fallbackSprite { 0.38f, 0.38f, 0.84f, 0.72f };
 
-	// Precompute smooth per-1x-pixel world position, dLight envelope, and active light vectors once for the entire n x n HD block
-	// (while keeping per-HD-pixel normal decode, N.L diffuse, and metallic Blinn-Phong specular at full native HD resolution!)
+	// Precompute smooth per-1x-pixel world position, dLight fog-of-war envelope, and active light vectors once for the entire n x n HD block.
 	const float cx1 = static_cast<float>(x) + 0.5f;
 	const float cy1 = static_cast<float>(y) + 0.5f;
 	DecodedNormal repNrm = p.floor != 0 ? fallbackFloor : (img.isTile ? fallbackTile : fallbackSprite);
 	if (inArt && hasNormal) {
 		const int cu = exactScale ? (sx * n + (n >> 1)) : std::min(img.w - 1, (sx * n + (n >> 1)) * img.w / (img.loW * n));
 		const int cv = exactScale ? (sy * n + (n >> 1)) : std::min(img.h - 1, (sy * n + (n >> 1)) * img.h / (img.loH * n));
-		const uint8_t *rn = &img.normalRgba[(static_cast<size_t>(cv) * img.w + cu) * 4];
-		if (rn[3] > 0) repNrm = DecodeNormalFast(rn[0], rn[1], rn[2]);
+		if (const uint8_t *rnRow = RowNormal(img, cv); rnRow != nullptr) {
+			const uint8_t *rn = &rnRow[cu * 3];
+			if (rn[0] != 0 || rn[1] != 0) repNrm = DecodeNormalFast(rn[0], rn[1], rn[2]);
+		}
 	}
 	const bool isFloorBlock = p.floor != 0 || (img.isTile && repNrm.nz > 0.85f);
 	float footSy = cy1;
@@ -4541,24 +4580,23 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		}
 		pz = std::max(0.0f, (footSy - cy1) * (1.0f / 32.0f));
 	}
-	const float dxCam = cx1 - CamCx;
-	const float dyCam = footSy - CamCy;
-	const float tx = CamTx + dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
-	const float ty = CamTy - dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
+	const float dxCam = cx1 - dl.camCx;
+	const float dyCam = footSy - dl.camCy;
+	const float tx = dl.camTx + dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
+	const float ty = dl.camTy - dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
 
 	const float dlTx = isFloorBlock ? tx : tx + repNrm.nx * 0.35f;
 	const float dlTy = isFloorBlock ? ty : ty + repNrm.ny * 0.35f;
-	float dLightVal = DungeonLightGrid.empty() ? static_cast<float>(p.light) : SampleDLightBilinear(dlTx, dlTy);
+	float dLightVal = dl.dungeonLightGrid.empty() ? static_cast<float>(p.light) : SampleDLightBilinear(dl, dlTx, dlTy);
 	if (p.shade == ShadeLevel && p.light == 15 && dLightVal >= 14.5f) dLightVal = 15.0f;
 
 	const ColorSpaceLuts &luts = GetColorLuts();
 	const bool pitchBlack = dLightVal >= 14.95f;
-	const float darkFrac = std::clamp(1.0f - dLightVal * (1.0f / 15.0f), 0.0f, 1.0f);
-	const float eDark = darkFrac * std::sqrt(darkFrac);
-	const float fogMask = std::clamp((15.0f - dLightVal) * 0.45f, 0.0f, 1.0f);
-	const float ambR = (img.figure ? 0.22f : 0.17f) * eDark;
-	const float ambG = (img.figure ? 0.23f : 0.18f) * eDark;
-	const float ambB = (img.figure ? 0.26f : 0.21f) * eDark;
+	// Use dLight strictly as the dark-edge fog-of-war envelope (dLight >= 11.5..15) so interior lit tiles are not double-darkened.
+	const float fogMask = std::clamp((15.0f - dLightVal) * (1.0f / 3.5f), 0.0f, 1.0f);
+	const float ambR = (img.figure ? 0.42f : 0.30f) * fogMask;
+	const float ambG = (img.figure ? 0.42f : 0.30f) * fogMask;
+	const float ambB = (img.figure ? 0.44f : 0.32f) * fogMask;
 	const float baseWrap = img.figure ? 0.22f : 0.0f;
 
 	constexpr float Vx = 0.6123724f;
@@ -4585,12 +4623,13 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			const float d2 = dx * dx + dy * dy + dz * dz;
 			const float r2 = L.radius * L.radius;
 			if (d2 >= r2) continue;
-			const float vWall = SampleVisGrid(pl.visGrid, visTx, visTy);
-			if (vWall <= 0.002f) continue;
 			const float u = 1.0f - d2 / r2;
 			const float atten = (u * u) / (1.0f + 0.35f * d2);
+			if (atten < 0.005f) continue;
+			const float vWall = SampleVisGrid(pl.visGrid, visTx, visTy);
+			if (vWall <= 0.002f) continue;
 			const float weight = L.intensity * atten * vWall * fogMask;
-			if (weight <= 0.001f) continue;
+			if (weight <= 0.005f) continue;
 			const float invD = 1.0f / std::max(std::sqrt(d2), 0.001f);
 			const float lx = dx * invD;
 			const float ly = dy * invD;
@@ -4603,19 +4642,67 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		}
 	}
 
+	// Fast path for images without normal maps: compute diffuse + specular irradiance ONCE per 1x PalSurface pixel instead of n*n times!
+	float flatGainR = 0.0f, flatGainG = 0.0f, flatGainB = 0.0f;
+	float flatAddR = 0.0f, flatAddG = 0.0f, flatAddB = 0.0f;
+	if (!hasNormal && !pitchBlack) {
+		float diffR = ambR, diffG = ambG, diffB = ambB;
+		float specR = 0.0f, specG = 0.0f, specB = 0.0f;
+		const float sm = 1.0f - repNrm.roughness;
+		const float s2 = sm * sm;
+		const float specPow = 6.0f + 90.0f * s2;
+		const float kSpec = 0.85f * s2;
+		const float metalMix = sm * std::sqrt(sm);
+		const float wWrap = baseWrap + 0.12f * repNrm.roughness;
+		const float invWrap = 1.0f / (1.0f + wWrap);
+		const int csx2 = x * ShadowScale;
+		const int csy2 = y * ShadowScale;
+		const bool cShadowValid = isFloorBlock && csx2 >= 0 && csx2 < ShadowW && csy2 >= 0 && csy2 < ShadowH;
+		const size_t cShadowIdx = cShadowValid ? static_cast<size_t>(csy2) * ShadowW + csx2 : 0;
+
+		for (int k = 0; k < blkCount; ++k) {
+			const BlockLight &bl = blkLights[k];
+			float vSprite = 1.0f;
+			if (cShadowValid && bl.shadowLayer >= 0)
+				vSprite = ShadowLayers[bl.shadowLayer].map[cShadowIdx] * (1.0f / 255.0f);
+			const float ndotlRaw = repNrm.nx * bl.lx + repNrm.ny * bl.ly + repNrm.nz * bl.lz;
+			const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
+			diffR += ndotlDiff * bl.wr;
+			diffG += ndotlDiff * bl.wg;
+			diffB += ndotlDiff * bl.wb;
+			if (ndotlRaw > 0.0f && kSpec > 0.02f) {
+				const float ndoth = repNrm.nx * bl.hx + repNrm.ny * bl.hy + repNrm.nz * bl.hz;
+				if (ndoth > 0.15f) {
+					const float tSmooth = std::clamp(ndotlRaw * (1.0f / 0.15f), 0.0f, 1.0f);
+					const float smooth = tSmooth * tSmooth * (3.0f - 2.0f * tSmooth);
+					const float spec = kSpec * FastSpecPow(ndoth, specPow) * smooth * vSprite;
+					specR += spec * bl.wr;
+					specG += spec * bl.wg;
+					specB += spec * bl.wb;
+				}
+			}
+		}
+		flatGainR = diffR + metalMix * specR;
+		flatGainG = diffG + metalMix * specG;
+		flatGainB = diffB + metalMix * specB;
+		const float diel = 0.04f * (1.0f - metalMix);
+		flatAddR = diel * specR;
+		flatAddG = diel * specG;
+		flatAddB = diel * specB;
+	}
+
 	for (int j = 0; j < n; ++j) {
 		const int v = inArt ? (exactScale ? (sy * n + j) : std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n))) : 0;
-		const size_t rowAt = static_cast<size_t>(v) * img.w;
-		const uint32_t *row = inArt && !indexed ? &img.px[rowAt] : nullptr;
-		const uint8_t *indices = inArt && indexed ? &img.idx[rowAt] : nullptr;
-		const uint8_t *nrmRow = inArt && hasNormal ? &img.normalRgba[rowAt * 4] : nullptr;
+		const uint32_t *row = inArt && !indexed ? Row32(img, v) : nullptr;
+		const uint8_t *indices = inArt && indexed ? Row8(img, v) : nullptr;
+		const uint8_t *nrmRow = inArt && hasNormal ? RowNormal(img, v) : nullptr;
 		const int ov = outlined ? (sy < 0 ? j : sy >= img.loH ? img.h + n + j
 		                                                      : n + v)
 		                        : 0;
 		const uint8_t *outRow = outlined ? &img.outlineAlpha[static_cast<size_t>(ov) * ow] : nullptr;
 		uint32_t *out = dst + static_cast<size_t>(j) * outW;
-		const int sy2 = static_cast<int>((static_cast<float>(y) + (static_cast<float>(j) + 0.5f) * invN) * ShadowScale);
-		const bool sy2Valid = sy2 >= 0 && sy2 < ShadowH;
+		const int sy2 = hasNormal ? static_cast<int>((static_cast<float>(y) + (static_cast<float>(j) + 0.5f) * invN) * ShadowScale) : 0;
+		const bool sy2Valid = hasNormal && sy2 >= 0 && sy2 < ShadowH;
 
 		for (int i = 0; i < n; ++i) {
 			uint32_t a = 0, r = 0, g = 0, b = 0;
@@ -4630,60 +4717,67 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 					const uint8_t artR = static_cast<uint8_t>((s >> 16) & 0xFF);
 					const uint8_t artG = static_cast<uint8_t>((s >> 8) & 0xFF);
 					const uint8_t artB = static_cast<uint8_t>(s & 0xFF);
-					DecodedNormal nrm = hasNormal
-					    ? DecodeNormalFast(nrmRow[u * 4], nrmRow[u * 4 + 1], nrmRow[u * 4 + 2])
-					    : repNrm;
-					if (p.floor != 0 && nrm.nz < 0.70f) {
-						// Pillar/arch floor-triangle skirt (LeftTriangle/RightTriangle) is geometrically flat floor (z=0);
-						// re-project any mis-baked vertical wall normal back onto the horizontal floor hemisphere
-						nrm.nx *= 0.22f;
-						nrm.ny *= 0.22f;
-						nrm.nz = std::sqrt(std::max(0.0f, 1.0f - nrm.nx * nrm.nx - nrm.ny * nrm.ny));
-					}
 					const float ar = luts.srgbToLin[artR];
 					const float ag = luts.srgbToLin[artG];
 					const float ab = luts.srgbToLin[artB];
-					float cr = ar * ambR;
-					float cg = ag * ambG;
-					float cb = ab * ambB;
-
-					const float sm = 1.0f - nrm.roughness;
-					const float s2 = sm * sm;
-					const float specPow = 6.0f + 90.0f * s2;
-					const float kSpec = 0.85f * s2;
-					const float metalMix = sm * std::sqrt(sm);
-					const float f0r = 0.04f + (ar - 0.04f) * metalMix;
-					const float f0g = 0.04f + (ag - 0.04f) * metalMix;
-					const float f0b = 0.04f + (ab - 0.04f) * metalMix;
-					const float wWrap = baseWrap + 0.12f * nrm.roughness;
-					const float invWrap = 1.0f / (1.0f + wWrap);
-					const bool isFloorPx = isFloorBlock || (img.isTile && nrm.nz > 0.85f);
-					const int sx2 = static_cast<int>((static_cast<float>(x) + (static_cast<float>(i) + 0.5f) * invN) * ShadowScale);
-					const bool s2Valid = isFloorPx && sy2Valid && sx2 >= 0 && sx2 < ShadowW;
-
-					for (int k = 0; k < blkCount; ++k) {
-						const BlockLight &bl = blkLights[k];
-						float vSprite = 1.0f;
-						if (s2Valid && bl.shadowLayer >= 0)
-							vSprite = ShadowLayers[bl.shadowLayer].map[static_cast<size_t>(sy2) * ShadowW + sx2] * (1.0f / 255.0f);
-						const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
-						const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f);
-						float spec = 0.0f;
-						if (ndotlRaw > 0.0f && kSpec > 0.02f) {
-							const float ndoth = nrm.nx * bl.hx + nrm.ny * bl.hy + nrm.nz * bl.hz;
-							if (ndoth > 0.15f) {
-								const float tSmooth = std::clamp(ndotlRaw * (1.0f / 0.15f), 0.0f, 1.0f);
-								const float smooth = tSmooth * tSmooth * (3.0f - 2.0f * tSmooth);
-								spec = kSpec * std::pow(ndoth, specPow) * smooth;
-							}
+					float cr, cg, cb;
+					if (!hasNormal) {
+						cr = ar * flatGainR + flatAddR;
+						cg = ag * flatGainG + flatAddG;
+						cb = ab * flatGainB + flatAddB;
+					} else {
+						DecodedNormal nrm = (nrmRow != nullptr && (nrmRow[u * 3] != 0 || nrmRow[u * 3 + 1] != 0))
+						    ? DecodeNormalFast(nrmRow[u * 3], nrmRow[u * 3 + 1], nrmRow[u * 3 + 2])
+						    : repNrm;
+						if (p.floor != 0 && nrm.nz < 0.70f) {
+							// Pillar/arch floor-triangle skirt (LeftTriangle/RightTriangle) is geometrically flat floor (z=0);
+							// re-project any mis-baked vertical wall normal back onto the horizontal floor hemisphere
+							nrm.nx *= 0.22f;
+							nrm.ny *= 0.22f;
+							nrm.nz = std::sqrt(std::max(0.0f, 1.0f - nrm.nx * nrm.nx - nrm.ny * nrm.ny));
 						}
-						cr += (ar * ndotlDiff + f0r * spec) * bl.wr * vSprite;
-						cg += (ag * ndotlDiff + f0g * spec) * bl.wg * vSprite;
-						cb += (ab * ndotlDiff + f0b * spec) * bl.wb * vSprite;
+						cr = ar * ambR;
+						cg = ag * ambG;
+						cb = ab * ambB;
+
+						const float sm = 1.0f - nrm.roughness;
+						const float s2 = sm * sm;
+						const float specPow = 6.0f + 90.0f * s2;
+						const float kSpec = 0.85f * s2;
+						const float metalMix = sm * std::sqrt(sm);
+						const float f0r = 0.04f + (ar - 0.04f) * metalMix;
+						const float f0g = 0.04f + (ag - 0.04f) * metalMix;
+						const float f0b = 0.04f + (ab - 0.04f) * metalMix;
+						const float wWrap = baseWrap + 0.12f * nrm.roughness;
+						const float invWrap = 1.0f / (1.0f + wWrap);
+						const bool isFloorPx = isFloorBlock || (img.isTile && nrm.nz > 0.85f);
+						const int sx2 = static_cast<int>((static_cast<float>(x) + (static_cast<float>(i) + 0.5f) * invN) * ShadowScale);
+						const bool s2Valid = isFloorPx && sy2Valid && sx2 >= 0 && sx2 < ShadowW;
+
+						for (int k = 0; k < blkCount; ++k) {
+							const BlockLight &bl = blkLights[k];
+							float vSprite = 1.0f;
+							if (s2Valid && bl.shadowLayer >= 0)
+								vSprite = ShadowLayers[bl.shadowLayer].map[static_cast<size_t>(sy2) * ShadowW + sx2] * (1.0f / 255.0f);
+							const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
+							const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f);
+							float spec = 0.0f;
+							if (ndotlRaw > 0.0f && kSpec > 0.02f) {
+								const float ndoth = nrm.nx * bl.hx + nrm.ny * bl.hy + nrm.nz * bl.hz;
+								if (ndoth > 0.15f) {
+									const float tSmooth = std::clamp(ndotlRaw * (1.0f / 0.15f), 0.0f, 1.0f);
+									const float smooth = tSmooth * tSmooth * (3.0f - 2.0f * tSmooth);
+									spec = kSpec * FastSpecPow(ndoth, specPow) * smooth;
+								}
+							}
+							cr += (ar * ndotlDiff + f0r * spec) * bl.wr * vSprite;
+							cg += (ag * ndotlDiff + f0g * spec) * bl.wg * vSprite;
+							cb += (ab * ndotlDiff + f0b * spec) * bl.wb * vSprite;
+						}
 					}
 
 					const float peak = std::max({ cr, cg, cb });
-					const float tm = 1.0f / (1.0f + 0.28f * peak);
+					const float tm = 1.0f / (1.0f + 0.22f * peak);
 					r = luts.linToSrgb[std::clamp(static_cast<int>(cr * tm * 4095.0f + 0.5f), 0, 4095)];
 					g = luts.linToSrgb[std::clamp(static_cast<int>(cg * tm * 4095.0f + 0.5f), 0, 4095)];
 					b = luts.linToSrgb[std::clamp(static_cast<int>(cb * tm * 4095.0f + 0.5f), 0, 4095)];
@@ -5700,6 +5794,7 @@ struct Snapshot {
 	std::unordered_map<uint32_t, uint8_t> blendAlphas;
 	std::unordered_map<uint32_t, DrawOutlineInfo> drawOutlines;
 	std::unordered_set<uint32_t> chromaticLocal;
+	DynamicLightSnapshot dynLight;
 	ComposeSource src;
 	SDL_Texture *texture = nullptr; ///< the texture it is composed into (locked) or uploaded to (from Frame, when dumped)
 	bool locked = false;
@@ -5864,10 +5959,29 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	snap.blendAlphas = BlendAlphas;
 	snap.drawOutlines = DrawOutlines;
 	snap.chromaticLocal = ChromaticLocalDraws;
+	snap.dynLight.camTx = LiveDynLight.camTx;
+	snap.dynLight.camTy = LiveDynLight.camTy;
+	snap.dynLight.camCx = LiveDynLight.camCx;
+	snap.dynLight.camCy = LiveDynLight.camCy;
+	snap.dynLight.viewTransformValid = LiveDynLight.viewTransformValid;
+	snap.dynLight.viewIsTown = LiveDynLight.viewIsTown;
+	snap.dynLight.viewFrameTick = LiveDynLight.viewFrameTick;
+	snap.dynLight.lights = LiveDynLight.lights;
+	snap.dynLight.casters = LiveDynLight.casters;
+	snap.dynLight.dungeonLightGrid = LiveDynLight.dungeonLightGrid;
+	snap.dynLight.dungeonLightW = LiveDynLight.dungeonLightW;
+	snap.dynLight.dungeonLightH = LiveDynLight.dungeonLightH;
+	if (snap.dynLight.occlusionGeneration != LiveDynLight.occlusionGeneration || snap.dynLight.occlusionW != LiveDynLight.occlusionW || snap.dynLight.occlusionH != LiveDynLight.occlusionH) {
+		snap.dynLight.occlusionGrid = LiveDynLight.occlusionGrid;
+		snap.dynLight.occlusionW = LiveDynLight.occlusionW;
+		snap.dynLight.occlusionH = LiveDynLight.occlusionH;
+		snap.dynLight.occlusionGeneration = LiveDynLight.occlusionGeneration;
+	}
 	if (snap.zoom.gen != ZoomLive.gen) CopyZoom(snap.zoom, ZoomLive);
 	ComposeSource &s = snap.src;
 	s = live0;
 	s.zoom = &snap.zoom;
+	s.dynLight = &snap.dynLight;
 	s.plane = snap.havePlane ? snap.plane.data() : nullptr;
 	s.behind = snap.haveBehind ? snap.behind.data() : nullptr;
 	s.behindIdx = snap.haveBehind ? snap.behindIdx.data() : nullptr;
@@ -7891,7 +8005,7 @@ void ForgetView(const Surface &out)
 	BlendAlphas.clear();
 	DrawOutlines.clear();
 	ChromaticLocalDraws.clear();
-	FrameCasters.clear();
+	LiveDynLight.casters.clear();
 	++ViewClock;
 }
 
@@ -8139,7 +8253,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 	const int drawTop = top + (boxed ? Images[image].boxDy : 0);
 	Begin(out, image, drawLeft, drawTop, true);
 	if (ActiveCasterScope.active && image != 0 && out.surface == Target && TrackPlane == Plane.data() && TrackImage == image) {
-		FrameCasters.push_back({ image, ActiveCasterScope.footWx, ActiveCasterScope.footWy,
+		LiveDynLight.casters.push_back({ image, ActiveCasterScope.footWx, ActiveCasterScope.footWy,
 		    ActiveCasterScope.footSx, ActiveCasterScope.footSy, static_cast<int16_t>(drawLeft), static_cast<int16_t>(drawTop),
 		    Images[image].hasShadow2 });
 	}
@@ -8727,58 +8841,57 @@ bool GetDynamicLighting()
 
 void SetViewTransform(Point firstTile, Displacement offset, bool isTown, uint32_t frameTick)
 {
-	CamTx = static_cast<float>(firstTile.x) + 0.5f;
-	CamTy = static_cast<float>(firstTile.y) + 0.5f;
-	CamCx = static_cast<float>(offset.deltaX) + 32.0f;
-	CamCy = static_cast<float>(offset.deltaY) - 16.0f;
-	ViewTransformValid = true;
-	ViewIsTown = isTown;
-	ViewFrameTick = frameTick;
+	LiveDynLight.camTx = static_cast<float>(firstTile.x) + 0.5f;
+	LiveDynLight.camTy = static_cast<float>(firstTile.y) + 0.5f;
+	LiveDynLight.camCx = static_cast<float>(offset.deltaX) + 32.0f;
+	LiveDynLight.camCy = static_cast<float>(offset.deltaY) - 16.0f;
+	LiveDynLight.viewTransformValid = true;
+	LiveDynLight.viewIsTown = isTown;
+	LiveDynLight.viewFrameTick = frameTick;
 }
 
 void SetOcclusionGrid(const uint8_t *solidGrid, int width, int height)
 {
 	if (solidGrid == nullptr || width <= 0 || height <= 0) {
-		if (!OcclusionGrid.empty()) {
-			OcclusionGrid.clear();
-			OcclusionW = OcclusionH = 0;
-			++OcclusionGeneration;
-			StaticVisCache.clear();
+		if (!LiveDynLight.occlusionGrid.empty()) {
+			LiveDynLight.occlusionGrid.clear();
+			LiveDynLight.occlusionW = LiveDynLight.occlusionH = 0;
+			++LiveDynLight.occlusionGeneration;
 		}
 		return;
 	}
 	const size_t n = static_cast<size_t>(width) * height;
-	if (OcclusionW != width || OcclusionH != height || OcclusionGrid.size() != n || std::memcmp(OcclusionGrid.data(), solidGrid, n) != 0) {
-		OcclusionGrid.assign(solidGrid, solidGrid + n);
-		OcclusionW = width;
-		OcclusionH = height;
-		++OcclusionGeneration;
-		StaticVisCache.clear();
+	if (LiveDynLight.occlusionW != width || LiveDynLight.occlusionH != height || LiveDynLight.occlusionGrid.size() != n
+	    || std::memcmp(LiveDynLight.occlusionGrid.data(), solidGrid, n) != 0) {
+		LiveDynLight.occlusionGrid.assign(solidGrid, solidGrid + n);
+		LiveDynLight.occlusionW = width;
+		LiveDynLight.occlusionH = height;
+		++LiveDynLight.occlusionGeneration;
 	}
 }
 
 void SetDungeonLightGrid(const uint8_t *dLightGrid, int width, int height)
 {
 	if (dLightGrid == nullptr || width <= 0 || height <= 0) {
-		DungeonLightGrid.clear();
-		DungeonLightW = DungeonLightH = 0;
+		LiveDynLight.dungeonLightGrid.clear();
+		LiveDynLight.dungeonLightW = LiveDynLight.dungeonLightH = 0;
 		return;
 	}
 	const size_t n = static_cast<size_t>(width) * height;
-	DungeonLightGrid.assign(dLightGrid, dLightGrid + n);
-	DungeonLightW = width;
-	DungeonLightH = height;
+	LiveDynLight.dungeonLightGrid.assign(dLightGrid, dLightGrid + n);
+	LiveDynLight.dungeonLightW = width;
+	LiveDynLight.dungeonLightH = height;
 }
 
 void SetDynamicLights(const DynamicLight *lights, size_t count)
 {
-	PendingLights.clear();
-	if (lights != nullptr && count > 0) PendingLights.assign(lights, lights + count);
+	LiveDynLight.lights.clear();
+	if (lights != nullptr && count > 0) LiveDynLight.lights.assign(lights, lights + count);
 }
 
 ShadowCasterScope::ShadowCasterScope(float footWx, float footWy, int footSx, int footSy)
 {
-	if (!DynamicLightingEnabled() || !Active || ViewIsTown) return;
+	if (!DynamicLightingEnabled() || !Active || LiveDynLight.viewIsTown) return;
 	active_ = true;
 	ActiveCasterScope = { true, footWx, footWy, static_cast<int16_t>(footSx), static_cast<int16_t>(footSy) };
 }
@@ -8864,7 +8977,7 @@ uint32_t ShadeNormalPixel(uint8_t albedoR, uint8_t albedoG, uint8_t albedoB, con
 				if (ndoth > 0.05f) {
 					const float tSmooth = std::clamp(ndotlRaw * (1.0f / 0.15f), 0.0f, 1.0f);
 					const float smooth = tSmooth * tSmooth * (3.0f - 2.0f * tSmooth);
-					spec = kSpec * std::pow(ndoth, specPow) * smooth;
+					spec = kSpec * FastSpecPow(ndoth, specPow) * smooth;
 				}
 			}
 		}

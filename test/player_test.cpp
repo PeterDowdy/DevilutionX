@@ -5,6 +5,7 @@
 #include "cursor.h"
 #include "engine/assets.hpp"
 #include "init.hpp"
+#include "pack.h"
 #include "tables/playerdat.hpp"
 
 using namespace devilution;
@@ -282,6 +283,7 @@ TEST(Player, BlockAnimCooldown)
 TEST(Player, HitAnimCooldown)
 {
 	Player &player = SetupCooldownTestPlayer();
+	const int hitDam = std::max(1, static_cast<int>(player.getCharacterLevel())) << 6;
 
 	// Shrugged-off hits (damage below level threshold, not forced) do not enter PM_GOTHIT or consume cooldown.
 	StartPlrHit(player, 0, false);
@@ -289,19 +291,25 @@ TEST(Player, HitAnimCooldown)
 	EXPECT_EQ(player.hitAnimCooldown, 0);
 
 	// First real hit enters PM_GOTHIT and starts the 1-second (20-tick) cooldown.
-	StartPlrHit(player, 0, true);
+	StartPlrHit(player, hitDam, false);
 	EXPECT_EQ(player._pmode, PM_GOTHIT);
 	EXPECT_EQ(player.hitAnimCooldown, HitAnimCooldownTicks);
 
-	// Subsequent hits during cooldown do not interrupt walking/attacking/standing or re-enter PM_GOTHIT.
+	// Subsequent normal hits during cooldown do not interrupt walking/attacking/standing or re-enter PM_GOTHIT.
 	player._pmode = PM_ATTACK;
-	StartPlrHit(player, 0, true);
+	StartPlrHit(player, hitDam, false);
 	EXPECT_EQ(player._pmode, PM_ATTACK);
 	EXPECT_EQ(player.hitAnimCooldown, HitAnimCooldownTicks);
 
 	player._pmode = PM_WALK_SOUTHWARDS;
-	StartPlrHit(player, 0, true);
+	StartPlrHit(player, hitDam, false);
 	EXPECT_EQ(player._pmode, PM_WALK_SOUTHWARDS);
+	EXPECT_EQ(player.hitAnimCooldown, HitAnimCooldownTicks);
+
+	// Knockback's forced hit (forcehit = true) bypasses hitAnimCooldown so knockback still interrupts reliably.
+	player._pmode = PM_ATTACK;
+	StartPlrHit(player, 0, true);
+	EXPECT_EQ(player._pmode, PM_GOTHIT);
 	EXPECT_EQ(player.hitAnimCooldown, HitAnimCooldownTicks);
 
 	// Block and hit cooldowns are independent: active hit cooldown does not suppress PM_BLOCK.
@@ -318,7 +326,7 @@ TEST(Player, HitAnimCooldown)
 	}
 	EXPECT_EQ(player.hitAnimCooldown, 1);
 
-	StartPlrHit(player, 0, true);
+	StartPlrHit(player, hitDam, false);
 	EXPECT_EQ(player._pmode, PM_STAND);
 	EXPECT_EQ(player.hitAnimCooldown, 1);
 
@@ -326,7 +334,34 @@ TEST(Player, HitAnimCooldown)
 	ProcessPlayers();
 	EXPECT_EQ(player.hitAnimCooldown, 0);
 
-	StartPlrHit(player, 0, true);
+	StartPlrHit(player, hitDam, false);
 	EXPECT_EQ(player._pmode, PM_GOTHIT);
 	EXPECT_EQ(player.hitAnimCooldown, HitAnimCooldownTicks);
+}
+
+TEST(Player, BlackDeathDrainPersistsAcrossPackUnpack)
+{
+	Player &player = SetupCooldownTestPlayer();
+	player._pBaseStr = 30;
+	player._pBaseMag = 10;
+	player._pBaseDex = 20;
+	player._pBaseVit = 25;
+	player._pMaxHPBase = 60 << 6;
+	player._pHPBase = 60 << 6;
+	player._pMaxManaBase = 10 << 6;
+	player._pManaBase = 10 << 6;
+	const int drain = 10 << 6;
+	player.blackDeathDrain = drain;
+	CalcPlrInv(player, false);
+	const int expectedMaxHP = player._pMaxHP;
+	ASSERT_EQ(player.blackDeathDrain, drain);
+
+	PlayerPack packed {};
+	PackPlayer(packed, player);
+
+	Player reloaded {};
+	UnPackPlayer(packed, reloaded);
+	EXPECT_EQ(reloaded.blackDeathDrain, drain);
+	EXPECT_EQ(reloaded._pMaxHP, expectedMaxHP);
+	EXPECT_LE(reloaded._pHitPoints, reloaded._pMaxHP);
 }

@@ -77,8 +77,9 @@ struct PlayerPack {
 	int16_t wReserved8;   // For future use
 	uint32_t pDiabloKillLevel;
 	uint32_t pDifficulty;
-	uint32_t pDamAcFlags;  // `ItemSpecialEffectHf` is 1 byte but this is 4 bytes.
-	uint8_t reserved3[20]; // For future use
+	uint32_t pDamAcFlags; // `ItemSpecialEffectHf` is 1 byte but this is 4 bytes.
+	int32_t pBlackDeathDrain;
+	uint8_t reserved3[16]; // For future use
 };
 
 union ItemNetPack {
@@ -145,6 +146,7 @@ struct PlayerNetPack {
 
 	/** The town the player is in, or returns to from the dungeon (Player::_pCurrentTownId; 0 is Tristram). */
 	uint8_t townId;
+	int32_t pBlackDeathDrain;
 };
 #pragma pack(pop)
 

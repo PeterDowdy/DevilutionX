@@ -199,6 +199,7 @@ void PackPlayer(PlayerPack &packed, const Player &player)
 
 	packed.wReflections = Swap16LE(player.wReflections);
 	packed.pDamAcFlags = Swap32LE(static_cast<uint32_t>(player.pDamAcFlags));
+	packed.pBlackDeathDrain = SwapSigned32LE(std::max(0, player.blackDeathDrain));
 	packed.pDiabloKillLevel = Swap32LE(player.pDiabloKillLevel);
 	packed.bIsHellfire = gbIsHellfire ? 1 : 0;
 }
@@ -286,6 +287,7 @@ void PackNetPlayer(PlayerNetPack &packed, const Player &player)
 	packed.pILMinDam = Swap32LE(player._pILMinDam);
 	packed.pILMaxDam = Swap32LE(player._pILMaxDam);
 	packed.townId = player._pCurrentTownId;
+	packed.pBlackDeathDrain = SwapSigned32LE(std::max(0, player.blackDeathDrain));
 }
 
 void UnPackItem(const ItemPack &packedItem, const Player &player, Item &item, bool isHellfire)
@@ -432,6 +434,7 @@ void UnPackPlayer(const PlayerPack &packed, Player &player)
 	for (int i = 0; i < MaxBeltItems; i++)
 		UnPackItem(packed.SpdList[i], player, player.SpdList[i], isHellfire);
 
+	player.blackDeathDrain = std::max(0, SwapSigned32LE(packed.pBlackDeathDrain));
 	CalcPlrInv(player, false);
 	player.wReflections = Swap16LE(packed.wReflections);
 	player.pDiabloKillLevel = Swap32LE(packed.pDiabloKillLevel);
@@ -584,6 +587,7 @@ bool UnPackNetPlayer(const PlayerNetPack &packed, Player &player)
 		ValidateField(beltItemUsable, beltItemUsable);
 	}
 
+	player.blackDeathDrain = std::max(0, SwapSigned32LE(packed.pBlackDeathDrain));
 	CalcPlrInv(player, false);
 	player._pGold = CalculateGold(player);
 

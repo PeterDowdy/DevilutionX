@@ -5487,5 +5487,97 @@ TEST(HdTest, TheLooksOfTheLevelAreComposedAheadAndTakenByTheirFirstDraw)
 	fs::remove_all(pack);
 }
 
+TEST(HdTest, CroppedArtRendersCleanlyUnderDynamicLight)
+{
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_cropped_dynlight";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		// Write a 8x32 HD image whose top 24 rows are completely transparent so CropRows trims it to storedTop=24, storedRows=8.
+		fs::create_directories(pack / "sprite/monsters/crop");
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 32, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_FillRect(s, nullptr, 0);
+		SDL_Rect bottom { 0, 24, 8, 8 };
+		SDL_FillRect(s, &bottom, SDL_MapRGBA(s->format, 200, 180, 160, 255));
+		IMG_SavePNG(s, (pack / "sprite/monsters/crop/0.0.png").string().c_str());
+		SDL_FreeSurface(s);
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		index << "image sprite/monsters/crop/0.0.png palettes/test.pal\n";
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+	hd::SetDynamicLighting(true);
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 48, 32, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	// 4x16 1x sprite (bottom 4 rows opaque, top 12 rows transparent)
+	std::vector<uint8_t> clx = { 1, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 10, 0, 4, 0, 16, 0 };
+	for (int row = 0; row < 12; ++row)
+		clx.push_back(4); // 4 transparent pixels
+	for (int row = 0; row < 4; ++row)
+		clx.insert(clx.end(), { 0xFC, Own, Own, Own, Own });
+	const uint32_t endOff = static_cast<uint32_t>(clx.size());
+	clx[8] = static_cast<uint8_t>(endOff & 0xFF);
+	clx[9] = static_cast<uint8_t>((endOff >> 8) & 0xFF);
+	clx[10] = static_cast<uint8_t>((endOff >> 16) & 0xFF);
+	clx[11] = static_cast<uint8_t>((endOff >> 24) & 0xFF);
+
+	hd::RegisterSpriteList("Monsters\\Crop.CL2", 0, ClxSpriteList { clx.data() });
+	hd::ForgetView(out);
+	hd::SetViewTransform({ 10, 10 }, { 16, 20 }, false, 1);
+	std::vector<uint8_t> dLight(24 * 24, 2);
+	hd::SetDungeonLightGrid(dLight.data(), 24, 24);
+	hd::DynamicLight light;
+	light.wx = 10.5f;
+	light.wy = 10.5f;
+	light.wz = 1.2f;
+	light.radius = 6.0f;
+	light.r = 1.0f;
+	light.g = 0.85f;
+	light.b = 0.65f;
+	light.intensity = 1.8f;
+	light.flags = hd::LightFlagSpriteShadow;
+	hd::SetDynamicLights(&light, 1);
+
+	{
+		const hd::ShadowCasterScope caster(10.0f, 10.0f, 18, 23);
+		ClxDraw(out, { 16, 23 }, ClxSpriteList { clx.data() }[0]);
+	}
+	hd::RequestDump("cropped");
+	hd::Present(nullptr, pal);
+
+	SDL_Surface *hd = ReadPng((dump / "hd-cropped.png").string().c_str());
+	ASSERT_NE(hd, nullptr);
+	SDL_Surface *argb = SDL_ConvertSurfaceFormat(hd, SDL_PIXELFORMAT_ARGB8888, 0);
+	SDL_FreeSurface(hd);
+	// Opaque bottom rows of the sprite (1x y=20..23 -> HD y=40..47, x=32..39) must be dynamically lit and non-black
+	const SDL_Color litPx = At(argb, 35, 44);
+	EXPECT_GT(litPx.r, 80) << "cropped sprite opaque rows must render dynamically lit without corruption";
+	EXPECT_GT(litPx.r, litPx.b) << "warm dynamic light should tint red > blue";
+	// Transparent cropped top rows (1x y=8..19 -> HD y=16..39) must stay background (palette[0] = 100,100,100)
+	const SDL_Color topPx = At(argb, 35, 20);
+	ExpectColor(topPx, 100, 100, 100, "cropped transparent rows must not read out of bounds");
+
+	SDL_FreeSurface(argb);
+	SDL_FreeSurface(pal);
+	hd::SetDynamicLights(nullptr, 0);
+	hd::SetDungeonLightGrid(nullptr, 0, 0);
+	fs::remove_all(pack);
+}
+
 } // namespace
 } // namespace devilution
