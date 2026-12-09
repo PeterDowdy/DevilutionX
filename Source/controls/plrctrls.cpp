@@ -41,6 +41,7 @@
 #include "levels/trigs.h"
 #include "minitext.h"
 #include "missiles.h"
+#include "options.h"
 #include "panels/quest_log.hpp"
 #include "panels/spell_icons.hpp"
 #include "panels/spell_list.hpp"

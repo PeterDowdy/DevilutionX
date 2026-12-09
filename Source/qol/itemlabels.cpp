@@ -125,7 +125,7 @@ void AddItemToLabelQueue(int id, Point position)
 
 	position.x += *labelCenterOffsets[index];
 	position.y -= TILE_HEIGHT;
-	if ZoomView {
+	if (ZoomView) {
 		position *= 2;
 	}
 	position.x -= nameWidth / 2;

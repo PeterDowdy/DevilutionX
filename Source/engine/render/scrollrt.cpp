@@ -1501,7 +1501,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 		DrawTownRoofs(out, lightmap, position, Point {} + offset, rows, columns);
 	DrawOOB(out, lightmap, position, Point {} + offset, rows, columns);
 
-	if ZoomView {
+	if (ZoomView) {
 		Zoom(fullOut.subregionY(0, gnViewportHeight));
 		hd::NewScene(); // the view was drawn at half size and doubled: its effect layers went with its half-size picture (hd::BeforeZoom)
 	}
@@ -1555,11 +1555,11 @@ void DrawView(const Surface &out, Point startPosition)
 				continue;
 			if (megaTiles)
 				pixelCoords += Displacement { 0, TILE_HEIGHT / 2 };
-			if ZoomView
+			if (ZoomView)
 				pixelCoords *= 2;
 			if (debugGridTextNeeded && GetDebugGridText(dunCoords, debugGridText)) {
 				Size tileSize = { TILE_WIDTH, TILE_HEIGHT };
-				if ZoomView
+				if (ZoomView)
 					tileSize *= 2;
 				DrawString(out, debugGridText, { pixelCoords - Displacement { 0, tileSize.height }, tileSize },
 				    { .flags = UiFlags::ColorRed | UiFlags::AlignCenter | UiFlags::VerticalCenter });
@@ -1567,7 +1567,7 @@ void DrawView(const Surface &out, Point startPosition)
 			if (DebugGrid) {
 				int halfTileWidth = TILE_WIDTH / 2;
 				int halfTileHeight = TILE_HEIGHT / 2;
-				if ZoomView {
+				if (ZoomView) {
 					halfTileWidth *= 2;
 					halfTileHeight *= 2;
 				}
@@ -1835,7 +1835,7 @@ int RowsCoveredByPanel()
 	}
 
 	int rows = mainPanelSize.height / TILE_HEIGHT;
-	if ZoomView {
+	if (ZoomView) {
 		rows /= 2;
 	}
 
@@ -1881,7 +1881,7 @@ void TilesInView(int *rcolumns, int *rrows)
 		rows++;
 	}
 
-	if ZoomView {
+	if (ZoomView) {
 		// Half the number of tiles, rounded up
 		if ((columns & 1) != 0) {
 			columns++;
@@ -1906,7 +1906,7 @@ void CalcViewportGeometry()
 	const int pixelsToPanel = screenHeight - panelHeight;
 	Point playerPosition { screenWidth / 2, pixelsToPanel / 2 };
 
-	if ZoomView
+	if (ZoomView)
 		playerPosition.y += TILE_HEIGHT / 4;
 
 	const int tilesToTop = (playerPosition.y + TILE_HEIGHT - 1) / TILE_HEIGHT;

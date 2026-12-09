@@ -43,6 +43,7 @@
 #include "loadsave.h"
 #include "monster.h"
 #include "multi.h"
+#include "options.h"
 #include "pfile.h"
 #include "plrmsg.h"
 #include "score/score.h"
