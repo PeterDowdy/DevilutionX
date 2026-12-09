@@ -946,7 +946,6 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 	EXPECT_EQ(dungeon[19][23], 7) << "the old inn's corner is open ground";
 
 	// a game saved on a square the tavern made solid (a table: open ground in the 1997 Tristram) loads on the nearest free square
-	dPlayer[MyPlayer->position.tile.x][MyPlayer->position.tile.y] = 0;
 	MyPlayer->position.tile = MyPlayer->position.future = MyPlayer->position.old = { 52, 56 };
 	ASSERT_TRUE(solid(MyPlayer->position.tile));
 	SaveGame();
@@ -957,7 +956,6 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 
 	// a game saved in one of the mod's retired towns (1: the separate room, 2: the loft) loads in Tristram, at the tavern's door
 	for (const uint8_t retired : { uint8_t { 1 }, uint8_t { 2 } }) {
-		dPlayer[MyPlayer->position.tile.x][MyPlayer->position.tile.y] = 0;
 		MyPlayer->position.tile = MyPlayer->position.future = MyPlayer->position.old = { 35, 40 }; // (the separate room's door)
 		MyPlayer->_pCurrentTownId = retired;
 		SaveGame();
