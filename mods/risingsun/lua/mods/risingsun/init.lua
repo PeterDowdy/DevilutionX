@@ -81,6 +81,57 @@ towns.setNpc(0, { role = "tavern", x = 49, y = 58, anim = "towners\\twnf\\twnfle
   order = { 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 },
   drawAfter = { x = 49, y = 59 } })
 
+-- The Rising Sun's loft: the attic under the hall's thatch, reached by the ladder in the bar wing (Tristram 48, 60).
+-- A town map of its own (docs/custom-towns.md), townId 2: climbing the ladder is a town switch, standing on the hatch takes the hero
+-- back down. The room (work/tavern3d/loft_layout.py in the remaster repo): 5 squares across (33..37) and 13 long (27..39); the west
+-- slope of the roof seen from inside with the eaves storage under it (column 33, solid), the back gable with the chimney stack and a
+-- shuttered window, a rough bed, two straw pallets, a lodger's chest, crates and sacks; the east slope and the front gable cut away low.
+-- Light: dim (ambient), lit by the engine: the lantern on the crate by the hatch, a candle stub by the bed, daylight from the window.
+-- The tileset is rendered under an even, neutral light (no lantern glow baked in); 1x pillars use the room's own palette loft.pal
+-- (8 ramps of 16 in 0..127, town.pal's shared colours in 128..255).
+
+towns.register({
+  townId = LOFT,
+  name = "The Loft",
+  assets = {
+    dungeonCel = "levels\\risingsun\\loft.cel",
+    megaTile = "levels\\risingsun\\loft.til",
+    min = "levels\\risingsun\\loft.min",
+    sol = "levels\\risingsun\\loft.sol",
+    microTileLen = 16,
+    hdTileset = "loft",
+    palette = "levels\\risingsun\\loft.pal",
+  },
+  -- Piece 0 of the tileset is blank and solid: everything outside the room
+  fillPiece = 0,
+  emptyPiece = 0,
+  bounds = { min = { x = 30, y = 24 }, max = { x = 40, y = 42 } },
+  -- the room is squares 33..37 x 27..39; the .dun covers 32..37 x 26..39 (megatiles of 2 x 2)
+  sectors = { { path = "levels\\risingsun\\loft.dun", x = 32, y = 26 } },
+  entries = {
+    { type = "main", x = 35, y = 37 },
+    { type = "townswitch", fromTown = 0, x = 35, y = 37 },
+  },
+  triggers = {
+    -- the hatch, the ladder's top: standing on it takes the hero down into the bar wing
+    { kind = "town", town = 0, x = 34, y = 37, label = "Down the ladder" },
+  },
+  portals = { { x = 35, y = 30 }, { x = 36, y = 30 }, { x = 35, y = 35 }, { x = 36, y = 35 } },
+  -- 0 = fully lit .. 15 = dark
+  ambient = 11,
+  lights = {
+    { x = 33, y = 36, radius = 5, intensity = 12, flicker = "candle" },  -- the lantern on the crate by the hatch
+    { x = 33, y = 30, radius = 3, intensity = 9, flicker = "candle" },   -- the candle stub by the bed
+    { x = 34, y = 28, radius = 3, intensity = 7 },                       -- daylight through the shutters' gap
+  },
+  -- nobody lives up here (an empty list: no NPCs, not Tristram's)
+  npcs = {},
+})
+
+-- Tristram: the ladder's foot in the bar wing takes the hero up; coming down he stands beside it
+towns.addTrigger(0, { kind = "town", town = LOFT, x = 48, y = 60, label = "Up the ladder" })
+towns.addEntry(0, { type = "townswitch", fromTown = LOFT, x = 49, y = 60 })
+
 -- The separate room (12-06..12-08: the tavern as a town map of its own). Nothing leads here any more since the tavern stands in
 -- Tristram (12-09); it stays registered, with its tiles, until it is decided what becomes of it.
 towns.register({

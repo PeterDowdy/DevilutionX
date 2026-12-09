@@ -934,6 +934,53 @@ TEST_F(RisingSunRoom, TwoLongTablesWithATwoSquareAisle)
 	}
 }
 
+/** The loft (town 2, init.lua): its room as the game builds it from loft.dun at 32, 26; the hatch takes the hero down, he arrives beside it. */
+TEST(RisingSunLoft, EveryFloorSquareIsReachedFromTheHatch)
+{
+	const std::string dir = DEVILUTIONX_RISINGSUN_DIR "/levels/risingsun/";
+	const std::vector<uint16_t> dun = ReadWords(dir + "loft.dun"), til = ReadWords(dir + "loft.til");
+	std::ifstream in(dir + "loft.sol", std::ios::binary);
+	const std::vector<uint8_t> sol((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+	ASSERT_GE(dun.size(), 2U);
+	ASSERT_EQ(dun.size(), 2U + dun[0] * dun[1]);
+	const Point origin { 32, 26 }, hatch { 34, 37 }, arrival { 35, 37 };
+	const auto piece = [&](Point p) {
+		const int dx = p.x - origin.x, dy = p.y - origin.y;
+		if (dx < 0 || dy < 0 || dx >= 2 * dun[0] || dy >= 2 * dun[1]) return 0;
+		const int mega = dun[2 + (dy / 2) * dun[0] + dx / 2];
+		return mega == 0 ? 0 : static_cast<int>(til[(mega - 1) * 4 + (dy % 2) * 2 + (dx % 2)]);
+	};
+	const auto floor = [&](Point p) { const int q = piece(p); return q != 0 && static_cast<size_t>(q) < sol.size() && (sol[q] & 1) == 0; };
+	EXPECT_NE(sol[0] & 1, 0) << "piece 0 (outside the room) is solid";
+	EXPECT_TRUE(floor(hatch));
+	EXPECT_TRUE(floor(arrival));
+	std::set<std::pair<int, int>> seen { { arrival.x, arrival.y } };
+	std::vector<Point> todo { arrival };
+	while (!todo.empty()) {
+		const Point p = todo.back();
+		todo.pop_back();
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dy = -1; dy <= 1; dy++) {
+				const Point n = p + Displacement { dx, dy };
+				if ((dx == 0 && dy == 0) || !floor(n) || seen.count({ n.x, n.y }) != 0) continue;
+				if (dx != 0 && dy != 0 && !(floor(p + Displacement { dx, 0 }) && floor(p + Displacement { 0, dy }))) continue;
+				seen.insert({ n.x, n.y });
+				todo.push_back(n);
+			}
+		}
+	}
+	EXPECT_EQ(seen.count({ hatch.x, hatch.y }), 1U);
+	int floors = 0;
+	for (int x = origin.x; x < origin.x + 2 * dun[0]; x++) {
+		for (int y = origin.y; y < origin.y + 2 * dun[1]; y++) {
+			if (!floor({ x, y })) continue;
+			floors++;
+			EXPECT_EQ(seen.count({ x, y }), 1U) << "cut off: " << Point(x, y);
+		}
+	}
+	EXPECT_GT(floors, 30);
+}
+
 /** The sprite Ogden leans on the bar with (init.lua npcs anim): a CEL of 16 frames, each a whole 96 x 96 frame. */
 TEST_F(RisingSunRoom, OgdenLeanSpriteIsAWholeCel)
 {
@@ -1055,6 +1102,16 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 		for (int dy = -1; dy <= 1; dy++)
 			besideOgden += (dx != 0 || dy != 0) && seen.count({ ogden.x + dx, ogden.y + dy }) != 0 ? 1 : 0;
 	EXPECT_GT(besideOgden, 0) << "Ogden can be talked to";
+	// the ladder takes the hero up to the loft (town 2, a town of its own without people), and back down beside it
+	bool upTheLadder = false;
+	for (const TownTrigger &trigger : GetTownRegistry().GetTown(TristramTownId).triggers)
+		upTheLadder = upTheLadder || (trigger.position == ladder && trigger.msg == WM_DIABTOWNSWITCH && trigger.level == 2);
+	EXPECT_TRUE(upTheLadder);
+	EXPECT_EQ(GetTownRegistry().GetTown(TristramTownId).GetEntryPoint(ENTRY_TOWNSWITCH, 2), Point(49, 60));
+	ASSERT_TRUE(GetTownRegistry().HasTown(2));
+	EXPECT_TRUE(GetTownRegistry().GetTown(2).ownNpcs);
+	EXPECT_TRUE(ResolveTownerEntries(&GetTownRegistry().GetTown(2)).empty()) << "nobody lives in the loft";
+
 	// Ogden behind his bar
 	bool foundOgden = false;
 	for (const Towner &towner : Towners) {
