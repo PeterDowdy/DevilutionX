@@ -449,7 +449,8 @@ TEST_F(CustomTownSaves, RisingSunRegistersItsLights)
 	EXPECT_EQ(tavern.decorations[0].width, 96);
 	EXPECT_EQ(tavern.decorations[0].offset, Displacement(-32, 0));
 	EXPECT_FALSE(tavern.decorations[0].lit);
-	// Tristram: fully lit outside, its tavern's inside lit by its own lights (TownInterior)
+	// Tristram (registered with what mods added as each game starts): fully lit outside, its tavern's inside lit by its own lights
+	InitializeTristram();
 	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
 	EXPECT_FALSE(tristram.ambientLight.has_value()) << "Tristram stays fully lit";
 	ASSERT_EQ(tristram.interiors.size(), 1U);
@@ -1080,6 +1081,16 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 		EXPECT_EQ(SOLData[qp.piece], SOLData[dPiece[qp.position.x][qp.position.y]]) << qp.position;
 		EXPECT_EQ(TownInteriorAt(qp.position), 0);
 	}
+
+	// a game saved on a square the tavern made solid (a table: open ground in the 1997 Tristram) loads on the nearest free square
+	dPlayer[MyPlayer->position.tile.x][MyPlayer->position.tile.y] = 0;
+	MyPlayer->position.tile = MyPlayer->position.future = MyPlayer->position.old = { 52, 56 };
+	ASSERT_TRUE(solid(MyPlayer->position.tile));
+	SaveGame();
+	ASSERT_TRUE(LoadGame(true).has_value());
+	EXPECT_EQ(GetCurrentTownId(), TristramTownId);
+	EXPECT_FALSE(solid(MyPlayer->position.tile)) << MyPlayer->position.tile;
+	EXPECT_LE(Point(MyPlayer->position.tile).WalkingDistance(Point { 52, 56 }), 2);
 }
 
 /** init.lua as the game runs it: Ogden leans on his bar in Tristram's tavern (his own sprite, drawn with the bar's end); the separate room keeps its own. */
