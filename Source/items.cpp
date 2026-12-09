@@ -2442,13 +2442,6 @@ hd::HeldPiece HdHeldPiece(const Item *item)
 	return { item->_iCurs, -1, {} };
 }
 
-void OptionHeroArtChanged()
-{
-	hd::SetHeroArt(static_cast<hd::HeroArt>(*GetOptions().Graphics.heroArt));
-}
-
-const auto OptionChangeHandlerHeroArt = (GetOptions().Graphics.heroArt.SetValueChangedCallback(OptionHeroArtChanged), true);
-
 } // namespace
 
 namespace {

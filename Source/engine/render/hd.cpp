@@ -315,56 +315,47 @@ std::deque<UniqueItemArt> ItemUniqueArts;        ///< by unique item index (stab
 uint32_t ItemUniqueGeneration = 1;               ///< changes whenever one of them is worked out again
 const UniqueItemArt *ItemUnique = nullptr;       ///< the unique item's art while an ItemGraphic for it lives
 
-/** One sprite file's frames drawn holding one item ("plrgfx/warrior/wls/wlsas" in a held folder's render.json). */
+/** One sprite file's layers of one item ("plrgfx/warrior/wls/wlsas" in a layer folder's render.json). */
 struct HeldKit {
 	uint8_t dirs = 0;    ///< the groups (a hero's directions) it has frames of, a bit each
 	uint16_t frames = 0; ///< frames in each
 };
-/** A folder of hero renders: "held <dir>" (one weapon each) or "pairs <dir>" (a weapon and a shield each, or a shield alone). */
+/** The folder of item layers ("layers <dir>"): one key (an item, or a set's generic item) each. */
 struct HeroArtFolder {
-	std::string prefix;                                                             ///< what the pack files of its frames start with: "held/", "pairs/"
-	std::string dir;                                                                ///< <dir>/<key>/render.json and its frames; empty: none
-	std::string rel;                                                                ///< the same folder in the pack's archives ("held"); empty when the hd.txt line (or variable) gave an absolute path
-	std::unordered_map<std::string, std::unordered_map<std::string, HeldKit>> kits; ///< "c057", "c057~doombringer", "c057+c083" -> sprite path -> its kit
+	std::string prefix;                                                             ///< what the pack files of its layers start with: "layers/"
+	std::string dir;                                                                ///< <dir>/<key>/render.json and its layers; empty: none
+	std::string rel;                                                                ///< the same folder in the pack's archives ("layers"); empty when the hd.txt line (or variable) gave an absolute path
+	std::unordered_map<std::string, std::unordered_map<std::string, HeldKit>> kits; ///< "c057", "c057~doombringer", "_weapon" -> sprite path -> its kit
 	uint32_t kitCount = 0;
 };
-HeroArtFolder HeldFolder { "held/", {}, {}, {}, 0 };    ///< DEVILUTIONX_HD_HELD
-HeroArtFolder PairFolder { "pairs/", {}, {}, {}, 0 };   ///< DEVILUTIONX_HD_PAIRS
 HeroArtFolder LayerFolder { "layers/", {}, {}, {}, 0 }; ///< DEVILUTIONX_HD_LAYERS: item layers composed over the hero's body ("layers <dir>")
-std::string HeldPalette;                                ///< the reference palette of held art whose weapon set's frame the pack lacks: that of the pack's hero art
+std::string HeldPalette;                                ///< the reference palette of layers whose weapon set's frame the pack lacks: that of the pack's hero art
 uint32_t HeldGeneration = 1;                            ///< changes whenever a pack is loaded
-size_t HeldImageCount = 0;                              ///< images of held art: not in the manifest, so Images is kept that much larger than the manifest (ImageId)
-/** What one hero holds: the folders its art may be in, most specific first ("pairs/c057+c083", "held/c057~doombringer", "held/c057"). */
+size_t HeldImageCount = 0;                              ///< images of composed hero art: not in the manifest, so Images is kept that much larger than the manifest (ImageId)
+/** What one hero holds: the composed frames its art is ("layered/<weapon keys>/<shield keys>", see LayersOf). */
 struct HeldChoice {
-	std::vector<std::string> folders;
+	std::string folder;
 };
-std::unordered_map<std::string, HeldChoice> HeldChoices; ///< by the folders joined with "|", made once each (stable addresses)
+std::unordered_map<std::string, HeldChoice> HeldChoices; ///< by the folder, made once each (stable addresses)
 /** What a hero (HeldItem's ``who``) holds, and its frames that hold held art for it. */
 struct HeroHeld {
 	const HeldChoice *choice = nullptr;
 	std::vector<const uint8_t *> frames; ///< Sprites keys
 };
 std::unordered_map<const void *, HeroHeld> HeldBy;
-const HeldChoice *HeldNow = nullptr; ///< while a HeldItem with held art lives
+const HeldChoice *HeldNow = nullptr; ///< while a HeldItem with composed art lives
 HeroHeld *HeldHero = nullptr;
 const void *HeldWho = nullptr;
-std::atomic<HeroArt> HeroArtLevel { HeroArt::UniqueWeaponsAndShields }; ///< SetHeroArt; changed under ImagesMutex
 
 /** The held choices (nullptr: the set's art) whose art was asked for ahead (HeroAhead, PreloadHeroArt), by the sprite data they are of. */
 std::unordered_map<const void *, std::vector<const HeldChoice *>> AheadOwners;
 void HeroFrameFiles(const HeldChoice *choice, const std::vector<const uint8_t *> &keys, std::vector<AheadFile> &out);
 void LoadAhead(const std::vector<AheadFile> &files);
 
-/** Whether HD art is currently shown (pack loaded and Graphics option is not "Original"). */
-bool ShowHd()
-{
-	return Active && HeroArtLevel.load(std::memory_order_relaxed) != HeroArt::Original;
-}
-
-/** Whether ``file`` is a frame of a hero render folder ("held/...", "pairs/...", "layers/..."), or a hero frame composed of layers ("layered/..."). */
+/** Whether ``file`` is an item layer ("layers/..."), or a hero frame composed of layers ("layered/..."). */
 bool HeroArtFile(const std::string &file)
 {
-	return file.compare(0, 5, "held/") == 0 || file.compare(0, 6, "pairs/") == 0 || file.compare(0, 7, "layers/") == 0 || file.compare(0, 8, "layered/") == 0;
+	return file.compare(0, 7, "layers/") == 0 || file.compare(0, 8, "layered/") == 0;
 }
 
 /** Whether ``file`` is a hero frame composed of its body and item layers (ComposeLayers): no file of its own. */
@@ -948,11 +939,10 @@ void SubBytes(HdImage &img, size_t n)
 	ResidentBytes -= n;
 }
 
-/** Where the pack file ``file`` is on disk: held art ("held/<key>/...") and pair art ("pairs/<key>/...") in their folders, the rest in the pack. */
+/** Where the pack file ``file`` is on disk: item layers ("layers/<key>/...") in their folder, the rest in the pack. */
 std::string PathOf(const std::string &file)
 {
-	for (const HeroArtFolder *folder : { &HeldFolder, &PairFolder, &LayerFolder })
-		if (!folder->dir.empty() && file.compare(0, folder->prefix.size(), folder->prefix) == 0) return folder->dir + file.substr(folder->prefix.size() - 1);
+	if (!LayerFolder.dir.empty() && file.compare(0, LayerFolder.prefix.size(), LayerFolder.prefix) == 0) return LayerFolder.dir + file.substr(LayerFolder.prefix.size() - 1);
 	return PackDir + "/" + file;
 }
 
@@ -961,14 +951,12 @@ bool IsAbsolutePath(std::string_view path)
 	return !path.empty() && (path[0] == '/' || path[0] == '\\' || (path.size() > 1 && path[1] == ':'));
 }
 
-/** The name of the pack file ``file`` in the pack's archives (held and pair art under their folder's), or nothing: it is only ever loose. */
+/** The name of the pack file ``file`` in the pack's archives (item layers under their folder's), or nothing: it is only ever loose. */
 std::string ArchiveName(const std::string &file)
 {
 	if (LayeredFile(file)) return {}; // (no file: made of others)
-	for (const HeroArtFolder *folder : { &HeldFolder, &PairFolder, &LayerFolder }) {
-		if (folder->dir.empty() || file.compare(0, folder->prefix.size(), folder->prefix) != 0) continue;
-		return folder->rel.empty() ? std::string() : folder->rel + file.substr(folder->prefix.size() - 1);
-	}
+	if (!LayerFolder.dir.empty() && file.compare(0, LayerFolder.prefix.size(), LayerFolder.prefix) == 0)
+		return LayerFolder.rel.empty() ? std::string() : LayerFolder.rel + file.substr(LayerFolder.prefix.size() - 1);
 	return file;
 }
 
@@ -1065,10 +1053,6 @@ void StoreImg8(const Img8Image &pic, bool keepClear, HdImage &img)
 		img.px[i] = colours[pic.indices[i]];
 }
 
-/**
- * Whether ``file`` is one of the pack's images, and the reference palette it was made against: the manifest's, or held (or pair) art that
- * its folder's render.json lists ("held/<key>/plrgfx/<path>/<group>.<frame>.png"), with the palette of the weapon set's frame it stands in for.
- */
 /** Whether the folder ``folder``'s key ``key`` has the frame ``path`` ("plrgfx/warrior/wls/wlsas/0.3.png"): its render.json lists it. */
 bool KitHasFrame(const HeroArtFolder &folder, const std::string &key, const std::string &path)
 {
@@ -1159,6 +1143,11 @@ bool LooksOf(const std::string &file, std::string &body, std::vector<std::string
 	return at == pathAt + 1;
 }
 
+/**
+ * Whether ``file`` is one of the pack's images, and the reference palette it was made against: the manifest's, a composed frame's body's, or
+ * an item layer that its folder's render.json lists ("layers/<key>/plrgfx/<path>/<group>.<frame>.png"), with the palette of the weapon set's
+ * frame it is laid over.
+ */
 bool PackImage(const std::string &file, std::string &palette)
 {
 	if (const auto entry = Manifest.find(file); entry != Manifest.end()) {
@@ -1179,13 +1168,10 @@ bool PackImage(const std::string &file, std::string &palette)
 		palette = Manifest.find(body)->second;
 		return true;
 	}
-	const HeroArtFolder *folder = nullptr;
-	for (const HeroArtFolder *f : { &HeldFolder, &PairFolder, &LayerFolder })
-		if (!f->kits.empty() && file.compare(0, f->prefix.size(), f->prefix) == 0) folder = f;
-	if (folder == nullptr) return false;
-	const size_t keyAt = folder->prefix.size();
+	if (LayerFolder.kits.empty() || file.compare(0, LayerFolder.prefix.size(), LayerFolder.prefix) != 0) return false;
+	const size_t keyAt = LayerFolder.prefix.size();
 	const size_t keyEnd = file.find('/', keyAt);
-	if (keyEnd == std::string::npos || !KitHasFrame(*folder, file.substr(keyAt, keyEnd - keyAt), file.substr(keyEnd + 1))) return false;
+	if (keyEnd == std::string::npos || !KitHasFrame(LayerFolder, file.substr(keyAt, keyEnd - keyAt), file.substr(keyEnd + 1))) return false;
 	const auto generic = Manifest.find("sprite/" + file.substr(keyEnd + 1));
 	palette = generic != Manifest.end() ? generic->second : HeldPalette;
 	return true;
@@ -1711,7 +1697,7 @@ HdImage DescribeImage(const std::string &file, const std::string &palette, int l
 	const auto key = PaletteKeys.emplace(palette, static_cast<uint32_t>(PaletteKeys.size()));
 	img.palette = key.first->second;
 	PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
-	const bool held = HeroArtFile(file); // a hero's art (held or pair)
+	const bool held = HeroArtFile(file); // a hero's art (a layer, or composed)
 	const bool look = LookFile(file);    // a monster's look (composed)
 	for (const char *world : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/", "sprite/items/", "sprite/objects/", "sprite/missiles/", "sprite/levels/", "sprite/nlevels/", "tile/", "prop/" })
 		img.world = img.world || held || look || file.rfind(world, 0) == 0;
@@ -5040,7 +5026,7 @@ void TrimAfterUnloads(size_t freed, bool now = false)
 #endif
 }
 
-/** Whether ``img`` is a hero's art (the weapon set's, held or pair art): the game frees a hero's sprites and loads them again at every level. */
+/** Whether ``img`` is a hero's art (the weapon set's, a layer or composed): the game frees a hero's sprites and loads them again at every level. */
 bool HeroArtImage(const HdImage &img)
 {
 	return img.file.compare(0, 14, "sprite/plrgfx/") == 0 || HeroArtFile(img.file);
@@ -6191,8 +6177,8 @@ private:
 };
 
 /**
- * Reads the folders under ``folder``'s dir (see "held <dir>" and "pairs <dir>" in hd.hpp): each one's render.json, which says what frames it
- * has. ``line`` is its hd.txt line, ``override`` its environment variable (set: it wins, empty: none).
+ * Reads the folders under ``folder``'s dir (see "layers <dir>" in hd.hpp): each one's render.json, which says what frames it has. ``line`` is
+ * its hd.txt line, ``override`` its environment variable (set: it wins, empty: none).
  */
 void LoadHeroArt(HeroArtFolder &folder, std::string line, const char *override)
 {
@@ -6273,8 +6259,6 @@ void Init()
 	}
 	std::istringstream index(std::string(text.begin(), text.end()));
 	std::string line;
-	std::string held;
-	std::string pairs;
 	std::string layers;
 	FreeSilhouette = false;
 	PixelShading = false;
@@ -6347,10 +6331,6 @@ void Init()
 				b = dash == std::string::npos ? a : std::atoi(range.c_str() + dash + 1);
 				if (a >= 0 && b >= a && b < 65536) PropFloorLines[tileset].emplace_back(a, b);
 			}
-		} else if (kind == "held") {
-			words >> held;
-		} else if (kind == "pairs") {
-			words >> pairs;
 		} else if (kind == "layers") {
 			words >> layers;
 		} else if (kind == "look") {
@@ -6394,14 +6374,6 @@ void Init()
 	}
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
-		HeldFolder.dir.clear();
-		HeldFolder.rel.clear();
-		HeldFolder.kits.clear();
-		HeldFolder.kitCount = 0;
-		PairFolder.dir.clear();
-		PairFolder.rel.clear();
-		PairFolder.kits.clear();
-		PairFolder.kitCount = 0;
 		LayerFolder.dir.clear();
 		LayerFolder.rel.clear();
 		LayerFolder.kits.clear();
@@ -6410,8 +6382,6 @@ void Init()
 		++HeldGeneration;
 	}
 	HeldPalette.clear();
-	LoadHeroArt(HeldFolder, held, "DEVILUTIONX_HD_HELD");
-	LoadHeroArt(PairFolder, pairs, "DEVILUTIONX_HD_PAIRS");
 	LoadHeroArt(LayerFolder, layers, "DEVILUTIONX_HD_LAYERS");
 	if (const char *dump = std::getenv("DEVILUTIONX_HD_DUMP"); dump != nullptr) {
 		DumpDir = dump;
@@ -6712,8 +6682,12 @@ HeldItem::HeldItem(const void *who, int cursorGraphic, int uniqueIndex, std::str
 
 namespace {
 
-/** Where the frames of a hero holding ``weapon`` and ``shield`` have their art, most specific first (see HeldItem); none: the set's art. */
-std::vector<std::string> HeldFoldersFor(HeldPiece weapon, HeldPiece shield)
+/**
+ * The composed frames of a hero holding ``weapon`` and ``shield`` ("layered/<weapon keys>/<shield keys>", see HeldItem): per hand the keys
+ * the layer folder has, the item's own (the unique's, then its picture's) before the set's generic item ("_weapon", "_shield"). Empty: the
+ * set's art. A frame without a layer for either hand is the set's art as it is (ComposeLayers, LayersOf).
+ */
+std::string HeldFolderFor(HeldPiece weapon, HeldPiece shield)
 {
 	// The names an item's art may be under, most specific first: its unique's own ("c057~doombringer"), its picture's ("c057")
 	const auto names = [](const HeldPiece &piece) {
@@ -6725,50 +6699,26 @@ std::vector<std::string> HeldFoldersFor(HeldPiece weapon, HeldPiece shield)
 		out.emplace_back(name);
 		return out;
 	};
-	const HeroArt level = HeroArtLevel.load();
-	const std::vector<std::string> weapons = names(weapon);
-	std::vector<std::string> folders;
-	if (level >= HeroArt::UniqueWeaponsAndShields && shield.cursorGraphic >= 0 && !PairFolder.kits.empty()) {
-		const std::vector<std::string> shields = names(shield);
-		for (const std::string &w : weapons.empty() ? std::vector<std::string> { std::string() } : weapons) {
-			for (const std::string &s : shields) {
-				const std::string key = w.empty() ? s : w + "+" + s; // "c057+c083", or a shield alone's "c083"
-				if (PairFolder.kits.count(key) != 0) folders.push_back(PairFolder.prefix + key);
-			}
-		}
-	}
-	// The weapon's own art: with a shield only where pairs are looked for (a weapon set with a shield is a set of its own; its art falls
-	// back on the weapon's only where the held art has frames of it)
-	if (level >= HeroArt::UniqueWeapons && (shield.cursorGraphic < 0 || level >= HeroArt::UniqueWeaponsAndShields)) {
-		for (const std::string &w : weapons)
-			if (HeldFolder.kits.count(w) != 0) folders.push_back(HeldFolder.prefix + w);
-	}
-	// Then the body with a layer for each hand ("layers <dir>"): the item's own (the unique's, then its picture's) where the level shows it,
-	// else the set's generic item ("_weapon", "_shield"). A frame without any of them is the set's art as it is (ComposeLayers, LayersOf)
-	if (!LayerFolder.kits.empty() && level >= HeroArt::ScaledUp) {
-		const auto keys = [](const std::vector<std::string> &own, const char *generic) {
-			std::string list;
-			for (const std::string &key : own)
-				if (LayerFolder.kits.count(key) != 0) list += (list.empty() ? "" : ",") + key;
-			if (LayerFolder.kits.count(generic) != 0) list += (list.empty() ? "" : ",") + std::string(generic);
-			return list.empty() ? std::string("-") : list;
-		};
-		const std::string w = keys(level >= HeroArt::UniqueWeapons ? weapons : std::vector<std::string> {}, "_weapon");
-		const std::string s = keys(level >= HeroArt::UniqueWeaponsAndShields ? names(shield) : std::vector<std::string> {}, "_shield");
-		if (w != "-" || s != "-") folders.push_back("layered/" + w + "/" + s);
-	}
-	return folders;
+	if (LayerFolder.kits.empty()) return {};
+	const auto keys = [](const std::vector<std::string> &own, const char *generic) {
+		std::string list;
+		for (const std::string &key : own)
+			if (LayerFolder.kits.count(key) != 0) list += (list.empty() ? "" : ",") + key;
+		if (LayerFolder.kits.count(generic) != 0) list += (list.empty() ? "" : ",") + std::string(generic);
+		return list.empty() ? std::string("-") : list;
+	};
+	const std::string w = keys(names(weapon), "_weapon");
+	const std::string s = keys(names(shield), "_shield");
+	if (w == "-" && s == "-") return {};
+	return "layered/" + w + "/" + s;
 }
 
-/** The HeldChoice of ``folders`` (HeldFoldersFor), made once; nullptr for none. Under ImagesMutex. */
-const HeldChoice *HeldChoiceOf(std::vector<std::string> folders)
+/** The HeldChoice of ``folder`` (HeldFolderFor), made once; nullptr for none. Under ImagesMutex. */
+const HeldChoice *HeldChoiceOf(std::string folder)
 {
-	if (folders.empty()) return nullptr;
-	std::string key;
-	for (const std::string &folder : folders)
-		key += (key.empty() ? "" : "|") + folder;
-	auto found = HeldChoices.find(key);
-	if (found == HeldChoices.end()) found = HeldChoices.emplace(key, HeldChoice { std::move(folders) }).first;
+	if (folder.empty()) return nullptr;
+	auto found = HeldChoices.find(folder);
+	if (found == HeldChoices.end()) found = HeldChoices.emplace(folder, HeldChoice { folder }).first;
 	return &found->second;
 }
 
@@ -6776,10 +6726,10 @@ const HeldChoice *HeldChoiceOf(std::vector<std::string> folders)
 
 HeldItem::HeldItem(const void *who, HeldPiece weapon, HeldPiece shield)
 {
-	if (!Active || who == nullptr || (HeldFolder.kits.empty() && PairFolder.kits.empty() && LayerFolder.kits.empty())) return;
-	std::vector<std::string> folders = HeldFoldersFor(weapon, shield); // where to look, most specific first; none: the set's art, as before
+	if (!Active || who == nullptr || LayerFolder.kits.empty()) return;
+	std::string folder = HeldFolderFor(weapon, shield); // empty: the set's art, as before
 	const std::lock_guard<std::mutex> lock(ImagesMutex);
-	const HeldChoice *choice = HeldChoiceOf(std::move(folders));
+	const HeldChoice *choice = HeldChoiceOf(std::move(folder));
 	HeroHeld &hero = HeldBy[who];
 	if (hero.choice != choice) LetGoOfHeld(who, hero); // another item (or none): what the frames drew of the last one is let go of
 	hero.choice = choice;
@@ -6809,7 +6759,7 @@ std::string HeldArt(const void *who)
 	const std::lock_guard<std::mutex> lock(ImagesMutex);
 	const auto found = HeldBy.find(who);
 	if (found == HeldBy.end() || found->second.choice == nullptr) return {};
-	const std::string &folder = found->second.choice->folders.front();
+	const std::string &folder = found->second.choice->folder;
 	return folder.substr(folder.find('/') + 1);
 }
 
@@ -6817,10 +6767,6 @@ HeldUse Held()
 {
 	const std::lock_guard<std::mutex> lock(ImagesMutex);
 	HeldUse use;
-	use.items = static_cast<uint32_t>(HeldFolder.kits.size());
-	use.kits = HeldFolder.kitCount;
-	use.pairs = static_cast<uint32_t>(PairFolder.kits.size());
-	use.pairKits = PairFolder.kitCount;
 	use.layers = static_cast<uint32_t>(LayerFolder.kits.size());
 	use.layerKits = LayerFolder.kitCount;
 	use.composed = ComposedLoads;
@@ -6829,47 +6775,14 @@ HeldUse Held()
 	return use;
 }
 
-void SetHeroArt(HeroArt level)
-{
-	const std::lock_guard<std::mutex> lock(ImagesMutex);
-	if (HeroArtLevel.load() == level) return;
-	HeroArtLevel.store(level);
-	// What heroes drew at the old level is let go of (loaded again when drawn again), and what they hold is looked up again (HeldItem)
-	for (auto &[who, hero] : HeldBy)
-		LetGoOfHeld(who, hero);
-	++HeldGeneration;
-	if (level != HeroArt::Original) return;
-	for (auto &[key, entry] : Sprites) {
-		for (const uint32_t id : entry.images)
-			LetGo(id);
-		entry.images.clear();
-	}
-	Overlays.clear();
-	QueuedIcons.clear();
-	DrawOutlines.clear();
-	DrawLights.clear();
-	DrawLevels.clear();
-	BlendAlphas.clear();
-	ChromaticLocalDraws.clear();
-	std::fill(Plane.begin(), Plane.end(), PixelProvenance {});
-	std::fill(BehindProv.begin(), BehindProv.end(), PixelProvenance {});
-	std::fill(Behind2Prov.begin(), Behind2Prov.end(), PixelProvenance {});
-}
-
-HeroArt GetHeroArt()
-{
-	return HeroArtLevel.load();
-}
-
 void PreloadHeroArt(HeldPiece weapon, HeldPiece shield, const std::vector<ClxSpriteSheet> &sheets)
 {
-	if (!Active || !ShowHd() || sheets.empty()) return;
-	const bool anyHeld = !HeldFolder.kits.empty() || !PairFolder.kits.empty() || !LayerFolder.kits.empty();
-	std::vector<std::string> folders = anyHeld ? HeldFoldersFor(weapon, shield) : std::vector<std::string> {};
+	if (!Active || sheets.empty()) return;
+	std::string folder = HeldFolderFor(weapon, shield);
 	std::vector<AheadFile> files;
 	{
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
-		const HeldChoice *choice = HeldChoiceOf(std::move(folders));
+		const HeldChoice *choice = HeldChoiceOf(std::move(folder));
 		std::vector<const uint8_t *> keys;
 		for (const ClxSpriteSheet &sheet : sheets) {
 			for (uint16_t g = 0; g < sheet.numLists(); ++g) {
@@ -8032,15 +7945,12 @@ void ForgetView(const Surface &out)
 
 namespace {
 
-/** The pack file of the hero frame ``path`` ("plrgfx/warrior/wls/wlsas/0.3.png") holding ``choice``: its first folder that has it (as SpriteScope looks). */
+/** The pack file of the hero frame ``path`` ("plrgfx/warrior/wls/wlsas/0.3.png") holding ``choice``: its composed frame, if it has one (as SpriteScope looks). */
 std::string HeldFileOf(const HeldChoice &choice, const std::string &path)
 {
 	std::string palette;
-	for (const std::string &folder : choice.folders) {
-		std::string file = folder + "/" + path;
-		if (PackImage(file, palette)) return file;
-	}
-	return {};
+	std::string file = choice.folder + "/" + path;
+	return PackImage(file, palette) ? file : std::string();
 }
 
 /** The pictures the hero frames ``keys`` (Sprites keys) of a hero holding ``choice`` (nullptr: none) are drawn with, as SpriteScope picks them. Under ImagesMutex. */
@@ -8187,14 +8097,14 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 {
 	uint32_t image = 0;
 	const SpriteEntry *drawn = nullptr;
-	if (ShowHd()) {
+	if (Active) {
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		const auto found = Sprites.find(clx.pixelData());
 		if (found != Sprites.end() && found->second.check == Checksum(clx)) {
 			SpriteEntry &entry = found->second;
 			drawn = &entry;
 			if (entry.stem.compare(0, 14, "sprite/plrgfx/") == 0) HeroAhead(entry); // (the hero's other frames, in the background)
-			// The most specific art the pack has: a hero's pair's or held item's (see HeldItem), a unique item's own, a dropped item
+			// The most specific art the pack has: a hero's composed of what it holds (see HeldItem), a unique item's own, a dropped item
 			// graphic's own, the one monster's the draw's TRN belongs to, the draw's own swap on top of the sprite's (art that every monster
 			// with that TRN shares), the sprite's swap, itself
 			bool held = false;
@@ -8202,9 +8112,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 				if (entry.heldFor != HeldNow || entry.heldWho != HeldWho || entry.heldGeneration != HeldGeneration) { // (looked up once for each frame and item)
 					LetGoOfHeld(entry);
 					const std::string path = entry.stem.substr(7) + entry.frame; // "plrgfx/warrior/wls/wlsas/0.3.png"
-					uint32_t art = 0;
-					for (size_t i = 0; i < HeldNow->folders.size() && art == 0; ++i)
-						art = ImageId(HeldNow->folders[i] + "/" + path, clx.width(), clx.height());
+					const uint32_t art = ImageId(HeldNow->folder + "/" + path, clx.width(), clx.height());
 					entry.heldFor = HeldNow;
 					entry.heldWho = HeldWho;
 					entry.heldGeneration = HeldGeneration;
@@ -8471,7 +8379,7 @@ std::vector<uint8_t> OutlineMask(const uint32_t *argb, int w, int h, int scale, 
 
 OutlineScope::OutlineScope(const Surface &out, ClxSprite clx, bool enabled, uint8_t color, bool skipShadow, const uint8_t *drawTrn)
 {
-	if (!enabled || !ShowHd() || !FreeSilhouette || out.surface != Target || !EnsurePlane() || BehindProv.size() != Plane.size())
+	if (!enabled || !Active || !FreeSilhouette || out.surface != Target || !EnsurePlane() || BehindProv.size() != Plane.size())
 		return;
 	bool hasArt = false;
 	{
@@ -8482,8 +8390,7 @@ OutlineScope::OutlineScope(const Surface &out, ClxSprite clx, bool enabled, uint
 			if (HeldNow != nullptr && entry.stem.compare(0, 14, "sprite/plrgfx/") == 0) {
 				const std::string path = entry.stem.substr(7) + entry.frame;
 				std::string pal;
-				for (size_t i = 0; i < HeldNow->folders.size() && !hasArt; ++i)
-					hasArt = PackImage(HeldNow->folders[i] + "/" + path, pal);
+				hasArt = PackImage(HeldNow->folder + "/" + path, pal);
 			}
 			if (!hasArt && ItemUnique != nullptr && entry.recolour.empty())
 				hasArt = Manifest.count(entry.Key(ItemUnique->name)) != 0;
@@ -8554,7 +8461,7 @@ std::string TileVariantFile(std::string_view tileset, uint16_t pillar, Point til
 PillarScope::PillarScope(const Surface &out, Point bottomLeft, uint16_t pillar, int rows, Point tile)
 {
 	uint32_t image = 0;
-	if (ShowHd() && !Tileset.empty()) {
+	if (Active && !Tileset.empty()) {
 		const std::lock_guard<std::mutex> lock(ImagesMutex);
 		if (!TilePeriods.empty() || !TileHashes.empty()) { // art for this position first, when the pack has some for the tileset
 			const auto period = TilePeriods.find(Tileset);
@@ -8609,7 +8516,7 @@ Displacement SquareUnder(int x, int y, int rows)
 
 bool HasProps()
 {
-	return ShowHd() && PropsNow;
+	return Active && PropsNow;
 }
 
 bool PropFloorOnly(uint16_t pillar)
@@ -9031,7 +8938,7 @@ void RequestDump(std::string_view name)
 
 bool DrawPackIcon(const Surface &out, std::string_view packPath, Rectangle dest)
 {
-	if (!ShowHd() || out.surface != Target || dest.size.width <= 0 || dest.size.height <= 0 || packPath.empty())
+	if (!Active || out.surface != Target || dest.size.width <= 0 || dest.size.height <= 0 || packPath.empty())
 		return false;
 	std::shared_ptr<const PackIcon> icon = LoadPackIcon(packPath);
 	if (icon == nullptr)
@@ -9044,7 +8951,7 @@ bool DrawPackIcon(const Surface &out, std::string_view packPath, Rectangle dest)
 
 bool DrawPackImage(const Surface &out, std::string_view packPath, Rectangle dest, const PackImageOptions &options)
 {
-	if (!ShowHd() || out.surface != Target || dest.size.width <= 0 || dest.size.height <= 0 || packPath.empty())
+	if (!Active || out.surface != Target || dest.size.width <= 0 || dest.size.height <= 0 || packPath.empty())
 		return false;
 	std::shared_ptr<const PackIcon> icon = LoadPackIcon(packPath);
 	if (icon == nullptr)
@@ -9074,7 +8981,7 @@ bool DrawPackImage(const Surface &out, std::string_view packPath, Rectangle dest
 
 bool HasPackImage(std::string_view packPath)
 {
-	return ShowHd() && !packPath.empty() && LoadPackIcon(packPath) != nullptr;
+	return Active && !packPath.empty() && LoadPackIcon(packPath) != nullptr;
 }
 
 size_t ForgetPackImages(std::string_view prefix)
@@ -9122,19 +9029,6 @@ bool Present(SDL_Renderer *renderer, SDL_Surface *palSurface, int dumpStep)
 		Collect();
 	}
 	CollectMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - collectStart).count();
-	if (!ShowHd()) {
-		if (ThePipeline != nullptr) ThePipeline->lastShown = nullptr;
-		if (renderer == nullptr && !DumpDir.empty()) {
-			Src = LiveSource();
-			Compose(palSurface);
-			Dump(palSurface, dumpStep);
-		}
-		QueuedIcons.clear();
-		++PresentCount;
-		++UseClock;
-		LastPresentEnd = std::chrono::steady_clock::now();
-		return false;
-	}
 	const bool dynamicLightingThisFrame = DynamicLightingEnabled() && ViewTransformValid && !PendingLights.empty();
 	const bool pipelined = PipelineOn && renderer != nullptr && !dynamicLightingThisFrame;
 	const int w = palSurface->w * Scale;
@@ -9338,8 +9232,6 @@ HeldItem::~HeldItem() = default;
 void LetGoOfHeldArt(const void * /*who*/) { }
 std::string HeldArt(const void * /*who*/) { return {}; }
 HeldUse Held() { return {}; }
-void SetHeroArt(HeroArt /*level*/) { }
-HeroArt GetHeroArt() { return HeroArt::Original; }
 MonsterLook::MonsterLook(uint32_t /*seed*/, bool /*fixed*/) { }
 MonsterLook::MonsterLook(Point /*corpseTile*/, bool /*fixed*/) { }
 MonsterLook::~MonsterLook() = default;

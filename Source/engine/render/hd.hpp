@@ -59,8 +59,8 @@
  * Archives: the pack may name one archive (".hdpk", written by tools/hdpak.py) instead of a folder: the same files, under the
  * same names, in one file (the images as 8-bit indexed pictures where they have 256 colours or fewer, their tEXt chunks in the archive's
  * index). A folder may hold archives too (every *.hdpk in it, read in name order: a later one's entries replace an earlier one's, and its
- * tombstones remove them), and its loose files win over all of them, so art can be dropped into a packed pack without repacking. A held or
- * pairs folder named by a relative path is looked for in the archives under that path as well; one named by an absolute path is loose only.
+ * tombstones remove them), and its loose files win over all of them, so art can be dropped into a packed pack without repacking. A layers
+ * folder named by a relative path is looked for in the archives under that path as well; one named by an absolute path is loose only.
  * Archives are written by appending, then switching their header to a new index: a running game keeps the index it opened with until the
  * pack is loaded again (loose files are read again whenever an image is, as before).
  *
@@ -92,34 +92,16 @@
  *                                             shows what its item graphic shows. A unique item that shares its base item's picture
  *                                             shows it only once identified (the 1997 game gives nothing away before); one with a
  *                                             picture of its own of its own accord.
- *   held <dir> (a line of hd.txt)             where the art of heroes holding one item each is ("held held" for <pack>/held; an absolute
- *                                             path, or one relative to the pack; DEVILUTIONX_HD_HELD overrides it): a hero's sprite
- *                                             frames drawn with the very weapon it holds, in place of its weapon set's art that every
- *                                             item of the class shares. <dir>/<key>/render.json says what one item's folder has
- *                                             ("sprites": {"plrgfx/warrior/wls/wlsas": {"dirs": [0, ..., 7], "frames": 16}, ...}, the
+ *   layers <dir> (a line of hd.txt)           where the item layers are that a hero frame is composed of (an absolute path, or one relative
+ *                                             to the pack: "layers layers" for <pack>/layers; DEVILUTIONX_HD_LAYERS overrides it): the pack's
+ *                                             set frame ("sprite/plrgfx/...") is the hero's BODY alone (its hands gripping, no item), and each
+ *                                             item in its hands is a layer of its own laid over it. <dir>/<key>/render.json says what one key's
+ *                                             folder has ("sprites": {"plrgfx/warrior/wls/wlsas": {"dirs": [0, ..., 7], "frames": 16}, ...}, the
  *                                             rest ignored; a folder without it is unfinished and left alone), and
- *                                             <dir>/<key>/plrgfx/<class>/<set>/<anim>/<group>.<frame>.png are the frames, named,
- *                                             boxed ("hdbox") and filtered as the frames under sprite/plrgfx/ are. <key> is the
- *                                             item's picture as for a dropped item, "c<NNN>", or a unique item's "c<NNN>~<slug>".
- *                                             Looked for first while a hero draws (HeldItem): the unique's art, then its picture's,
- *                                             then the weapon set's as before. Weapons only: a hero holding a shield keeps the set's
- *                                             art, unless the pair's art below shows. Effect layers stay those of the set's frame; the
- *                                             reference palette is the set's frame's. The folders are read when the pack loads; nothing
- *                                             of them is listed in hd.txt.
- *   pairs <dir> (a line of hd.txt)            where the art of heroes holding a weapon and a shield is, or a shield alone ("pairs pairs" for
- *                                             <pack>/pairs; DEVILUTIONX_HD_PAIRS overrides it): laid out as the held folders are (render.json,
- *                                             then <dir>/<key>/plrgfx/...), <key> "<weapon>+<shield>" ("c057+c083", "c131+c083~the-deflector",
- *                                             "c057~doombringer+c113"), each side named as for held art, or "<shield>" alone ("c083": a hero
- *                                             with a shield and no weapon it can use). Looked for before the held art: the pair with both
- *                                             uniques' own names, the weapon's unique with the shield's picture, the weapon's picture with the
- *                                             shield's unique, both pictures; then the weapon's held art; then the set's.
- *   layers <dir> (a line of hd.txt)           where the item layers are that a hero frame is composed of (DEVILUTIONX_HD_LAYERS overrides it): in
- *                                             place of a render of every item and every weapon and shield pair, the pack's set frame
- *                                             ("sprite/plrgfx/...") is then the hero's BODY alone (its hands gripping, no item), and each item
- *                                             in its hands is a layer of its own laid over it: <dir>/<key>/render.json and
- *                                             <dir>/<key>/plrgfx/<class>/<set>/<anim>/<group>.<frame>.png as for held art, <key> an item's
- *                                             "c<NNN>" or a unique's "c<NNN>~<slug>", or a set's generic item, "_weapon" (what the set's art
- *                                             held before: every sword alike) or "_shield". A layer is the item alone, rendered over the
+ *                                             <dir>/<key>/plrgfx/<class>/<set>/<anim>/<group>.<frame>.png are the layers, named as the frames
+ *                                             under sprite/plrgfx/ are. <key> is an item's picture as for a dropped item, "c<NNN>", a unique
+ *                                             item's "c<NNN>~<slug>", or a set's generic item, "_weapon" (every sword alike) or "_shield".
+ *                                             A layer is the item alone, rendered over the
  *                                             body in that very pose with the body held out: cut away wherever the body is in front of it (the
  *                                             hand round the grip, the arm across the shield, a blade swung behind the back), so it is laid
  *                                             over the body as it is. Its own box ("hdbox", relative to the sprite as for any frame; without
@@ -127,9 +109,10 @@
  *                                             ("weapon 1", "shield 2") orders the layers where they overlap each other: ascending, the body
  *                                             being 0 (below 0: under the body); without it the weapon's comes before the shield's. The
  *                                             composed frame covers the union of the boxes and is kept like any frame (8-bit where it has 256
- *                                             colours or fewer); its effect layer and reference palette are the set frame's. Looked for after
- *                                             pair and held art, per hand the first key that has a layer for the frame: the unique's own, its
- *                                             picture's, the set's generic item; a frame no hand has a layer for is the set's frame as it is.
+ *                                             colours or fewer); its effect layer and reference palette are the set frame's. Per hand the
+ *                                             first key that has a layer for the frame: the unique's own, its picture's, the set's generic
+ *                                             item; a frame no hand has a layer for is the set's frame as it is. The folders are read when
+ *                                             the pack loads; nothing of them is listed in hd.txt.
  *   look <family> <slot> <key>[:<weight>] ... (lines of hd.txt)   monster looks: every monster of a family ("monsters/skelsd") that is not a
  *                                             unique is drawn as its BODY with a layer per slot ("weapon", "shield", "helmet"; one line per slot,
  *                                             in the order the layers go on), each slot's key picked by weight from a hash of the monster's
@@ -146,11 +129,6 @@
  *                                             looks of the monsters on it (PreloadLooks), else when first drawn; a baked shadow's pixel lands
  *                                             only where nothing is yet (it stays the shadow's under every layer).
  *
- * Hero art (SetHeroArt, the "Hero Art" option): which of these a hero is drawn with. Original: no HD art for heroes at all (the 1997
- * sprites; the rest of the pack as before). Scaled up: the weapon set's art ("sprite/plrgfx/..."; with layers, composed with the set's
- * generic items). Unique weapons: the weapon's held art first (a hero with a shield keeps the set's art; with layers, the weapon's own
- * layer and the generic shield's). Unique weapons and shields (the default): the pair's art first, then the weapon's, then the set's
- * (with layers, each hand's own). Each level falls back on the next one down wherever the pack lacks a folder, an item's key or a frame.
  *   sprite/<mpq path without ext>@hf/<group>.<frame>.png   a menu PCX that a Hellfire archive supplies under Diablo's path
  *                                             (ui_art/heros: Hellfire adds the monk as frame 3, Diablo's new hero): Hellfire's
  *                                             art only, it never falls back to the plain path's (Diablo's) art.
@@ -232,7 +210,7 @@
  * back to the system (malloc_trim, on a thread of its own; DEVILUTIONX_HD_TRIM=0: not). An image keeps only the rows between its first and
  * its last that aren't wholly clear (a pillar's picture is mostly clear above its floor; DEVILUTIONX_HD_CROP=0: all rows).
  * Loading in the background: while the game is played (DecodeInBackground), a picture of the game world (or an effect layer) the main thread
- * draws and isn't loaded (not preloaded, or let go of since) is not loaded by the draw: the draw shows its sprite's other art meanwhile (a hero's set art for its held
+ * draws and isn't loaded (not preloaded, or let go of since) is not loaded by the draw: the draw shows its sprite's other art meanwhile (a hero's set art for its composed
  * art), else the 1997 sprite, and the Decoder loads it on threads of its own (DEVILUTIONX_HD_DECODE_THREADS, default 2; 0: the draw loads it,
  * as before), so that no frame waits for art (in a multiplayer game a long frame holds every player's game up: "Player X is timing out!").
  * Props are loaded by their draw still (a pillar without its prop would show a hole). The level loader also loads the heroes' art ahead
@@ -285,14 +263,6 @@ struct SDL_Renderer;
 #endif
 
 namespace devilution::hd {
-
-/** Which art heroes are drawn with (see "Hero art" at the top of this file); the values are those of the "Hero Art" option. */
-enum class HeroArt : uint8_t {
-	Original = 0,                ///< the 1997 sprites: no HD art for heroes
-	ScaledUp = 1,                ///< the weapon set's art: every item of a weapon class alike
-	UniqueWeapons = 2,           ///< each weapon's own (held art), then the set's
-	UniqueWeaponsAndShields = 3, ///< each weapon and shield pair's own, then the weapon's, then the set's
-};
 
 struct PixelProvenance {
 	uint32_t image; ///< 1-based HD image id, 0 when the pixel was drawn by art without HD
@@ -613,17 +583,15 @@ struct HeldPiece {
 };
 
 /**
- * While it lives, the sprite draws are those of the hero ``who`` (any address that stays the hero's: its Player) holding the item with the
- * item graphic ``cursorGraphic`` (Item::_iCurs; -1: nothing that has held art, a shield, or a pair): a hero frame ("sprite/plrgfx/...")
- * looks for that item's held art ("held <dir>" above) before the weapon set's. For a unique item whose own art may show, ``uniqueIndex``
- * and ``uniqueName`` as for ItemGraphic: its "c<NNN>~<slug>" art is looked for first. With a ``shield`` too (the weapon may be none: a
- * shield alone), the pair's art ("pairs <dir>" above) is looked for before all; which of them at all, the hero art level says (SetHeroArt).
- * After those, with a layer folder ("layers <dir>" above), the frame composed of the body and a layer for each hand.
+ * While it lives, the sprite draws are those of the hero ``who`` (any address that stays the hero's: its Player) holding ``weapon`` and
+ * ``shield`` (either may be none; for a unique item whose own art may show, its index and name as for ItemGraphic): with a layer folder
+ * ("layers <dir>" above), a hero frame ("sprite/plrgfx/...") is drawn composed of the body and a layer for each hand, else the weapon
+ * set's art. The one-item constructor is a weapon alone (``cursorGraphic`` -1: nothing in the hands that has a layer).
  *
- * It also notes what the hero holds now: when that differs from what it held when last noted, every frame of the hero lets go of the held
- * art it drew (see "Memory" at the top of this file), whether or not it is drawn again. A hero's sprite files are kept while it swaps two
- * items of one weapon class, so without this each frame would keep every item's art it ever drew until the file is freed. Construct one
- * (and let it go) where the hero's gear changes, too (CalcPlrInv). A pack without held art costs nothing here.
+ * It also notes what the hero holds now: when that differs from what it held when last noted, every frame of the hero lets go of the
+ * composed art it drew (see "Memory" at the top of this file), whether or not it is drawn again. A hero's sprite files are kept while it
+ * swaps two items of one weapon class, so without this each frame would keep every item's art it ever drew until the file is freed.
+ * Construct one (and let it go) where the hero's gear changes, too (CalcPlrInv). A pack without layers costs nothing here.
  */
 class HeldItem {
 public:
@@ -634,43 +602,31 @@ public:
 	HeldItem &operator=(const HeldItem &) = delete;
 };
 
-/** The frames of the hero ``who`` let go of the held art they drew (as when it holds another item; see HeldItem). */
+/** The frames of the hero ``who`` let go of the composed art they drew (as when it holds another item; see HeldItem). */
 void LetGoOfHeldArt(const void *who);
 
 /**
  * The art a hero holding ``weapon`` and ``shield`` (as for HeldItem) draws the frames of its animations ``sheets`` with (those the game loaded
  * for it), loaded ahead of their first draws (see "Loading in the background" at the top of this file): on the level loader's thread before
- * the loading screen ends, on the main thread by the Decoder. Which picture each frame draws is worked out as SpriteScope does (held or pair
+ * the loading screen ends, on the main thread by the Decoder. Which picture each frame draws is worked out as SpriteScope does (composed
  * art, else the set's).
  */
 void PreloadHeroArt(HeldPiece weapon, HeldPiece shield, const std::vector<ClxSpriteSheet> &sheets);
 
 /**
- * The art the hero ``who`` was last noted holding (HeldItem), the most specific the pack has any of: "c057+c083" (a pair's),
- * "c057~doombringer", "c057", a composed frame's layer keys per hand ("c057~doombringer,c057,_weapon/c083,_shield"; "-" for none), or
- * nothing (the set's art).
+ * The art the hero ``who`` was last noted holding (HeldItem): a composed frame's layer keys per hand ("c057~doombringer,c057,_weapon/c083,_shield";
+ * "-" for none), or nothing (the set's art).
  */
 std::string HeldArt(const void *who);
 
-/** The held-item and pair folders the pack loaded (render.json read), and the sprite files (kits) they have art for. */
+/** The layer folder the pack loaded (render.json read): its keys and the sprite files (kits) they have layers for. */
 struct HeldUse {
-	uint32_t items = 0;
-	uint32_t kits = 0;
-	uint32_t frames = 0; ///< frames of the hero holding held, pair or composed art now (all heroes)
-	uint32_t pairs = 0;
-	uint32_t pairKits = 0;
+	uint32_t frames = 0;    ///< frames of the hero holding composed art now (all heroes)
 	uint32_t layers = 0;    ///< keys of the layer folder ("layers <dir>"): items, and the sets' generic "_weapon" / "_shield"
 	uint32_t layerKits = 0; ///< their sprite files
 	uint32_t composed = 0;  ///< hero frames composed of a body and layers so far (loaded again after being let go of included)
 };
 HeldUse Held();
-
-/**
- * Sets which art heroes are drawn with (see "Hero art" at the top of this file). What heroes drew at the old level is let go of (loaded
- * again when drawn again), and what they hold is looked up again at their next draw. Kept across packs; set before Init too.
- */
-void SetHeroArt(HeroArt level);
-HeroArt GetHeroArt();
 
 /**
  * Monster looks ("look" lines of hd.txt, see the top of this file). While it lives, the monster sprites drawn are those of the look the
