@@ -12,6 +12,7 @@
 
 #ifdef USE_SDL3
 #include <SDL3/SDL_rect.h>
+#include <SDL3/SDL_timer.h>
 #else
 #include <SDL.h>
 #endif
@@ -38,10 +39,10 @@
 #include "options.h"
 #include "pfile.h"
 #include "tables/playerdat.hpp"
+#include "utils/display.h"
 #include "utils/enum_traits.h"
 #include "utils/format.hpp"
 #include "utils/is_of.hpp"
-#include "utils/display.h"
 #include "utils/language.h"
 #include "utils/sdl_compat.h"
 #include "utils/sdl_geometry.h"
@@ -94,10 +95,10 @@ const char *SelheroGenerateName(HeroClass heroClass);
  * gamepad and the focus callbacks work as before; left/right move along the row, the mouse focuses the panel it hovers and chooses the one
  * it clicks. The setting Graphics "Hero Panels" (on by default) or DEVILUTIONX_HEROPANELS=0 keeps the list. The shots are loaded on entering the step and let go of when the screen closes.
  */
-bool HeroPanels;          ///< the new-hero step shows the panels
-bool HeroPanelsNameStep;  ///< ... and is at the name entry, with the chosen class's panel
-std::size_t HeroPanelChosen;  ///< the panel chosen for the name entry
-std::size_t HeroPanelFocus;   ///< the panel the next new-hero step starts on (back from the name entry, a deep link)
+bool HeroPanels;             ///< the new-hero step shows the panels
+bool HeroPanelsNameStep;     ///< ... and is at the name entry, with the chosen class's panel
+std::size_t HeroPanelChosen; ///< the panel chosen for the name entry
+std::size_t HeroPanelFocus;  ///< the panel the next new-hero step starts on (back from the name entry, a deep link)
 std::vector<HeroClass> HeroPanelClasses;
 std::vector<_uidefaultstats> HeroPanelStats;
 heropanels::Layout HeroPanelLayout;
