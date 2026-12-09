@@ -21,6 +21,7 @@
 #include "engine/demomode.h"
 #include "game_mode.hpp"
 #include "init.hpp"
+#include "menu.h"
 #include "movie.h"
 #include "options.h"
 #include "pfile.h"
