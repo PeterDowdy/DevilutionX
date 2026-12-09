@@ -763,6 +763,27 @@ void SetCycledColors(uint8_t first, uint8_t last);
  * draw; through any other TRN it is recoloured, and is graded locally (see the top of this file).
  */
 void SetLightTables(const uint8_t *tables, size_t size);
+/**
+ * The colour of a lit town's light (its inside's fires and candles): 16 light levels x 3 channels, x 256 each (256 = unchanged), laid over
+ * the grade of every pixel drawn through a light table (pillars by their level, sprites by their draw's table); nullptr = none (the default,
+ * and every level without a lit inside).
+ */
+void SetLightTint(const uint16_t *tint);
+
+/**
+ * While it lives, the see-through draws begun (a pillar drawn half over what is behind it: the game's 50 % blend) show this much of their art
+ * in the HD frame (1..255 of 255) instead of half: the smooth fade of a town interior's roof, whose 8-bit frame has the three steps alone.
+ */
+class BlendAlphaScope {
+public:
+	explicit BlendAlphaScope(uint8_t alpha);
+	~BlendAlphaScope();
+	BlendAlphaScope(const BlendAlphaScope &) = delete;
+	BlendAlphaScope &operator=(const BlendAlphaScope &) = delete;
+
+private:
+	uint8_t prev_ = 0;
+};
 
 /**
  * The colours of the level being played (``palette``: its palette as loaded, before fades and gamma; ``levelType``: the dungeon type, 0 for

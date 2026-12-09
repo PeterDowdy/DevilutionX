@@ -1421,7 +1421,9 @@ std::expected<void, std::string> LoadLvlGFX()
 
 		ASSIGN_OR_RETURN(pDungeonCels, LoadTownAssetWithFallback(active.dungeonCelPath, tristram.dungeonCelPath.c_str(), TownAssets::RetailDungeonCel, [](const char *p) { return LoadFileInMemWithStatus(p); }));
 
-		ASSIGN_OR_RETURN(pMegaTiles, LoadTownAssetWithFallback(active.megaTilePath, tristram.megaTilePath.c_str(), TownAssets::RetailMegaTile, [](const char *p) { return LoadFileInMemWithStatus<MegaTile>(p); }));
+		size_t megaTileCount = 0;
+		ASSIGN_OR_RETURN(pMegaTiles, LoadTownAssetWithFallback(active.megaTilePath, tristram.megaTilePath.c_str(), TownAssets::RetailMegaTile, [&megaTileCount](const char *p) { return LoadFileInMemWithStatus<MegaTile>(p, &megaTileCount); }));
+		AppendTownAddedTiles(active, pDungeonCels, pMegaTiles, megaTileCount); // (a mod's pieces after the town's own: TownAssets::added)
 
 		ASSIGN_OR_RETURN(pSpecialCels, LoadTownAssetWithFallback(active.specialCelsPath, tristram.specialCelsPath.c_str(), nullptr, [](const char *p) { return LoadCelWithStatus(p, SpecialCelWidth); }));
 
@@ -1591,6 +1593,9 @@ void GameLogic()
 		ProcessItems();
 		gGameLogicStep = GameLogicStep::ProcessMissilesTown;
 		ProcessMissiles();
+		ProcessTownLighting();
+		if (IsTownLit())
+			ProcessLightList();
 	}
 	gGameLogicStep = GameLogicStep::None;
 
@@ -2737,6 +2742,7 @@ void FreeGameMem()
 	FreeMissileGFX();
 	FreeObjectGFX();
 	FreeTownerGFX();
+	FreeTownDecorations();
 	FreeStashGFX();
 	FreeVisualStoreGFX();
 #ifndef USE_SDL1
@@ -3292,8 +3298,15 @@ void LoadGameLevelSyncPlayerEntry(lvl_entry lvldir)
 				continue;
 			if (player.plractive && player.isOnActiveLevel() && (!player._pLvlChanging || &player == MyPlayer)) {
 				if (player._pHitPoints > 0) {
-					if (lvldir != ENTRY_LOAD)
+					if (lvldir != ENTRY_LOAD) {
 						SyncInitPlrPos(player, local && gbIsMultiplayer ? player.getId() : 0);
+					} else if (local && leveltype == DTYPE_TOWN && TileHasAny(player.position.tile, TileProperties::Solid)) {
+						// a game saved on a town square that is solid now (a mod built something there, a tavern's table): the nearest free one
+						const Point old = player.position.tile;
+						if (dPlayer[old.x][old.y] == static_cast<int8_t>(player.getId() + 1))
+							dPlayer[old.x][old.y] = 0;
+						SyncInitPlrPos(player, 0);
+					}
 				} else {
 					dFlags[player.position.tile.x][player.position.tile.y] |= DungeonFlag::DeadPlayer;
 				}
@@ -3518,6 +3531,7 @@ std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	SetRndSeedForDungeonLevel();
 	NaKrulTomeSequence = 0;
 	hd::SetLookLevel(setlevel ? 1000 + static_cast<int>(setlvlnum) : static_cast<int>(currlevel), firstflag); // (the corpses' HD looks noted from now on are this level's)
+	PrepareTownLighting();
 
 	IncProgress();
 
@@ -3549,7 +3563,8 @@ std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 
 	InitAutomap();
 
-	if (leveltype != DTYPE_TOWN && lvldir != ENTRY_LOAD) {
+	// A town with lights of its own (IsTownLit) saves none of them: they are placed again however it is entered (InitTownLighting)
+	if ((leveltype != DTYPE_TOWN && lvldir != ENTRY_LOAD) || IsTownLit()) {
 		InitLighting();
 	}
 
@@ -3581,6 +3596,8 @@ std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	UnstuckChargers();
 
 	LoadGameLevelLightVision();
+	if (leveltype == DTYPE_TOWN)
+		InitTownLighting(lvldir);
 
 	if (leveltype == DTYPE_CRYPT) {
 		LoadGameLevelCrypt();

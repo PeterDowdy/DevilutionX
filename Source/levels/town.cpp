@@ -1,15 +1,26 @@
 #include "levels/town.h"
 
+#include <algorithm>
+#include <array>
+#include <climits>
 #include <cstdint>
+#include <cstring>
+#include <string>
 #include <utility>
 
+#include "engine/light_tables.hpp"
+#include "engine/load_cl2.hpp"
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
+#include "engine/render/hd.hpp"
 #include "engine/world_tile.hpp"
 #include "game_mode.hpp"
+#include "headless_mode.hpp"
 #include "levels/drlg_l1.h"
+#include "levels/dun_tile_data.hpp"
 #include "levels/town_data.h"
 #include "levels/trigs.h"
+#include "lighting.h"
 #include "multi.h"
 #include "player.h"
 #include "quests.h"
@@ -26,7 +37,7 @@ namespace {
  * @param xi upper left destination
  * @param yy upper left destination
  */
-void FillSector(const char *path, int xi, int yy, uint16_t emptyPiece)
+void FillSector(const char *path, int xi, int yy, uint16_t emptyPiece, bool overlay = false)
 {
 	auto dunData = LoadFileInMem<uint16_t>(path);
 
@@ -42,6 +53,11 @@ void FillSector(const char *path, int xi, int yy, uint16_t emptyPiece)
 			int v4 = emptyPiece;
 
 			const int tileId = Swap16LE(tileLayer[(j * size.width) + i]) - 1;
+			// (a sector over the town's own: its empty tiles keep what is there, as do its tiles of added pieces that weren't added)
+			if (overlay && (tileId < 0 || static_cast<size_t>(tileId) >= TownMegaTileCount())) {
+				xx += 2;
+				continue;
+			}
 			if (tileId >= 0) {
 				const MegaTile mega = pMegaTiles[tileId];
 				v1 = Swap16LE(mega.micro1);
@@ -209,9 +225,10 @@ void DrlgTPass3()
 	}
 
 	for (const auto &sector : config->sectors) {
-		FillSector(sector.filePath.c_str(), sector.x, sector.y, config->emptyPiece);
+		FillSector(sector.filePath.c_str(), sector.x, sector.y, config->emptyPiece, sector.overlay);
 	}
 	ApplyTownQuestPieces(*config);
+	BuildTownInteriors(*config);
 
 	if (!config->automapPath.empty()) {
 		auto dunData = LoadFileInMem<uint16_t>(config->automapPath.c_str());
@@ -290,6 +307,14 @@ void ApplyTownQuestPieces(const TownConfig &config)
 		if (Quests[qp.quest]._qactive == QUEST_DONE)
 			dPiece[qp.position.x][qp.position.y] = qp.piece;
 	}
+}
+
+void RefreshTownQuestPieces()
+{
+	if (leveltype != DTYPE_TOWN)
+		return;
+	if (const TownConfig *config = GetCurrentTownConfig(); config != nullptr)
+		ApplyTownQuestPieces(*config);
 }
 
 bool OpensHive(Point position)
@@ -412,6 +437,410 @@ void CreateTown(lvl_entry entry)
 	ViewPosition = config->GetEntryPoint(entry, TWarpFrom);
 
 	DrlgTPass3();
+}
+
+namespace {
+
+/** The current town is lit as a dungeon level (TownConfig::ambientLight set). */
+bool TownLit = false;
+/** Game ticks since the current town was entered: drives the flicker and the decorations' frames, the same on every client. */
+uint32_t TownTicks = 0;
+/** The light id (Lights) of each of the town's lights, NO_LIGHT for one that isn't lit (its quest isn't done, or no light was free). */
+std::vector<int> TownLightIds;
+/** The radius and intensity each light was last given, so a flicker only re-lights the level when a light changes. */
+std::vector<std::pair<uint8_t, uint8_t>> TownLightShown;
+std::vector<LoadedTownDecoration> TownDecorations;
+
+/** A well-mixed 32-bit hash (lowbias32): the flicker's dice, from the light and the tick alone (never the game's random numbers). */
+uint32_t FlickerHash(uint32_t x)
+{
+	x ^= x >> 16;
+	x *= 0x7feb352dU;
+	x ^= x >> 15;
+	x *= 0x846ca68bU;
+	x ^= x >> 16;
+	return x;
+}
+
+/**
+ * The light tables of a lit town. The game's (MakeLightTable) step each colour down its 16-colour ramp, which is how a dungeon's palette is
+ * laid out; a town's palette (town.pal, and an interior quantised to it) has no such ramps, and stepping along them turns a dim wall red,
+ * green or blue. So a lit town's table of level L takes each colour to the palette colour nearest it darkened to (15 - L) / 15 (level 0:
+ * itself, level 15: black, as the game's).
+ */
+void MakeTownLightTables(const std::string &palettePath, const std::array<std::array<uint16_t, 3>, NumLightingLevels> *tint)
+{
+	std::array<uint8_t, 768> pal {};
+	if (!LoadFileInMemWithStatus(palettePath.c_str(), pal).has_value()) {
+		LogError("towns: cannot read the palette {} for the light tables", palettePath);
+		return;
+	}
+	for (size_t level = 1; level < LightTables.size() - 1; level++) {
+		const int keep = static_cast<int>(LightsMax - level); // of LightsMax
+		// the light's colour (TownLightTint: 256 = the channel as it is)
+		const int tr = tint != nullptr ? (*tint)[level][0] : 256, tg = tint != nullptr ? (*tint)[level][1] : 256, tb = tint != nullptr ? (*tint)[level][2] : 256;
+		auto &table = LightTables[level];
+		table[0] = 0;
+		for (int c = 1; c < 256; c++) {
+			const int r = std::min(255, pal[c * 3] * keep * tr / (LightsMax * 256)), g = std::min(255, pal[c * 3 + 1] * keep * tg / (LightsMax * 256)),
+			          b = std::min(255, pal[c * 3 + 2] * keep * tb / (LightsMax * 256));
+			int best = 0, bestDistance = INT_MAX;
+			for (int k = 0; k < 255; k++) { // 255 (white) is the game's "never lit" colour: not a target, as in MakeLightTable
+				const int dr = pal[k * 3] - r, dg = pal[k * 3 + 1] - g, db = pal[k * 3 + 2] - b;
+				const int distance = 3 * dr * dr + 4 * dg * dg + 2 * db * db;
+				if (distance < bestDistance) {
+					bestDistance = distance;
+					best = k;
+				}
+			}
+			table[c] = static_cast<uint8_t>(best);
+		}
+	}
+}
+
+} // namespace
+
+std::array<std::array<uint16_t, 3>, NumLightingLevels> TownLightTint(const std::array<uint8_t, 3> &tint)
+{
+	// the colour at the brightness of white (Rec. 601 luma 1), so that the tint colours the light without dimming it further; it comes in
+	// with the dark: none on a fully lit square, all of it from level 3 on (a candle's pool is warm, its edge and the dark beyond it too)
+	const double r = tint[0] / 255.0, g = tint[1] / 255.0, b = tint[2] / 255.0;
+	const double luma = std::max(0.05, 0.299 * r + 0.587 * g + 0.114 * b);
+	std::array<std::array<uint16_t, 3>, NumLightingLevels> out {};
+	for (size_t level = 0; level < out.size(); level++) {
+		const double s = std::min(1.0, static_cast<double>(level) / 3.0);
+		const double ch[3] = { r / luma, g / luma, b / luma };
+		for (int k = 0; k < 3; k++)
+			out[level][k] = static_cast<uint16_t>(std::lround(256.0 * (1.0 + (ch[k] - 1.0) * s)));
+	}
+	return out;
+}
+
+std::pair<uint8_t, uint8_t> TownLightAt(const TownLight &light, uint8_t townId, size_t index, uint32_t tick)
+{
+	const uint8_t radius = std::clamp<uint8_t>(light.radius, 1, LightsMax);
+	const uint8_t intensity = std::clamp<uint8_t>(light.intensity, 1, LightsMax);
+	const uint32_t seed = (static_cast<uint32_t>(townId) << 24) ^ (static_cast<uint32_t>(index) * 0x9e3779b1U);
+	switch (light.flicker) {
+	case TownLightFlicker::Fire: {
+		// a new state every 2 ticks (10 a second): 1 to 3 steps dimmer most of the time, now and then a square shorter or longer
+		const uint32_t h = FlickerHash(seed ^ (tick / 2));
+		const int dim = static_cast<int>((h >> 4) % 4);
+		const int reach = (h & 15) == 0 ? -1 : ((h & 15) == 15 ? 1 : 0);
+		return { static_cast<uint8_t>(std::clamp<int>(radius + reach, 1, LightsMax)), static_cast<uint8_t>(std::max(1, intensity - dim)) };
+	}
+	case TownLightFlicker::Candle: {
+		// a new state every 3 ticks: steady, a step dimmer about one time in four, two steps one time in sixteen
+		const uint32_t h = FlickerHash(seed ^ (tick / 3)) % 16;
+		const int dim = h == 0 ? 2 : (h < 4 ? 1 : 0);
+		return { radius, static_cast<uint8_t>(std::max(1, intensity - dim)) };
+	}
+	case TownLightFlicker::None:
+	default:
+		return { radius, intensity };
+	}
+}
+
+void PrepareTownLighting()
+{
+	const TownConfig *config = leveltype == DTYPE_TOWN ? GetCurrentTownConfig() : nullptr;
+	TownLit = config != nullptr && config->ambientLight.has_value();
+	// a town with a lit inside (TownInterior::ambientLight) is lit as a dungeon level too: dark in there, fully lit everywhere else
+	for (size_t i = 0; config != nullptr && i < config->interiors.size(); i++)
+		TownLit = TownLit || config->interiors[i].ambientLight.has_value();
+	TownTicks = 0;
+	hd::SetLightTint(nullptr);
+	TownLightIds.clear();
+	TownLightShown.clear();
+	FreeTownDecorations();
+}
+
+bool IsTownLit()
+{
+	return TownLit && leveltype == DTYPE_TOWN;
+}
+
+void InitTownLighting(lvl_entry lvldir)
+{
+	const TownConfig *config = leveltype == DTYPE_TOWN ? GetCurrentTownConfig() : nullptr;
+	if (config == nullptr)
+		return;
+
+	if (!HeadlessMode) {
+		for (const TownDecoration &decoration : config->decorations) {
+			LoadedTownDecoration &loaded = TownDecorations.emplace_back();
+			loaded.config = decoration;
+			if (decoration.spritePath.empty() || !InDungeonBounds(decoration.position))
+				continue;
+			std::expected<OwnedClxSpriteList, std::string> sprites = LoadCl2WithStatus(decoration.spritePath.c_str(), decoration.width);
+			if (sprites.has_value())
+				loaded.sprites = std::move(*sprites);
+			else
+				LogError("towns: decoration {}: {}", decoration.spritePath, sprites.error());
+		}
+	}
+
+	if (!IsTownLit())
+		return;
+
+	// the light's colour: the first inside's that names one (the light tables are the level's, all of them)
+	static std::array<std::array<uint16_t, 3>, NumLightingLevels> tint;
+	bool tinted = false;
+	if (config->tint.has_value()) {
+		tint = TownLightTint(*config->tint);
+		tinted = true;
+	}
+	for (const TownInterior &interior : config->interiors) {
+		if (tinted)
+			break;
+		if (interior.tint.has_value()) {
+			tint = TownLightTint(*interior.tint);
+			tinted = true;
+			break;
+		}
+	}
+	MakeTownLightTables(GetActiveTownConfigForTileLoad().assets.palettePath, tinted ? &tint : nullptr);
+	hd::SetLightTint(tinted ? tint.data()->data() : nullptr);
+	const uint8_t ambient = std::min<uint8_t>(config->ambientLight.value_or(0), LightsMax);
+	memset(dPreLight, ambient, sizeof(dPreLight));
+	// an inside's own light (BuildTownInteriors marked its squares)
+	for (int y = 0; y < MAXDUNY; y++) {
+		for (int x = 0; x < MAXDUNX; x++)
+			dPreLight[x][y] = std::min<uint8_t>(TownInteriorAmbientAt({ x, y }, ambient), LightsMax);
+	}
+	memcpy(dLight, dPreLight, sizeof(dLight));
+
+	// LoadGameLevel cleared the lights (InitLighting); a hero entering the town got his light back in InitPlayer, a loaded game's hero not
+	if (lvldir == ENTRY_LOAD && MyPlayer != nullptr)
+		MyPlayer->lightId = AddLight(MyPlayer->position.tile, MyPlayer->_pLightRad);
+
+	for (size_t i = 0; i < config->lights.size(); i++) {
+		const TownLight &light = config->lights[i];
+		int id = NO_LIGHT;
+		const bool questDone = !light.quest.has_value() || (*light.quest >= 0 && *light.quest < MAXQUESTS && Quests[*light.quest]._qactive == QUEST_DONE);
+		const std::pair<uint8_t, uint8_t> shown = TownLightAt(light, config->townId, i, 0);
+		if (questDone && InDungeonBounds(light.position))
+			id = AddFixtureLight(light.position, shown.first, shown.second);
+		TownLightIds.push_back(id);
+		TownLightShown.push_back(shown);
+	}
+	if (MyPlayer != nullptr)
+		ChangeLightXY(MyPlayer->lightId, MyPlayer->position.tile);
+	ProcessLightList();
+}
+
+void ProcessTownLighting()
+{
+	TownTicks++;
+	if (!IsTownLit())
+		return;
+	const TownConfig *config = GetCurrentTownConfig();
+	if (config == nullptr || config->lights.size() != TownLightIds.size())
+		return;
+	for (size_t i = 0; i < TownLightIds.size(); i++) {
+		if (TownLightIds[i] == NO_LIGHT || config->lights[i].flicker == TownLightFlicker::None)
+			continue;
+		const std::pair<uint8_t, uint8_t> shown = TownLightAt(config->lights[i], config->townId, i, TownTicks);
+		if (shown == TownLightShown[i])
+			continue;
+		TownLightShown[i] = shown;
+		ChangeLightRadiusAndIntensity(TownLightIds[i], shown.first, shown.second);
+	}
+}
+
+const std::vector<LoadedTownDecoration> &GetTownDecorations()
+{
+	return TownDecorations;
+}
+
+ClxSprite TownDecorationFrame(const LoadedTownDecoration &decoration)
+{
+	const ClxSpriteList list = *decoration.sprites;
+	const uint32_t frame = (TownTicks / std::max<uint32_t>(decoration.config.delay, 1)) % list.numSprites();
+	return list[frame];
+}
+
+void FreeTownDecorations()
+{
+	TownDecorations.clear();
+}
+
+// ---- Interiors (TownInterior): a building's inside under a roof each player's own view takes away ----
+
+namespace {
+
+/** Which interior (index + 1) each square belongs to; 0: none. Built with the town's map, the same on every client. */
+uint8_t dInterior[MAXDUNX][MAXDUNY];
+/** The closed building's piece (+ 1) of each square (TownInterior::roof); 0: none. */
+uint16_t dRoofPiece[MAXDUNX][MAXDUNY];
+/** The interiors of the town the map was built for (a copy: the registry's town may be registered anew meanwhile). */
+std::vector<TownInterior> Interiors;
+
+/** How open each interior is in the local player's view: 0 closed (the roof) .. 1 open (the inside); render state only, never sent. */
+struct InteriorView {
+	float open = 0;
+	bool inside = false;
+	bool settled = false; ///< set to its state at once (the first view after the town was built: no fade on arrival)
+};
+std::vector<InteriorView> InteriorViews;
+uint32_t InteriorViewsMs = 0;
+/** DEVILUTIONX_ROOF_FORCE=0..1 (stills and tests): every interior shown this open, whatever the hero does. */
+float ForcedOpenness = -1.F;
+bool ForcedOpennessRead = false;
+
+void LoadRoofSector(const TownSector &roof)
+{
+	if (roof.filePath.empty() || !pMegaTiles)
+		return;
+	auto dunData = LoadFileInMem<uint16_t>(roof.filePath.c_str());
+	if (!dunData)
+		return;
+	const WorldTileSize size = GetDunSize(dunData.get());
+	const uint16_t *tileLayer = &dunData[2];
+	for (WorldTileCoord j = 0; j < size.height; j++) {
+		for (WorldTileCoord i = 0; i < size.width; i++) {
+			const int tileId = Swap16LE(tileLayer[(j * size.width) + i]) - 1;
+			if (tileId < 0 || static_cast<size_t>(tileId) >= TownMegaTileCount())
+				continue;
+			const MegaTile mega = pMegaTiles[tileId];
+			const uint16_t pieces[4] = { Swap16LE(mega.micro1), Swap16LE(mega.micro2), Swap16LE(mega.micro3), Swap16LE(mega.micro4) };
+			for (int k = 0; k < 4; k++) {
+				const Point p { roof.x + 2 * i + (k & 1), roof.y + 2 * j + (k >> 1) };
+				if (InDungeonBounds(p) && pieces[k] < MAXTILES)
+					dRoofPiece[p.x][p.y] = pieces[k] + 1;
+			}
+		}
+	}
+}
+
+} // namespace
+
+void BuildTownInteriors(const TownConfig &config)
+{
+	memset(dInterior, 0, sizeof(dInterior));
+	memset(dRoofPiece, 0, sizeof(dRoofPiece));
+	Interiors = config.interiors;
+	if (config.assets.added.has_value() && !AreTownAddedTilesLoaded())
+		Interiors.clear(); // (its pieces weren't added: a Hellfire Tristram)
+	if (Interiors.size() > 254)
+		Interiors.resize(254);
+	InteriorViews.assign(Interiors.size(), InteriorView {});
+	for (size_t i = 0; i < Interiors.size(); i++) {
+		for (const TownRect &r : Interiors[i].squares) {
+			for (int y = std::max(r.min.y, 0); y <= std::min(r.max.y, MAXDUNY - 1); y++) {
+				for (int x = std::max(r.min.x, 0); x <= std::min(r.max.x, MAXDUNX - 1); x++)
+					dInterior[x][y] = static_cast<uint8_t>(i + 1);
+			}
+		}
+		LoadRoofSector(Interiors[i].roof);
+	}
+}
+
+bool HasTownInteriors()
+{
+	return leveltype == DTYPE_TOWN && !Interiors.empty();
+}
+
+int TownInteriorAt(Point position)
+{
+	if (!HasTownInteriors() || !InDungeonBounds(position))
+		return -1;
+	return static_cast<int>(dInterior[position.x][position.y]) - 1;
+}
+
+std::optional<uint16_t> TownRoofPieceAt(Point position)
+{
+	if (TownInteriorAt(position) < 0 || dRoofPiece[position.x][position.y] == 0)
+		return std::nullopt;
+	return static_cast<uint16_t>(dRoofPiece[position.x][position.y] - 1);
+}
+
+const TownInterior *GetTownInterior(int index)
+{
+	if (index < 0 || static_cast<size_t>(index) >= Interiors.size())
+		return nullptr;
+	return &Interiors[index];
+}
+
+bool IsInsideTownInterior(int index, Point tile, Point future)
+{
+	const TownInterior *interior = GetTownInterior(index);
+	return interior != nullptr && (interior->Contains(tile) || interior->Contains(future));
+}
+
+void UpdateTownInteriorViews(uint32_t nowMs)
+{
+	if (!ForcedOpennessRead) {
+		ForcedOpennessRead = true;
+		if (const char *force = std::getenv("DEVILUTIONX_ROOF_FORCE"); force != nullptr && *force != '\0')
+			ForcedOpenness = std::clamp(static_cast<float>(std::atof(force)), 0.F, 1.F);
+	}
+	const uint32_t elapsed = InteriorViewsMs == 0 ? 0 : nowMs - InteriorViewsMs;
+	InteriorViewsMs = nowMs;
+	if (!HasTownInteriors())
+		return;
+	// The local player's hero alone decides (each client for itself): inside while standing on an inside square or walking onto one
+	const bool here = MyPlayer != nullptr && MyPlayer->isOnActiveLevel() && !MyPlayer->_pLvlChanging;
+	for (size_t i = 0; i < InteriorViews.size(); i++) {
+		InteriorView &view = InteriorViews[i];
+		view.inside = here && IsInsideTownInterior(static_cast<int>(i), MyPlayer->position.tile, MyPlayer->position.future);
+		const float target = ForcedOpenness >= 0 ? ForcedOpenness : (view.inside ? 1.F : 0.F);
+		const uint16_t fadeMs = Interiors[i].fadeMs;
+		if (!view.settled || ForcedOpenness >= 0 || fadeMs == 0) {
+			view.open = target;
+			view.settled = true;
+			continue;
+		}
+		const float step = static_cast<float>(std::min<uint32_t>(elapsed, 1000)) / fadeMs;
+		view.open = view.open < target ? std::min(target, view.open + step) : std::max(target, view.open - step);
+	}
+}
+
+void SettleTownInteriorViews()
+{
+	for (InteriorView &view : InteriorViews)
+		view.settled = false;
+}
+
+float TownInteriorOpenness(int index)
+{
+	if (index < 0 || static_cast<size_t>(index) >= InteriorViews.size())
+		return 1.F;
+	return InteriorViews[index].open;
+}
+
+TownRoofStage TownRoofStageAt(Point position)
+{
+	const int index = TownInteriorAt(position);
+	if (index < 0)
+		return TownRoofStage::Open;
+	const float open = TownInteriorOpenness(index);
+	// the three steps of the fade in the 8-bit frame (it has no alpha: opaque, the game's half see-through blend all the while the roof moves,
+	// gone); the HD frame draws the middle step with the roof's own share (hd::BlendAlphaScope), a smooth fade
+	if (open <= 0.F)
+		return TownRoofStage::Closed;
+	if (open < 1.F)
+		return TownRoofStage::Half;
+	return TownRoofStage::Open;
+}
+
+bool IsHiddenByTownRoof(Point position)
+{
+	return TownRoofStageAt(position) == TownRoofStage::Closed;
+}
+
+void SetTownInteriorOpennessForTest(int index, float open)
+{
+	if (index >= 0 && static_cast<size_t>(index) < InteriorViews.size()) {
+		InteriorViews[index].open = open;
+		InteriorViews[index].settled = true;
+	}
+}
+
+uint8_t TownInteriorAmbientAt(Point position, uint8_t outside)
+{
+	const TownInterior *interior = GetTownInterior(TownInteriorAt(position));
+	return interior != nullptr && interior->ambientLight.has_value() ? *interior->ambientLight : outside;
 }
 
 } // namespace devilution

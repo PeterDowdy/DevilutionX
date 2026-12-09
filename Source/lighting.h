@@ -33,6 +33,10 @@ struct Light {
 	uint8_t oldRadius;
 	bool isInvalid;
 	bool hasChanged;
+	/** How bright the light is, 1..LightsMax (LightsMax: as bright as the game's lights; a dimmer light lifts every level it reaches toward dark). */
+	uint8_t intensity;
+	/** A light fixed in a town's room (AddFixtureLight): it lights from a solid square too (a candle on a table, a fire in a hearth). */
+	bool fixture;
 };
 
 extern Light VisionList[MAXVISION];
@@ -49,7 +53,8 @@ extern bool DisableLighting;
 extern bool UpdateLighting;
 
 void DoUnLight(Point position, uint8_t radius);
-void DoLighting(Point position, uint8_t radius, DisplacementOf<int8_t> offset);
+/** ``intensity`` (1..LightsMax) dims the light: level v becomes LightsMax - (LightsMax - v) * intensity / LightsMax; LightsMax leaves it as it was. */
+void DoLighting(Point position, uint8_t radius, DisplacementOf<int8_t> offset, uint8_t intensity = LightsMax);
 void DoUnVision(Point position, uint8_t radius);
 void DoVision(Point position, uint8_t radius, MapExplorationType doAutomap, bool visible);
 std::expected<void, std::string> LoadTrns();
@@ -58,6 +63,10 @@ void ToggleLighting();
 #endif
 void InitLighting();
 int AddLight(Point position, uint8_t radius);
+/** A town's placed light (TownConfig::lights): as AddLight, of the given intensity, and lighting from a solid square too (Light::fixture). */
+int AddFixtureLight(Point position, uint8_t radius, uint8_t intensity);
+/** Changes a light's radius and intensity (a flickering flame), as ChangeLightRadius does its radius. */
+void ChangeLightRadiusAndIntensity(int i, uint8_t radius, uint8_t intensity);
 void AddUnLight(int i);
 void ChangeLightRadius(int i, uint8_t radius);
 void ChangeLightXY(int i, Point position);

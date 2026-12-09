@@ -456,6 +456,16 @@ bool IsCycled(uint8_t source, uint8_t index)
  */
 float MinBright = 0;
 std::unordered_map<uint32_t, uint8_t> DrawLights; ///< by draw serial, how much of MinBright applies (0..255) to the monsters' draws of this frame
+/**
+ * SetLightTint: the colour of a lit town's light by light level (x 256 per channel), applied to the grade of what is drawn through the light
+ * tables (pillars by their level, sprites by the light table of their draw); off (LightTintOn false) everywhere else.
+ */
+std::array<std::array<uint16_t, 3>, 16> LightTint {};
+std::atomic<bool> LightTintOn { false };
+std::unordered_map<uint32_t, uint8_t> DrawLevels; ///< by draw serial, the light level of a sprite drawn through a light table, while LightTintOn
+/** BlendAlphaScope: how much of a see-through draw's art shows over what is behind it (1..255 of 255; none: half, the game's blend), by serial. */
+std::unordered_map<uint32_t, uint8_t> BlendAlphas;
+uint8_t BlendAlphaNow = 0;
 struct DrawOutlineInfo {
 	uint8_t color = 0;
 	bool skipShadow = false;
@@ -597,6 +607,8 @@ struct ComposeSource {
 	const std::vector<Overlay> *overlays = nullptr;
 	const std::vector<QueuedIcon> *icons = nullptr;
 	const std::unordered_map<uint32_t, uint8_t> *drawLights = nullptr;
+	const std::unordered_map<uint32_t, uint8_t> *drawLevels = nullptr;
+	const std::unordered_map<uint32_t, uint8_t> *blendAlphas = nullptr;
 	const std::unordered_map<uint32_t, DrawOutlineInfo> *drawOutlines = nullptr;
 	const std::unordered_set<uint32_t> *chromaticLocal = nullptr;
 	ZoomCapture *zoom = nullptr; ///< the zoomed view's half-size picture (ZoomLive, or the snapshot's copy)
@@ -2059,6 +2071,8 @@ ComposeSource LiveSource()
 	s.overlays = &Overlays;
 	s.icons = &QueuedIcons;
 	s.drawLights = &DrawLights;
+	s.drawLevels = &DrawLevels;
+	s.blendAlphas = &BlendAlphas;
 	s.drawOutlines = &DrawOutlines;
 	s.chromaticLocal = &ChromaticLocalDraws;
 	s.zoom = &ZoomLive;
@@ -2244,6 +2258,7 @@ void Begin(const Surface &out, uint32_t image, int left, int top, bool free = fa
 	TrackFree = 0;
 	TrackSerial = ++NextSerial;
 	TrackBlend = true;
+	if (BlendAlphaNow != 0) BlendAlphas[TrackSerial] = BlendAlphaNow; // (BlendAlphaScope)
 	if (!free || !FreeSilhouette || image == 0 || Images[image].w == 0 || BehindProv.size() != Plane.size()) return;
 	const HdImage &img = Images[image];
 	const int pad = TrackOutline != 0 ? 1 : 0;
@@ -3242,6 +3257,26 @@ void PrepareGrades(std::vector<BandSums> &sums, const SDL_Color *live)
 		LevelGrades[l] = sums[0].levels[l].ToGrade(live);
 		LevelGraded[l] = 1;
 	}
+	if (LightTintOn.load(std::memory_order_relaxed)) {
+		// the light's colour (SetLightTint) over the grades of what was drawn through the light tables: the grades are achromatic (a level's
+		// luma), so the warm firelight of a lit town's inside would otherwise read grey
+		const auto tint = [](Grade &g, uint8_t level) {
+			const std::array<uint16_t, 3> &t = LightTint[level & 15];
+			ChannelGrade *channels[3] = { &g.r, &g.g, &g.b };
+			for (int k = 0; k < 3; ++k) {
+				channels[k]->factor = static_cast<int32_t>(static_cast<int64_t>(channels[k]->factor) * t[k] / 256);
+				channels[k]->offset = static_cast<int32_t>(static_cast<int64_t>(channels[k]->offset) * t[k] / 256);
+			}
+		};
+		for (size_t l = 0; l < LevelGrades.size(); ++l)
+			if (LevelGraded[l] != 0) tint(LevelGrades[l], static_cast<uint8_t>(l % 16));
+		if (Src.drawLevels != nullptr) {
+			for (auto &[serial, grade] : DrawGrades) {
+				const auto found = Src.drawLevels->find(serial);
+				if (found != Src.drawLevels->end()) tint(grade, found->second);
+			}
+		}
+	}
 }
 
 /** A local grade (shade 1): the sums over the pixels of the same draw within LocalRadius of (``x``, ``y``). False when there are none. */
@@ -3890,10 +3925,19 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 					FillBlock(dst, outW, n, flat);
 					continue;
 				}
+				uint32_t alpha = 0; // (BlendAlphaScope: the art's own share, a fading roof; else half)
+				if (Src.blendAlphas != nullptr && !Src.blendAlphas->empty()) {
+					if (const auto found = Src.blendAlphas->find(p->serial); found != Src.blendAlphas->end()) alpha = found->second;
+				}
 				for (int j = 0; j < n; ++j) {
 					uint32_t *row = dst + static_cast<size_t>(j) * outW;
 					for (int i = 0; i < n; ++i) {
 						const uint32_t a = row[i], b = under[j * n + i];
+						if (alpha != 0) {
+							const auto mix = [&](int shift) { return ((((a >> shift) & 0xFF) * alpha + ((b >> shift) & 0xFF) * (255 - alpha) + 127) / 255) << shift; };
+							row[i] = 0xFF000000U | mix(16) | mix(8) | mix(0);
+							continue;
+						}
 						row[i] = 0xFF000000U | ((a & b & 0xFFFFFFU) + (((a ^ b) & 0xFEFEFEU) >> 1)); // per channel (a + b) / 2, as BlendColors
 					}
 				}
@@ -4704,6 +4748,8 @@ struct Snapshot {
 	std::vector<Overlay> overlays;
 	std::vector<QueuedIcon> icons;
 	std::unordered_map<uint32_t, uint8_t> drawLights;
+	std::unordered_map<uint32_t, uint8_t> drawLevels;
+	std::unordered_map<uint32_t, uint8_t> blendAlphas;
 	std::unordered_map<uint32_t, DrawOutlineInfo> drawOutlines;
 	std::unordered_set<uint32_t> chromaticLocal;
 	ComposeSource src;
@@ -4866,6 +4912,8 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	snap.icons = std::move(QueuedIcons);
 	QueuedIcons.clear();
 	snap.drawLights = DrawLights;
+	snap.drawLevels = DrawLevels;
+	snap.blendAlphas = BlendAlphas;
 	snap.drawOutlines = DrawOutlines;
 	snap.chromaticLocal = ChromaticLocalDraws;
 	if (snap.zoom.gen != ZoomLive.gen) CopyZoom(snap.zoom, ZoomLive);
@@ -4881,6 +4929,8 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	s.overlays = &snap.overlays;
 	s.icons = &snap.icons;
 	s.drawLights = &snap.drawLights;
+	s.drawLevels = &snap.drawLevels;
+	s.blendAlphas = &snap.blendAlphas;
 	s.drawOutlines = &snap.drawOutlines;
 	s.chromaticLocal = &snap.chromaticLocal;
 }
@@ -5804,6 +5854,8 @@ void SetHeroArt(HeroArt level)
 	QueuedIcons.clear();
 	DrawOutlines.clear();
 	DrawLights.clear();
+	DrawLevels.clear();
+	BlendAlphas.clear();
 	ChromaticLocalDraws.clear();
 	std::fill(Plane.begin(), Plane.end(), PixelProvenance {});
 	std::fill(BehindProv.begin(), BehindProv.end(), PixelProvenance {});
@@ -6734,6 +6786,27 @@ void SetCycledColors(uint8_t first, uint8_t last)
 	CycledRange.store(static_cast<uint16_t>(first | (last << 8)), std::memory_order_relaxed);
 }
 
+BlendAlphaScope::BlendAlphaScope(uint8_t alpha)
+    : prev_(BlendAlphaNow)
+{
+	BlendAlphaNow = OnMainThread() ? std::max<uint8_t>(alpha, 1) : 0;
+}
+
+BlendAlphaScope::~BlendAlphaScope()
+{
+	BlendAlphaNow = prev_;
+}
+
+void SetLightTint(const uint16_t *tint)
+{
+	if (tint != nullptr) {
+		for (size_t l = 0; l < LightTint.size(); ++l)
+			for (size_t k = 0; k < 3; ++k)
+				LightTint[l][k] = tint[l * 3 + k];
+	}
+	LightTintOn.store(tint != nullptr, std::memory_order_relaxed);
+}
+
 void SetLightTables(const uint8_t *tables, size_t size)
 {
 	LightTablesBegin = tables;
@@ -6955,6 +7028,8 @@ void ForgetView(const Surface &out)
 	ViewY1 = std::min(out.region.y + out.region.h, Target->h);
 	SceneSerial = NextSerial;
 	DrawLights.clear();
+	DrawLevels.clear();
+	BlendAlphas.clear();
 	DrawOutlines.clear();
 	ChromaticLocalDraws.clear();
 	++ViewClock;
@@ -7233,6 +7308,8 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 	if (TrackOutline != 0 && (TrackOutlineColor != 0 || TrackOutlineSkipShadow)) {
 		DrawOutlines[TrackSerial] = { TrackOutlineColor, TrackOutlineSkipShadow };
 	}
+	if (LightTintOn.load(std::memory_order_relaxed) && drawTrn != nullptr && drawTrn >= LightTablesBegin && drawTrn < LightTablesEnd)
+		DrawLevels[TrackSerial] = LightLevelOf(drawTrn); // (its grade takes the light's colour: SetLightTint)
 	if (MinBright > 0 && Images[image].monster) {
 		// the light the game lit this monster draw with (a light table's level), for the floor's fade; a TRN that isn't a light table
 		// (Infravision, Stone Curse, a unique's colours) is a recolour and not dim light, so the floor leaves it alone
@@ -8133,6 +8210,9 @@ void ForgetView(const Surface & /*out*/) { }
 void SetTileset(std::string_view /*name*/, int /*rows*/) { }
 void SetCycledColors(uint8_t /*first*/, uint8_t /*last*/) { }
 void SetLightTables(const uint8_t * /*tables*/, size_t /*size*/) { }
+void SetLightTint(const uint16_t * /*tint*/) { }
+BlendAlphaScope::BlendAlphaScope(uint8_t /*alpha*/) { }
+BlendAlphaScope::~BlendAlphaScope() = default;
 void SetLevelColours(const SDL_Color * /*palette*/, int /*levelType*/) { }
 SpriteScope::SpriteScope(const Surface & /*out*/, Point /*position*/, ClxSprite /*clx*/, const uint8_t * /*drawTrn*/, bool /*local*/) { }
 SpriteScope::~SpriteScope() = default;

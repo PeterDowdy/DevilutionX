@@ -16,6 +16,7 @@
 #include "engine/render/primitive_render.hpp"
 #include "levels/gendung.h"
 #include "levels/setmaps.h"
+#include "levels/town.h"
 #include "options.h"
 #include "player.h"
 #include "utils/attributes.h"
@@ -1855,6 +1856,8 @@ void DrawAutomap(const Surface &out)
 
 	for (const Player &player : Players) {
 		if (player.isOnActiveLevel() && player.plractive && !player._pLvlChanging && (&player == MyPlayer || player.friendlyMode)) {
+			if (&player != MyPlayer && IsHiddenByTownRoof(player.position.tile))
+				continue; // inside a town building whose roof is closed in this player's view: out of sight on the map too
 			DrawAutomapPlr(out, myPlayerOffset, player);
 		}
 	}

@@ -27,6 +27,7 @@
 #include "game_mode.hpp"
 #include "inv.h"
 #include "levels/dun_tile.hpp"
+#include "levels/town.h"
 #include "levels/town_data.h"
 #include "lighting.h"
 #include "menu.h"
@@ -1031,6 +1032,8 @@ void LoadLighting(LoadHelper *file, Light *pLight)
 	pLight->position.offset.deltaX = file->NextLE<int32_t>();
 	pLight->position.offset.deltaY = file->NextLE<int32_t>();
 	file->Skip<uint32_t>(); // _lflags
+	pLight->intensity = LightsMax; // a dungeon's lights; a town's are placed again when it loads (InitTownLighting)
+	pLight->fixture = false;
 }
 
 void LoadPortal(LoadHelper *file, int i)
@@ -2125,6 +2128,8 @@ std::expected<void, std::string> LoadLevel(LevelConversionData *levelConversionD
 		// No need to load dLight, we can recreate it accurately from LightList
 		memcpy(dLight, dPreLight, sizeof(dLight));                                     // resets the light on entering a level to get rid of incorrect light
 		ChangeLightXY(Players[MyPlayerId].lightId, Players[MyPlayerId].position.tile); // forces player light refresh
+	} else if (IsTownLit()) {
+		memcpy(dLight, dPreLight, sizeof(dLight)); // a town's lights are placed again after it is built (InitTownLighting)
 	} else {
 		memset(dLight, 0, sizeof(dLight));
 	}
@@ -2555,8 +2560,8 @@ std::expected<void, std::string> LoadGame(bool firstflag)
 	leveltype = static_cast<dungeon_type>(file.NextBE<uint32_t>());
 	if (!setlevel)
 		leveltype = GetLevelType(currlevel);
-	const int viewX = file.NextBE<int32_t>();
-	const int viewY = file.NextBE<int32_t>();
+	int viewX = file.NextBE<int32_t>();
+	int viewY = file.NextBE<int32_t>();
 	invflag = file.NextBool8();
 	CharFlag = file.NextBool8();
 	const int tmpNummonsters = file.NextBE<int32_t>();
@@ -2583,8 +2588,16 @@ std::expected<void, std::string> LoadGame(bool firstflag)
 	if (GetTownRegistry().HasTown(myPlayer._pCurrentTownId)) {
 		GetTownRegistry().SetCurrentTown(myPlayer._pCurrentTownId);
 	} else {
-		if (myPlayer._pCurrentTownId != TristramTownId)
+		if (myPlayer._pCurrentTownId != TristramTownId) {
 			LogWarn("LoadGame: unknown town id {}, defaulting to Tristram", myPlayer._pCurrentTownId);
+			// saved standing in that town (a mod's town, gone now): in Tristram where its way from that town arrives (its town-switch entry)
+			if (myPlayer.isOnLevel(0) && GetTownRegistry().HasTown(TristramTownId)) {
+				const Point arrival = GetTownRegistry().GetTown(TristramTownId).GetEntryPoint(ENTRY_TOWNSWITCH, myPlayer._pCurrentTownId);
+				myPlayer.position.tile = myPlayer.position.future = myPlayer.position.old = arrival;
+				viewX = arrival.x;
+				viewY = arrival.y;
+			}
+		}
 		GetTownRegistry().SetCurrentTown(TristramTownId);
 		myPlayer._pCurrentTownId = TristramTownId;
 	}
@@ -2715,6 +2728,10 @@ std::expected<void, std::string> LoadGame(bool firstflag)
 		// No need to load dLight, we can recreate it accurately from LightList
 		memcpy(dLight, dPreLight, sizeof(dLight));               // resets the light on entering a level to get rid of incorrect light
 		ChangeLightXY(myPlayer.lightId, myPlayer.position.tile); // forces player light refresh
+	} else if (IsTownLit()) {
+		// A town with lights of its own: nothing of them is saved; LoadGameLevel placed them again (InitTownLighting)
+		memcpy(dLight, dPreLight, sizeof(dLight));
+		ChangeLightXY(myPlayer.lightId, myPlayer.position.tile);
 	} else {
 		memset(dLight, 0, sizeof(dLight));
 	}
@@ -2735,6 +2752,8 @@ std::expected<void, std::string> LoadGame(bool firstflag)
 	if (leveltype != DTYPE_TOWN) {
 		RedoPlayerVision();
 		ProcessVisionList();
+		ProcessLightList();
+	} else if (IsTownLit()) {
 		ProcessLightList();
 	}
 

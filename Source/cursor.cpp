@@ -34,6 +34,7 @@
 #include "headless_mode.hpp"
 #include "hwcursor.hpp"
 #include "inv.h"
+#include "levels/town.h"
 #include "levels/trigs.h"
 #include "missiles.h"
 #include "options.h"
@@ -855,7 +856,25 @@ bool CheckPanelsAndFlags(Rectangle mainPanel)
 	return false;
 }
 
+bool SelectUnderCursor(const Point currentTile, bool flipflag);
+
 bool CheckCursorActions(const Point currentTile, bool flipflag)
+{
+	if (!SelectUnderCursor(currentTile, flipflag))
+		return false;
+	// What stands inside a town building whose roof is closed in this player's view is out of sight: nothing there can be picked (TownInterior)
+	if (pcurs != CURSOR_IDENTIFY && leveltype == DTYPE_TOWN && HasTownInteriors() && IsHiddenByTownRoof(cursPosition)) {
+		ObjectUnderCursor = nullptr;
+		pcursmonst = -1;
+		pcursitem = -1;
+		PlayerUnderCursor = nullptr;
+		cursPosition = currentTile;
+		return false;
+	}
+	return true;
+}
+
+bool SelectUnderCursor(const Point currentTile, bool flipflag)
 {
 	if (pcurs == CURSOR_IDENTIFY) {
 		ObjectUnderCursor = nullptr;

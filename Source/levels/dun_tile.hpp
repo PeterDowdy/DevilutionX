@@ -94,11 +94,17 @@ struct LevelCelBlock {
 	}
 
 	/**
-	 * @brief Returns the 1-based index of the frame in `pDungeonCels`.
+	 * @brief Returns the 1-based index of the frame in `pDungeonCels`: 12 bits, and bit 15 as a 13th (a tileset with more than 4095 frames,
+	 * Tristram with a building's pieces added; no 1997 .min sets it, as the type takes bits 12..14 alone).
 	 */
 	[[nodiscard]] uint16_t frame() const
 	{
-		return data & 0xFFF;
+		return static_cast<uint16_t>((data & 0xFFF) | ((data & 0x8000) >> 3));
+	}
+
+	void setFrame(uint16_t frame)
+	{
+		data = static_cast<uint16_t>((data & 0x7000) | (frame & 0xFFF) | ((frame & 0x1000) << 3));
 	}
 };
 

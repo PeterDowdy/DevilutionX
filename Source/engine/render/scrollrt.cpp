@@ -51,6 +51,7 @@
 #include "levels/dun_tile.hpp"
 #include "levels/gendung.h"
 #include "levels/tile_properties.hpp"
+#include "levels/town.h"
 #include "lighting.h"
 #include "lua/lua_event.hpp"
 #include "minitext.h"
@@ -81,6 +82,7 @@
 #include "utils/sdl_compat.h"
 #include "utils/sdl_thread.h"
 #include "utils/str_cat.hpp"
+#include "utils/timer.hpp"
 
 #ifndef USE_SDL1
 #include "controls/touch/renderers.h"
@@ -125,6 +127,29 @@ constexpr auto RightFrameDisplacement = Displacement { DunFrameWidth, 0 };
 [[nodiscard]] DVL_ALWAYS_INLINE bool IsWall(Point tilePosition)
 {
 	return !IsFloor(tilePosition) || dSpecial[tilePosition.x][tilePosition.y] != 0;
+}
+
+/**
+ * The light each square is drawn with: dLight, except that a town interior's squares under their closed roof are lit as the street (the roof
+ * is outside); see TownInterior. Set by DrawGame.
+ */
+const uint8_t (*RenderLights)[MAXDUNY] = dLight;
+uint8_t RoofLights[MAXDUNX][MAXDUNY];
+
+/** The light of the squares as drawn now (RenderLights): dLight, or a copy with the closed interiors' squares fully lit. */
+void PrepareRenderLights()
+{
+	RenderLights = dLight;
+	if (!HasTownInteriors())
+		return;
+	memcpy(RoofLights, dLight, sizeof(RoofLights));
+	for (int x = 0; x < MAXDUNX; x++) {
+		for (int y = 0; y < MAXDUNY; y++) {
+			if (TownRoofStageAt({ x, y }) == TownRoofStage::Closed && TownRoofPieceAt({ x, y }).has_value())
+				RoofLights[x][y] = 0;
+		}
+	}
+	RenderLights = RoofLights;
 }
 
 /**
@@ -548,6 +573,8 @@ void DrawObject(const Surface &out, const Object &objectToDraw, Point tilePositi
 }
 
 static void DrawDungeon(const Surface & /*out*/, const Lightmap & /*lightmap*/, Point /*tilePosition*/, Point /*targetBufferPosition*/);
+void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tilePosition, Point targetBufferPosition, int lightTableIndex);
+void DrawTownLeaves(const Surface &out, Point tilePosition, Point targetBufferPosition);
 
 /**
  * @brief Render a cell
@@ -556,11 +583,15 @@ static void DrawDungeon(const Surface & /*out*/, const Lightmap & /*lightmap*/, 
  * @param tilePosition dPiece coordinates
  * @param targetBufferPosition Target buffer coordinates
  */
-void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, Point targetBufferPosition, int lightTableIndex)
+void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, Point targetBufferPosition, int lightTableIndex,
+    uint16_t roofPiece = UINT16_MAX, bool roofHalf = false)
 {
-	const uint16_t levelPieceId = dPiece[tilePosition.x][tilePosition.y];
+	// roofPiece: a town interior's closed building piece (TownInterior::roof), drawn whole (its floor blocks too) in place of the square's own;
+	// roofHalf: half see-through over what is drawn there (the middle step of the roof's fade)
+	const bool roof = roofPiece != UINT16_MAX;
+	const uint16_t levelPieceId = roof ? roofPiece : dPiece[tilePosition.x][tilePosition.y];
 	if (levelPieceId >= MAXTILES) return;
-	if (hd::HasProps() && hd::PropFloorOnly(levelPieceId)) return; // what stands on it is the HD pack's props (DrawHdProps); its floor is drawn with the floor
+	if (!roof && hd::HasProps() && hd::PropFloorOnly(levelPieceId)) return; // what stands on it is the HD pack's props (DrawHdProps); its floor is drawn with the floor
 	const MICROS *pMap = &DPieceMicros[levelPieceId];
 	const hd::PillarScope hdPillar(out, targetBufferPosition, levelPieceId, MicroTileLen / 2, tilePosition);
 
@@ -578,7 +609,7 @@ void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, P
 	}
 #endif
 
-	bool transparency = TileHasAny(tilePosition, TileProperties::Transparent) && TransList[dTransVal[tilePosition.x][tilePosition.y]];
+	bool transparency = roofHalf || (!roof && TileHasAny(tilePosition, TileProperties::Transparent) && TransList[dTransVal[tilePosition.x][tilePosition.y]]);
 #ifdef _DEBUG
 	if ((SDL_GetModState() & SDL_KMOD_ALT) != 0) {
 		transparency = false;
@@ -586,6 +617,7 @@ void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, P
 #endif
 
 	const auto getFirstTileMaskLeft = [=](TileType tile) -> MaskType {
+		if (roofHalf) return MaskType::Transparent;
 		if (transparency) {
 			switch (tile) {
 			case TileType::LeftTrapezoid:
@@ -603,6 +635,7 @@ void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, P
 	};
 
 	const auto getFirstTileMaskRight = [=](TileType tile) -> MaskType {
+		if (roofHalf) return MaskType::Transparent;
 		if (transparency) {
 			switch (tile) {
 			case TileType::RightTrapezoid:
@@ -624,8 +657,8 @@ void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, P
 	const Lightmap bleedLightmap = Lightmap::bleedUp(*GetOptions().Graphics.perPixelLighting, lightmap, targetBufferPosition, lightmapBuffer);
 
 	// If the first micro tile is a floor tile, it may be followed
-	// by foliage which should be rendered now.
-	const bool isFloor = IsFloor(tilePosition);
+	// by foliage which should be rendered now. (A roof piece stands whole on its square: its floor blocks are the building's walls.)
+	const bool isFloor = !roof && IsFloor(tilePosition);
 	if (const LevelCelBlock levelCelBlock { pMap->mt[0] }; levelCelBlock.hasValue()) {
 		const TileType tileType = levelCelBlock.type();
 		if (!isFloor || tileType == TileType::TransparentSquare) {
@@ -694,7 +727,7 @@ void DrawCell(const Surface &out, const Lightmap lightmap, Point tilePosition, P
  */
 void DrawFloorTile(const Surface &out, const Lightmap &lightmap, Point tilePosition, Point targetBufferPosition)
 {
-	const int lightTableIndex = dLight[tilePosition.x][tilePosition.y];
+	const int lightTableIndex = RenderLights[tilePosition.x][tilePosition.y];
 
 	const uint8_t *tbl = LightTables[lightTableIndex].data();
 #ifdef _DEBUG
@@ -728,7 +761,7 @@ void DrawFloorTile(const Surface &out, const Lightmap &lightmap, Point tilePosit
  */
 void DrawPropFloorTile(const Surface &out, const Lightmap &lightmap, Point tilePosition, Point targetBufferPosition)
 {
-	const uint8_t *tbl = LightTables[dLight[tilePosition.x][tilePosition.y]].data();
+	const uint8_t *tbl = LightTables[RenderLights[tilePosition.x][tilePosition.y]].data();
 	const uint16_t levelPieceId = dPiece[tilePosition.x][tilePosition.y];
 	const hd::PillarScope hdPillar(out, targetBufferPosition, levelPieceId, MicroTileLen / 2, tilePosition);
 	const hd::FloorOnlyScope floorOnly(out, targetBufferPosition, tbl);
@@ -759,6 +792,9 @@ void DrawHdProps(const Surface &out, const Lightmap &lightmap, Point tilePositio
 	for (const Displacement foot : hd::PropFeet()) {
 		const Point pillar = tilePosition - foot;
 		if (!InDungeonBounds(pillar)) continue;
+		if (IsHiddenByTownRoof(pillar)) continue; // (a prop of an interior's piece: its square shows the closed building now)
+		// a prop of a square outside a town's interior standing on one of its squares: the town's art from before the building was there
+		if (TownInteriorAt(tilePosition) >= 0 && TownInteriorAt(pillar) < 0) continue;
 		const hd::Prop *prop = hd::PropAt(dPiece[pillar.x][pillar.y], pillar, foot);
 		if (prop == nullptr) continue;
 		// the top-left of the pillar's picture: its square is ``foot`` squares behind this one
@@ -828,7 +864,10 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 		if (wantOutline && !hdOutline.active()) {
 			ClxDrawOutlineSkipColorZero(out, OutlineColorsTowner, position, sprite);
 		}
-		ClxDraw(out, position, sprite);
+		if (IsTownLit())
+			ClxDrawLight(out, position, sprite, lightTableIndex); // a town with lights of its own lights its people as a dungeon its monsters
+		else
+			ClxDraw(out, position, sprite);
 		return;
 	}
 
@@ -869,10 +908,55 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 void DrawDungeon(const Surface &out, const Lightmap &lightmap, Point tilePosition, Point targetBufferPosition)
 {
 	assert(InDungeonBounds(tilePosition));
-	const int lightTableIndex = dLight[tilePosition.x][tilePosition.y];
+	const int lightTableIndex = RenderLights[tilePosition.x][tilePosition.y];
 
-	DrawCell(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
-	if (hd::HasProps()) DrawHdProps(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
+	// A town interior's square (TownInterior), as the local viewer sees it: its closed building piece while the roof is closed (and nothing that
+	// stands on it), its own piece with the roof half see-through over it in the middle of the fade, else its own
+	const TownRoofStage roofStage = leveltype == DTYPE_TOWN && HasTownInteriors() ? TownRoofStageAt(tilePosition) : TownRoofStage::Open;
+	const std::optional<uint16_t> roofPiece = roofStage != TownRoofStage::Open ? TownRoofPieceAt(tilePosition) : std::nullopt;
+	const bool hidden = roofStage == TownRoofStage::Closed;
+	if (hidden && roofPiece.has_value()) {
+		DrawCell(out, lightmap, tilePosition, targetBufferPosition, 0, *roofPiece);
+	} else {
+		DrawCell(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
+		if (hd::HasProps()) DrawHdProps(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
+		// (a roof fading out or in is drawn over the whole inside afterwards: DrawTownRoofs)
+	}
+	if (!hidden)
+		DrawDungeonContent(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
+	else if (leveltype == DTYPE_TOWN)
+		DrawTownLeaves(out, tilePosition, targetBufferPosition);
+}
+
+/**
+ * Tree leaves should always cover player when entering or leaving the tile, so they are drawn one square late (with the square in front of the
+ * tree's), after the next row is being drawn. This could probably have been better solved by sprites in screen space.
+ */
+void DrawTownLeaves(const Surface &out, Point tilePosition, Point targetBufferPosition)
+{
+	if (tilePosition.x > 0 && tilePosition.y > 0 && targetBufferPosition.y > TILE_HEIGHT) {
+		const int8_t bArch = dSpecial[tilePosition.x - 1][tilePosition.y - 1] - 1;
+		if (bArch >= 0)
+			ClxDraw(out, targetBufferPosition + Displacement { 0, -TILE_HEIGHT }, (*pSpecialCels)[bArch]);
+	}
+}
+
+/** What stands on a square (DrawDungeon): its decorations, corpses, objects, items, heroes, monsters or NPCs, missiles, and arches or leaves. */
+void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tilePosition, Point targetBufferPosition, int lightTableIndex)
+{
+	if (leveltype == DTYPE_TOWN) {
+		// a town's animated decorations (a fire in its hearth) on this square, after its pillar and before what stands on it
+		for (const LoadedTownDecoration &decoration : GetTownDecorations()) {
+			if (decoration.config.position != tilePosition || !decoration.sprites)
+				continue;
+			const ClxSprite sprite = TownDecorationFrame(decoration);
+			const Point position = targetBufferPosition + decoration.config.offset;
+			if (decoration.config.lit)
+				ClxDrawLight(out, position, sprite, lightTableIndex);
+			else
+				ClxDraw(out, position, sprite);
+		}
+	}
 
 	const int8_t bDead = dCorpse[tilePosition.x][tilePosition.y];
 	const int8_t bMap = dTransVal[tilePosition.x][tilePosition.y];
@@ -1033,14 +1117,7 @@ void DrawDungeon(const Surface &out, const Lightmap &lightmap, Point tilePositio
 			}
 		}
 	} else {
-		// Tree leaves should always cover player when entering or leaving the tile,
-		// So delay the rendering until after the next row is being drawn.
-		// This could probably have been better solved by sprites in screen space.
-		if (tilePosition.x > 0 && tilePosition.y > 0 && targetBufferPosition.y > TILE_HEIGHT) {
-			const int8_t bArch = dSpecial[tilePosition.x - 1][tilePosition.y - 1] - 1;
-			if (bArch >= 0)
-				ClxDraw(out, targetBufferPosition + Displacement { 0, -TILE_HEIGHT }, (*pSpecialCels)[bArch]);
-		}
+		DrawTownLeaves(out, tilePosition, targetBufferPosition);
 	}
 }
 
@@ -1059,7 +1136,9 @@ void DrawFloor(const Surface &out, const Lightmap &lightmap, Point tilePosition,
 		for (int j = 0; j < columns; j++, tilePosition += Direction::East, targetBufferPosition.x += TILE_WIDTH) {
 			if (!InDungeonBounds(tilePosition))
 				continue;
-			if (hd::HasProps() && hd::PropFloorOnly(dPiece[tilePosition.x][tilePosition.y])) {
+			if (IsHiddenByTownRoof(tilePosition) && TownRoofPieceAt(tilePosition).has_value()) {
+				// a closed town interior's square: its building piece is drawn whole with the walls (DrawDungeon)
+			} else if (hd::HasProps() && hd::PropFloorOnly(dPiece[tilePosition.x][tilePosition.y])) {
 				DrawPropFloorTile(out, lightmap, tilePosition, targetBufferPosition);
 			} else if (IsFloor(tilePosition)) {
 				DrawFloorTile(out, lightmap, tilePosition, targetBufferPosition);
@@ -1136,6 +1215,41 @@ void DrawTileContent(const Surface &out, const Lightmap &lightmap, Point tilePos
 		targetBufferPosition.x -= columns * TILE_WIDTH;
 
 		// Jump to next row
+		targetBufferPosition.y += TILE_HEIGHT / 2;
+		if ((i & 1) != 0) {
+			tilePosition.x++;
+			columns--;
+			targetBufferPosition.x += TILE_WIDTH / 2;
+		} else {
+			tilePosition.y++;
+			columns++;
+			targetBufferPosition.x -= TILE_WIDTH / 2;
+		}
+	}
+}
+
+/**
+ * The roofs of a town's interiors while they fade (TownRoofStage::Half), over everything drawn inside: half see-through in the 8-bit frame, in
+ * HD as much of the roof as is still closed (hd::BlendAlphaScope). Drawn after the level, square by square back to front as DrawTileContent
+ * does, so that the inside's own pillars never cut into a roof drawn before them.
+ */
+void DrawTownRoofs(const Surface &out, const Lightmap &lightmap, Point tilePosition, Point targetBufferPosition, int rows, int columns)
+{
+	rows += MicroTileLen;
+	for (int i = 0; i < rows; i++) {
+		for (int j = 0; j < columns; j++) {
+			if (InDungeonBounds(tilePosition) && TownRoofStageAt(tilePosition) == TownRoofStage::Half) {
+				if (const std::optional<uint16_t> roof = TownRoofPieceAt(tilePosition); roof.has_value()) {
+					const float closed = 1.F - TownInteriorOpenness(TownInteriorAt(tilePosition));
+					const hd::BlendAlphaScope fade(static_cast<uint8_t>(std::clamp(closed * 255.F + 0.5F, 1.F, 254.F)));
+					DrawCell(out, lightmap, tilePosition, targetBufferPosition, 0, *roof, /*roofHalf=*/true);
+				}
+			}
+			tilePosition += Direction::East;
+			targetBufferPosition.x += TILE_WIDTH;
+		}
+		tilePosition += Displacement(Direction::West) * columns;
+		targetBufferPosition.x -= columns * TILE_WIDTH;
 		targetBufferPosition.y += TILE_HEIGHT / 2;
 		if ((i & 1) != 0) {
 			tilePosition.x++;
@@ -1386,13 +1500,19 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	DunRenderStats.clear();
 #endif
 
+	// the roofs of a town's interiors as the local hero's view has them now (TownInterior), and the light the squares are drawn with
+	UpdateTownInteriorViews(GetMillisecondsSinceStartup());
+	PrepareRenderLights();
+
 	Lightmap lightmap = Lightmap::build(*GetOptions().Graphics.perPixelLighting, position, Point {} + offset,
 	    gnScreenWidth, gnViewportHeight, rows, columns,
 	    out.at(0, 0), out.pitch(), LightTables, FullyLitLightTable, FullyDarkLightTable,
-	    dLight, MicroTileLen);
+	    RenderLights, MicroTileLen);
 
 	DrawFloor(out, lightmap, position, Point {} + offset, rows, columns);
 	DrawTileContent(out, lightmap, position, Point {} + offset, rows, columns);
+	if (HasTownInteriors())
+		DrawTownRoofs(out, lightmap, position, Point {} + offset, rows, columns);
 	DrawOOB(out, lightmap, position, Point {} + offset, rows, columns);
 
 	if (*GetOptions().Graphics.zoom) {
