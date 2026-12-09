@@ -771,6 +771,21 @@ void SetLightTables(const uint8_t *tables, size_t size);
 void SetLightTint(const uint16_t *tint);
 
 /**
+ * While it lives, the see-through draws begun (a pillar drawn half over what is behind it: the game's 50 % blend) show this much of their art
+ * in the HD frame (1..255 of 255) instead of half: the smooth fade of a town interior's roof, whose 8-bit frame has the three steps alone.
+ */
+class BlendAlphaScope {
+public:
+	explicit BlendAlphaScope(uint8_t alpha);
+	~BlendAlphaScope();
+	BlendAlphaScope(const BlendAlphaScope &) = delete;
+	BlendAlphaScope &operator=(const BlendAlphaScope &) = delete;
+
+private:
+	uint8_t prev_ = 0;
+};
+
+/**
  * The colours of the level being played (``palette``: its palette as loaded, before fades and gamma; ``levelType``: the dungeon type, 0 for
  * the town). Art whose reference palette is town.pal takes the level type's colours 1..127 (the pack's lN_1.pal, else ``palette``) as its
  * reference there: town.pal's are the town's own, unrelated colours.

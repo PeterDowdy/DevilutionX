@@ -920,8 +920,12 @@ void DrawDungeon(const Surface &out, const Lightmap &lightmap, Point tilePositio
 	} else {
 		DrawCell(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
 		if (hd::HasProps()) DrawHdProps(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
-		if (roofPiece.has_value())
+		if (roofPiece.has_value()) {
+			// the 8-bit frame's half see-through step; the HD frame fades it smoothly (as much of the roof as is still closed)
+			const float closed = 1.F - TownInteriorOpenness(TownInteriorAt(tilePosition));
+			const hd::BlendAlphaScope fade(static_cast<uint8_t>(std::clamp(closed * 255.F + 0.5F, 1.F, 254.F)));
 			DrawCell(out, lightmap, tilePosition, targetBufferPosition, 0, *roofPiece, /*roofHalf=*/true);
+		}
 	}
 	if (!hidden)
 		DrawDungeonContent(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);

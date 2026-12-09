@@ -809,10 +809,11 @@ TownRoofStage TownRoofStageAt(Point position)
 	if (index < 0)
 		return TownRoofStage::Open;
 	const float open = TownInteriorOpenness(index);
-	// the three steps of the fade (the 1x frame has no alpha: opaque, the game's half see-through blend, gone)
-	if (open < 1.F / 3.F)
+	// the three steps of the fade in the 8-bit frame (it has no alpha: opaque, the game's half see-through blend all the while the roof moves,
+	// gone); the HD frame draws the middle step with the roof's own share (hd::BlendAlphaScope), a smooth fade
+	if (open <= 0.F)
 		return TownRoofStage::Closed;
-	if (open < 2.F / 3.F)
+	if (open < 1.F)
 		return TownRoofStage::Half;
 	return TownRoofStage::Open;
 }

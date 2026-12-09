@@ -729,14 +729,16 @@ TEST_F(CustomTownInteriorView, RoofFadesForTheLocalHeroAloneAndNeverTouchesTheMa
 	EXPECT_FALSE(IsHiddenByTownRoof({ 22, 45 })) << "the street is never hidden";
 	EXPECT_EQ(TownRoofStageAt({ 22, 45 }), TownRoofStage::Open);
 
-	// the hero steps onto the doorway: the roof opens over 250 ms of real time, in three steps
+	// the hero steps onto the doorway: the roof opens over 250 ms of real time (the 8-bit frame in three steps: closed, half, open)
 	MyPlayer->position.future = { 22, 39 };
+	UpdateTownInteriorViews(1000);
+	EXPECT_EQ(TownRoofStageAt({ 22, 35 }), TownRoofStage::Closed) << "no time has passed";
 	UpdateTownInteriorViews(1050);
 	EXPECT_NEAR(TownInteriorOpenness(0), 0.2F, 1e-4);
-	EXPECT_EQ(TownRoofStageAt({ 22, 35 }), TownRoofStage::Closed);
+	EXPECT_EQ(TownRoofStageAt({ 22, 35 }), TownRoofStage::Half);
+	EXPECT_FALSE(IsHiddenByTownRoof({ 22, 35 })) << "as it fades, people inside are seen";
 	UpdateTownInteriorViews(1125);
 	EXPECT_EQ(TownRoofStageAt({ 22, 35 }), TownRoofStage::Half);
-	EXPECT_FALSE(IsHiddenByTownRoof({ 22, 35 })) << "half way, people inside are seen";
 	UpdateTownInteriorViews(1250);
 	EXPECT_EQ(TownInteriorOpenness(0), 1.F);
 	EXPECT_EQ(TownRoofStageAt({ 22, 35 }), TownRoofStage::Open);
