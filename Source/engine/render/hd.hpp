@@ -434,6 +434,38 @@ int MonsterLight(std::string_view spritePath, std::string_view trnFile);
 int UniqueMonsterLight(std::string_view spritePath, std::string_view trnFile, std::string_view uniqueTrn, std::string_view uniqueName);
 
 /**
+ * The glow a monster gives off in the HD lights alone ("glow <who> <radius> <r> <g> <b> <intensity>" in hd.txt; e.g. a burning skeleton's
+ * embers): a DynamicLight of that linear colour and peak intensity, ``radius`` tiles wide, that follows him. The game's lights, its light
+ * radius and what the heroes see are left as they are. ``radius`` 0: no glow (a pack that names none: no monster glows).
+ */
+struct MonsterGlow {
+	float radius = 0.0f;
+	float r = 0.0f;
+	float g = 0.0f;
+	float b = 0.0f;
+	float intensity = 0.0f;
+};
+
+/**
+ * A monster type's glow, under the key of its own art only: "monsters/<sprite path>@<trn stem>" for a swap, "monsters/<sprite path>" for a
+ * type without a TRN. Unlike MonsterLight a body's line doesn't reach its swaps: they are other monsters with art of their own.
+ */
+MonsterGlow TypeGlow(std::string_view spritePath, std::string_view trnFile);
+
+/**
+ * A unique monster's glow: his own key ("...+<unique trn>~<slug>") first, then his TRN's ("...+<unique trn>"; "@+<unique trn>" for a type
+ * without a TRN), then his type's (TypeGlow), as his art falls back on his type's.
+ */
+MonsterGlow UniqueGlow(std::string_view spritePath, std::string_view trnFile, std::string_view uniqueTrn, std::string_view uniqueName);
+
+/** The share of his glow a dying monster still gives off, ``progress`` (0..1) through his death animation: all at first, none at the end. */
+constexpr float DyingGlow(float progress)
+{
+	const float left = progress <= 0.0f ? 1.0f : (progress >= 1.0f ? 0.0f : 1.0f - progress);
+	return left * left * (3.0f - 2.0f * left);
+}
+
+/**
  * Remembers which file, group and frame each sprite of a freshly loaded CEL/CL2 file is. ``path`` may carry an extension. ``owner``: the start
  * of the data the game will free (ClxFreeHook, ForgetSprites), when the sprites are part of a larger buffer (a sheet read from several files,
  * a monster type's animations read together); by default the sprites' own data.

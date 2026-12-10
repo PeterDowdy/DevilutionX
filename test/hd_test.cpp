@@ -6489,5 +6489,65 @@ TEST(HdTest, PaletteDrivenPrepareGradesCacheInvalidatesOnPaletteChange)
 	fs::remove_all(pack);
 }
 
+TEST(HdTest, AMonsterTypeOrUniqueGlowsAsThePackSays)
+{
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_glow";
+	fs::remove_all(pack);
+	fs::create_directories(pack / "palettes");
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		WriteArt(pack, "sprite/panel/a/0.0.png", FrontArt, index);
+		index << "glow monsters/skelaxe/sklax 3 0.6 0.17 0.12 0.55\n"      // the body, a type without a TRN
+		      << "glow monsters/skelbow/sklbw@+bashtb 4 0.7 0.2 0.1 0.8\n" // a unique of a type without a TRN
+		      << "glow monsters/goatbow/goatb@red 20 2 -1 0.5 9\n"         // a swap's own; out of range: clamped
+		      << "glow monsters/zombie/zombie 3 0.5 0.5\n"                 // too few numbers: no glow
+		      << "glow monsters/fallen/fallen 0 1 1 1 1\n";                // no radius: no glow
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	const hd::MonsterGlow body = hd::TypeGlow("SkelAxe\\SklAx", "");
+	EXPECT_FLOAT_EQ(body.radius, 3.0f);
+	EXPECT_FLOAT_EQ(body.r, 0.6f);
+	EXPECT_FLOAT_EQ(body.g, 0.17f);
+	EXPECT_FLOAT_EQ(body.b, 0.12f);
+	EXPECT_FLOAT_EQ(body.intensity, 0.55f);
+	// The body's line doesn't reach its swaps: they are monsters of their own
+	EXPECT_EQ(hd::TypeGlow("SkelAxe\\SklAx", "SkelAxe\\White").radius, 0.0f);
+	EXPECT_EQ(hd::TypeGlow("Zombie\\Zombie", "").radius, 0.0f);
+	EXPECT_EQ(hd::TypeGlow("Fallen\\Fallen", "").radius, 0.0f);
+
+	const hd::MonsterGlow swap = hd::TypeGlow("GoatBow\\GoatB", "GoatBow\\Red");
+	EXPECT_FLOAT_EQ(swap.radius, 15.0f);
+	EXPECT_FLOAT_EQ(swap.r, 1.0f);
+	EXPECT_FLOAT_EQ(swap.g, 0.0f);
+	EXPECT_FLOAT_EQ(swap.intensity, 4.0f);
+	EXPECT_EQ(hd::TypeGlow("GoatBow\\GoatB", "").radius, 0.0f);
+
+	// A unique: his own line, else his type's (as his art falls back on it), else none
+	EXPECT_FLOAT_EQ(hd::UniqueGlow("SkelBow\\SklBw", "", "bashtb", "Blackash the Burning").intensity, 0.8f);
+	EXPECT_FLOAT_EQ(hd::UniqueGlow("SkelAxe\\SklAx", "", "mtd", "Madeye the Dead").intensity, 0.55f);
+	EXPECT_EQ(hd::UniqueGlow("SkelAxe\\SklAx", "SkelAxe\\Skelt", "bhka", "Bonehead Keenaxe").radius, 0.0f);
+	EXPECT_EQ(hd::UniqueGlow("SkelBow\\SklBw", "", "", "").radius, 0.0f);
+
+	// A dying monster's glow fades out with his death animation, without a step
+	EXPECT_FLOAT_EQ(hd::DyingGlow(0.0f), 1.0f);
+	EXPECT_FLOAT_EQ(hd::DyingGlow(0.5f), 0.5f);
+	EXPECT_FLOAT_EQ(hd::DyingGlow(1.0f), 0.0f);
+	EXPECT_GT(hd::DyingGlow(0.25f), hd::DyingGlow(0.5f));
+	EXPECT_GT(hd::DyingGlow(0.9f), 0.0f);
+	EXPECT_LT(hd::DyingGlow(0.9f), 0.05f);
+
+	hd::Shutdown();
+	unsetenv("DEVILUTIONX_HD_PACK");
+	fs::remove_all(pack);
+}
+
 } // namespace
 } // namespace devilution

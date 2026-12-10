@@ -5,9 +5,11 @@
  */
 #include "engine/render/scrollrt.h"
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 #ifdef USE_SDL3
 #include <SDL3/SDL_keyboard.h>
@@ -1704,10 +1706,52 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 		dynLights.push_back(dl);
 	}
 
-	// 4. Glowing monsters (MonsterLight / UniqueMonsterLight)
+	// 4. Glowing monsters: the pack's glow of his type or his own (hd::TypeGlow / hd::UniqueGlow), fading out as he dies, in place of any
+	// light the game gives him; else the game's light (MonsterLight / UniqueMonsterLight)
+	static std::array<std::optional<Point>, MAXLIGHTS> glowLightTiles; // a glowing monster's game light, where he last was: his corpse keeps it
+	for (size_t li = 0; li < MAXLIGHTS; ++li) {
+		if (Lights[li].isInvalid) glowLightTiles[li] = std::nullopt;
+	}
+	std::array<std::optional<hd::MonsterGlow>, MaxLvlMTypes> typeGlows;
 	for (size_t i = 0; i < ActiveMonsterCount; ++i) {
 		const int mi = ActiveMonsters[i];
 		const Monster &mon = Monsters[mi];
+		hd::MonsterGlow glow;
+		if (mon.isInvalid) {
+			// (no glow: he is gone)
+		} else if (mon.isUnique()) {
+			const UniqueMonsterData &unique = UniqueMonstersData[static_cast<size_t>(mon.uniqueType)];
+			glow = hd::UniqueGlow(mon.data().spritePath(), mon.data().trnFile, unique.mTrnName, unique.mName);
+		} else {
+			std::optional<hd::MonsterGlow> &ofType = typeGlows[mon.levelType];
+			if (!ofType) ofType = hd::TypeGlow(mon.data().spritePath(), mon.data().trnFile);
+			glow = *ofType;
+		}
+		if (glow.radius > 0.0f) {
+			if (mon.lightId >= 0 && mon.lightId < MAXLIGHTS) {
+				claimed[mon.lightId] = true;
+				glowLightTiles[mon.lightId] = Lights[mon.lightId].position.tile;
+			}
+			float fade = 1.0f;
+			if (mon.mode == MonsterMode::Death && mon.animInfo.numberOfFrames > 0)
+				fade = hd::DyingGlow(static_cast<float>(mon.animInfo.getAnimationProgress()) / AnimationInfo::baseValueFraction);
+			if (fade <= 0.0f) continue;
+			// (where his walk has taken him, as his game light: SyncLightPosition)
+			const DisplacementOf<int8_t> walk = mon.isWalking() ? mon.position.CalculateWalkingOffset(mon.direction, mon.animInfo) : DisplacementOf<int8_t> {};
+			hd::DynamicLight dl;
+			dl.wx = static_cast<float>(mon.position.tile.x) + 0.5f + static_cast<float>(walk.deltaX) / 64.0f + static_cast<float>(walk.deltaY) / 32.0f;
+			dl.wy = static_cast<float>(mon.position.tile.y) + 0.5f - static_cast<float>(walk.deltaX) / 64.0f + static_cast<float>(walk.deltaY) / 32.0f;
+			dl.wz = 0.90f;
+			dl.radius = glow.radius;
+			dl.r = glow.r;
+			dl.g = glow.g;
+			dl.b = glow.b;
+			dl.intensity = glow.intensity * fade;
+			dl.flags = hd::LightFlagWallShadow | hd::LightFlagFlicker;
+			dl.id = 0x4000U + static_cast<uint32_t>(mi);
+			dynLights.push_back(dl);
+			continue;
+		}
 		if (mon.lightId < 0 || mon.lightId >= MAXLIGHTS) continue;
 		const Light &l = Lights[mon.lightId];
 		if (l.isInvalid || l.radius == 0) continue;
@@ -1732,6 +1776,7 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 		if (li < 0 || li >= MAXLIGHTS || claimed[li]) continue;
 		const Light &l = Lights[li];
 		if (l.isInvalid || l.radius == 0) continue;
+		if (glowLightTiles[li] == l.position.tile) continue; // (a glowing monster's, on his corpse: his glow went out as he died)
 		float wx = static_cast<float>(l.position.tile.x) + 0.5f + static_cast<float>(l.position.offset.deltaX) / 8.0f;
 		float wy = static_cast<float>(l.position.tile.y) + 0.5f + static_cast<float>(l.position.offset.deltaY) / 8.0f;
 		nudgeOutOfWall(l.position.tile, wx, wy);
