@@ -103,6 +103,7 @@ void DrawHorizontalLine(const Surface &out, Point from, int width, std::uint8_t 
 void UnsafeDrawHorizontalLine(const Surface &out, Point from, int width, std::uint8_t colorIndex)
 {
 	std::memset(&out[from], colorIndex, width);
+	hd::ClearSpan(&out[from], static_cast<unsigned>(width));
 }
 
 void DrawVerticalLine(const Surface &out, Point from, int height, std::uint8_t colorIndex)
@@ -122,10 +123,12 @@ void UnsafeDrawVerticalLine(const Surface &out, Point from, int height, std::uin
 {
 	auto *dst = &out[from];
 	const auto pitch = out.pitch();
+	const int h = height;
 	while (height-- > 0) {
 		*dst = colorIndex;
 		dst += pitch;
 	}
+	hd::ClearRect(out.surface, SDL_Rect { out.region.x + from.x, out.region.y + from.y, 1, h });
 }
 
 void DrawHalfTransparentHorizontalLine(const Surface &out, Point from, int width, uint8_t colorIndex)

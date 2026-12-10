@@ -278,6 +278,7 @@ void DrawCutsceneForeground()
 	    sgdwProgress,
 	    ProgressHeight);
 	SDL_FillSurfaceRect(out.surface, &rect, BarColor[progress_id]);
+	hd::ClearRect(out.surface, rect);
 
 	if (DiabloUiSurface() == PalSurface)
 		BltFast(&rect, &rect);

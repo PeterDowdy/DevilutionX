@@ -47,6 +47,7 @@
 #include "utils/format_int.hpp"
 #include "utils/is_of.hpp"
 #include "utils/language.h"
+#include "utils/palette_blending.hpp"
 #include "utils/sdl_compat.h"
 #include "utils/sdl_geometry.h"
 #include "utils/str_cat.hpp"
@@ -1130,6 +1131,25 @@ int CreateGoldItemInInventorySlot(Player &player, int slotIndex, int value)
 
 void InvDrawSlotBack(const Surface &out, Point targetPosition, Size size, item_quality itemQuality)
 {
+	if (hd::Enabled()) {
+		if (size.width <= 0 || size.height <= 0)
+			return;
+		uint8_t tintColor;
+		switch (itemQuality) {
+		case ITEM_QUALITY_MAGIC:
+			tintColor = static_cast<uint8_t>((!IsInspectingPlayer() ? PAL16_BLUE : PAL16_ORANGE) + 13);
+			break;
+		case ITEM_QUALITY_UNIQUE:
+			tintColor = static_cast<uint8_t>((!IsInspectingPlayer() ? PAL16_YELLOW : PAL16_ORANGE) + 13);
+			break;
+		default:
+			tintColor = static_cast<uint8_t>((!IsInspectingPlayer() ? PAL16_BEIGE : PAL16_ORANGE) + 13);
+			break;
+		}
+		if (hd::Tint(out, Rectangle { { targetPosition.x, targetPosition.y - size.height + 1 }, size }, tintColor, paletteTransparencyLookup[tintColor]))
+			return;
+	}
+
 	SDL_Rect srcRect = MakeSdlRect(0, 0, size.width, size.height);
 	out.Clip(&srcRect, &targetPosition);
 	if (size.width <= 0 || size.height <= 0)

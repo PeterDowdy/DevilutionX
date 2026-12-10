@@ -235,6 +235,7 @@ if(USE_SDL1 OR USE_SDL3)
   )
   target_link_dependencies(libdevilutionx_hd PUBLIC
     DevilutionX::SDL
+    libdevilutionx_palette_blending
     libdevilutionx_surface
   )
 else()
@@ -250,6 +251,7 @@ else()
     ZLIB::ZLIB
     libdevilutionx_file_util
     libdevilutionx_log
+    libdevilutionx_palette_blending
     libdevilutionx_surface
   )
 endif()
