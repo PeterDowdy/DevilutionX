@@ -5723,6 +5723,225 @@ TEST(HdTest, TheDynamicLightsStandABoxedObjectOnItsTile)
 	fs::remove_all(pack);
 }
 
+/** An 8 x 8 (or ``w`` x ``h``) picture of ``c``, and its normal map: the normal (``nx``, ``ny``, in the world's tile axes) left of ``split``, (``nx2``, ``ny2``) from it on. */
+void WriteLitArt(const fs::path &pack, const std::string &file, SDL_Color c, int w, int h, int split, float nx, float ny, float nx2, float ny2, std::ofstream &index)
+{
+	WriteTileArt(pack, file, c, w, h, index);
+	const auto enc = [](float v) { return static_cast<uint8_t>(std::lround((v + 1.0f) * 127.5f)); };
+	fs::create_directories((pack / "normal" / file).parent_path());
+	SDL_Surface *n = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+	SDL_Rect left { 0, 0, split, h };
+	SDL_Rect right { split, 0, w - split, h };
+	SDL_FillRect(n, &left, SDL_MapRGBA(n->format, enc(nx), enc(ny), 200, 255)); // (roughness 200: matte)
+	SDL_FillRect(n, &right, SDL_MapRGBA(n->format, enc(nx2), enc(ny2), 200, 255));
+	IMG_SavePNG(n, (pack / "normal" / file).string().c_str());
+	SDL_FreeSurface(n);
+}
+
+constexpr SDL_Color CastArt = { 180, 180, 180, 255 };
+constexpr uint32_t CastLightId = 0x6000;
+
+/**
+ * Draws a dungeon scene lit dynamically (scale 2, the view's first tile 10,10): a wall (pillar 7 of tileset "castwall") at the top, its pixels at
+ * (24, 8) facing the caster and at (40, 8) facing away; a caster at (20..23, 37..40) and another monster at (52..55, 37..40), each figure's
+ * left half facing screen-left and its right half screen-right. With ``cast``, the caster casts a spell of that kind ``envelope`` of the way
+ * up (its light stands at the caster's feet, tile 10.75, 11.5). One more light, far from all of them, keeps the dynamic lights on. Returns
+ * the HD frame.
+ */
+SDL_Surface *DrawCastScene(const std::string &name, std::optional<hd::CastKind> cast, float envelope)
+{
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		constexpr float D = 0.7f;
+		WriteLitArt(pack, "sprite/monsters/caster/0.0.png", CastArt, 8, 8, 4, -D, D, D, -D, index);
+		WriteLitArt(pack, "sprite/monsters/other/0.0.png", CastArt, 8, 8, 4, -D, D, D, -D, index);
+		WriteLitArt(pack, "tile/castwall/7.png", CastArt, 128, 64, 64, D, D, -D, -D, index); // (the wall's left half faces the room, its right half away)
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	if (!hd::Enabled()) return nullptr;
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 64, 64, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	hd::NewScene();
+	const Surface out(pal);
+	hd::ForgetView(out);
+	hd::SetViewTransform({ 10, 10 }, { 16, 20 }, false, 1);
+	hd::SetOcclusionGrid(nullptr, 0, 0);
+	std::vector<uint8_t> dLight(24 * 24, 2);
+	hd::SetDungeonLightGrid(dLight.data(), 24, 24);
+	std::vector<hd::DynamicLight> lights(1);
+	lights[0].wx = 16.0f;
+	lights[0].wy = 16.0f;
+	lights[0].radius = 0.5f;
+	lights[0].flags = 0;
+	if (cast) lights.push_back(hd::CastLight(*cast, envelope, 10.75f, 11.5f, CastLightId));
+	hd::SetDynamicLights(lights.data(), lights.size());
+
+	hd::SetTileset("castwall"); // (a tileset of its own: the pillar tests' "t" leaves its pillar 7 behind in the layer)
+	{
+		const hd::PillarScope pillar(out, { 0, 31 }, 7, 1, { 10, 10 });
+		const uint8_t art = Own;
+		for (const int x : { 24, 40 }) {
+			uint8_t *dst = static_cast<uint8_t *>(pal->pixels) + 8 * pal->pitch + x;
+			*dst = Own;
+			hd::Mark(dst, &art, 1);
+		}
+	}
+	std::vector<uint8_t> caster = Sprite();
+	std::vector<uint8_t> other = Sprite();
+	hd::RegisterSpriteList("Monsters\\Caster.CL2", 0, ClxSpriteList { caster.data() });
+	hd::RegisterSpriteList("Monsters\\Other.CL2", 0, ClxSpriteList { other.data() });
+	{
+		const hd::CastGlowScope glow(cast ? hd::CastGlowOf(*cast, envelope, CastLightId) : hd::CastGlow {});
+		ClxDraw(out, { 20, 40 }, ClxSpriteList { caster.data() }[0]);
+	}
+	ClxDraw(out, { 52, 40 }, ClxSpriteList { other.data() }[0]);
+	hd::RequestDump(name);
+	hd::Present(nullptr, pal);
+
+	SDL_Surface *frame = ReadPng((dump / ("hd-" + name + ".png")).string().c_str());
+	SDL_Surface *argb = frame != nullptr ? SDL_ConvertSurfaceFormat(frame, SDL_PIXELFORMAT_ARGB8888, 0) : nullptr;
+	if (frame != nullptr) SDL_FreeSurface(frame);
+	hd::SetTileset("");
+	hd::SetDynamicLights(nullptr, 0);
+	hd::SetDungeonLightGrid(nullptr, 0, 0);
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+	return argb;
+}
+
+// HD pixels of DrawCastScene (scale 2): the caster's left and right halves, the other monster's, and the wall's two
+constexpr Point CasterLeft { 41, 77 };
+constexpr Point CasterRight { 46, 77 };
+constexpr Point OtherLeft { 105, 77 };
+constexpr Point OtherRight { 110, 77 };
+constexpr Point WallFacing { 49, 17 };
+constexpr Point WallAway { 81, 17 };
+
+SDL_Color At(SDL_Surface *hd, Point p)
+{
+	return At(hd, p.x, p.y);
+}
+
+TEST(HdTest, ACastersPixelsBrightenEvenlyInItsSpellsColourWhateverWayTheyFace)
+{
+	SDL_Surface *none = DrawCastScene("cast_none", std::nullopt, 0.0f);
+	SDL_Surface *fire = DrawCastScene("cast_fire", hd::CastKind::Fire, 1.0f);
+	SDL_Surface *lightning = DrawCastScene("cast_lightning", hd::CastKind::Lightning, 1.0f);
+	ASSERT_NE(none, nullptr);
+	ASSERT_NE(fire, nullptr);
+	ASSERT_NE(lightning, nullptr);
+
+	const SDL_Color before = At(none, CasterLeft);
+	ExpectColor(At(none, CasterRight), before.r, before.g, before.b, "without a cast both halves of the caster take the same ambient light");
+	for (SDL_Surface *frame : { fire, lightning }) {
+		const SDL_Color left = At(frame, CasterLeft);
+		const SDL_Color right = At(frame, CasterRight);
+		EXPECT_NEAR(left.r, right.r, 1) << "the glow lights the caster from all sides: its halves facing apart brighten alike";
+		EXPECT_NEAR(left.g, right.g, 1);
+		EXPECT_NEAR(left.b, right.b, 1);
+	}
+	const SDL_Color warm = At(fire, CasterLeft);
+	EXPECT_GT(warm.r, before.r + 30) << "a fire cast brightens its caster";
+	EXPECT_GT(warm.r - before.r, warm.b - before.b + 20) << "in fire's warm orange";
+	const SDL_Color cold = At(lightning, CasterLeft);
+	EXPECT_GT(cold.b, before.b + 30) << "a lightning cast brightens its caster";
+	EXPECT_GT(cold.b - before.b, cold.r - before.r + 20) << "in lightning's cold blue";
+
+	// The same light on a figure that isn't its caster lights it by its normals, as every light does
+	const SDL_Color otherLeft = At(fire, OtherLeft);
+	const SDL_Color otherRight = At(fire, OtherRight);
+	EXPECT_GT(std::abs(otherLeft.r - otherRight.r), 15) << "the cast's light is a point light for everyone but its caster";
+	EXPECT_GT(otherLeft.r, otherRight.r) << "the half facing the caster is the brighter";
+
+	SDL_FreeSurface(none);
+	SDL_FreeSurface(fire);
+	SDL_FreeSurface(lightning);
+}
+
+TEST(HdTest, ACastLightsTheWallFacingItsCaster)
+{
+	SDL_Surface *none = DrawCastScene("cast_wall_none", std::nullopt, 0.0f);
+	SDL_Surface *fire = DrawCastScene("cast_wall_fire", hd::CastKind::Fire, 1.0f);
+	ASSERT_NE(none, nullptr);
+	ASSERT_NE(fire, nullptr);
+	const SDL_Color facingBefore = At(none, WallFacing);
+	const SDL_Color facing = At(fire, WallFacing);
+	const SDL_Color awayBefore = At(none, WallAway);
+	const SDL_Color away = At(fire, WallAway);
+	EXPECT_GT(facing.r, facingBefore.r + 20) << "the wall facing the caster takes the cast's light";
+	EXPECT_GT(facing.r - facingBefore.r, facing.b - facingBefore.b) << "in fire's colour";
+	EXPECT_GT(facing.r - facingBefore.r, away.r - awayBefore.r + 20) << "the wall facing away takes much less of it";
+	SDL_FreeSurface(none);
+	SDL_FreeSurface(fire);
+}
+
+TEST(HdTest, AMagicCastIsVioletLikeItsEffect)
+{
+	const hd::CastGlow glow = hd::CastGlowOf(hd::CastKind::Magic, 1.0f, CastLightId);
+	EXPECT_GT(glow.b, glow.r) << "violet: blue first";
+	EXPECT_GT(glow.r, glow.g) << "then red, little green";
+	const hd::DynamicLight light = hd::CastLight(hd::CastKind::Magic, 1.0f, 10.0f, 10.0f, CastLightId);
+	EXPECT_EQ(light.b, hd::MagicCastLightColour.b);
+	EXPECT_NE(light.g, hd::HolyLightColour.g) << "not Holy Bolt's and Healing's pale gold";
+}
+
+TEST(HdTest, OutsideACastAnimationNothingGlowsOrIsLit)
+{
+	// The light ramps up to the frame the spell is released and down to the animation's end: none at either end, never a step
+	EXPECT_EQ(hd::CastEnvelope(0.0f, 0.5f), 0.0f);
+	EXPECT_EQ(hd::CastEnvelope(1.0f, 0.5f), 0.0f);
+	EXPECT_FLOAT_EQ(hd::CastEnvelope(0.6f, 0.6f), 1.0f);
+	float last = 0.0f;
+	for (int i = 1; i <= 12; ++i) {
+		const float e = hd::CastEnvelope(0.6f * static_cast<float>(i) / 12.0f, 0.6f);
+		EXPECT_GT(e, last) << "rising, step " << i;
+		EXPECT_LT(e - last, 0.2f) << "smoothly, step " << i;
+		last = e;
+	}
+	for (int i = 1; i <= 8; ++i) {
+		const float e = hd::CastEnvelope(0.6f + 0.4f * static_cast<float>(i) / 8.0f, 0.6f);
+		EXPECT_LT(e, last) << "falling, step " << i;
+		EXPECT_LT(last - e, 0.3f) << "smoothly, step " << i;
+		last = e;
+	}
+	const hd::CastGlow dark = hd::CastGlowOf(hd::CastKind::Fire, 0.0f, CastLightId);
+	EXPECT_EQ(dark.r + dark.g + dark.b, 0.0f);
+	EXPECT_EQ(hd::CastLight(hd::CastKind::Lightning, 0.0f, 10.0f, 10.0f, CastLightId).intensity, 0.0f);
+
+	// A cast at the very start (or end) of its animation draws exactly what no cast draws
+	SDL_Surface *none = DrawCastScene("cast_off_none", std::nullopt, 0.0f);
+	SDL_Surface *start = DrawCastScene("cast_off_start", hd::CastKind::Fire, hd::CastEnvelope(0.0f, 0.5f));
+	ASSERT_NE(none, nullptr);
+	ASSERT_NE(start, nullptr);
+	ASSERT_EQ(none->w, start->w);
+	ASSERT_EQ(none->h, start->h);
+	int differing = 0;
+	for (int y = 0; y < none->h; ++y)
+		for (int x = 0; x < none->w; ++x) {
+			const SDL_Color a = At(none, x, y);
+			const SDL_Color b = At(start, x, y);
+			if (a.r != b.r || a.g != b.g || a.b != b.b) ++differing;
+		}
+	EXPECT_EQ(differing, 0);
+	SDL_FreeSurface(none);
+	SDL_FreeSurface(start);
+}
+
 /** A sprite list of ``frames`` frames, each as Sprite()'s (4 x 4 of Own). */
 std::vector<uint8_t> SpriteListOf(uint32_t frames)
 {

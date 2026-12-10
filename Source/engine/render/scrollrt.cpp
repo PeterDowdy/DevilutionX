@@ -479,6 +479,38 @@ uint8_t GetPlayerOutlineColor(int id)
 }
 
 /**
+ * Whether ``player`` plays a cast animation now, and if so which (``kind``) and how strongly its light shines (``envelope``, hd::CastEnvelope:
+ * up to the frame the spell is released, down to the animation's end). Read for the HD lights alone: the game's state is left as it is.
+ */
+bool HdCastOf(const Player &player, hd::CastKind &kind, float &envelope)
+{
+	if (player._pmode != PM_SPELL || player.AnimInfo.numberOfFrames <= 0) return false;
+	switch (player.getGraphic()) {
+	case player_graphic::Fire:
+		kind = hd::CastKind::Fire;
+		break;
+	case player_graphic::Lightning:
+		kind = hd::CastKind::Lightning;
+		break;
+	case player_graphic::Magic:
+		kind = hd::CastKind::Magic;
+		break;
+	default:
+		return false;
+	}
+	const float progress = static_cast<float>(player.AnimInfo.getAnimationProgress()) / AnimationInfo::baseValueFraction;
+	const float release = (static_cast<float>(player._pSFNum) + 0.5f) / static_cast<float>(player.AnimInfo.numberOfFrames);
+	envelope = hd::CastEnvelope(progress, release);
+	return envelope > 0.0f;
+}
+
+/** The id of the HD light of ``player``'s cast (hd::CastLight), which its glow (hd::CastGlowOf) names. */
+uint32_t HdCastLightId(const Player &player)
+{
+	return 0x6000U + static_cast<uint32_t>(player.getId());
+}
+
+/**
  * @brief Render a player sprite
  * @param out Output buffer
  * @param player Player reference
@@ -498,6 +530,9 @@ void DrawPlayer(const Surface &out, const Player &player, Point tilePosition, Po
 	const float footWx = static_cast<float>(tilePosition.x) + 0.5f + static_cast<float>(walkOff.deltaX) / 64.0f + static_cast<float>(walkOff.deltaY) / 32.0f;
 	const float footWy = static_cast<float>(tilePosition.y) + 0.5f - static_cast<float>(walkOff.deltaX) / 64.0f + static_cast<float>(walkOff.deltaY) / 32.0f;
 	const hd::ShadowCasterScope hdCaster(footWx, footWy, targetBufferPosition.x + walkOff.deltaX + TILE_WIDTH / 2, targetBufferPosition.y + walkOff.deltaY - TILE_HEIGHT / 2);
+	hd::CastKind castKind = hd::CastKind::Magic;
+	float castEnvelope = 0.0f;
+	const hd::CastGlowScope hdCastGlow(HdCastOf(player, castKind, castEnvelope) ? hd::CastGlowOf(castKind, castEnvelope, HdCastLightId(player)) : hd::CastGlow {});
 
 	const bool wantOutline = &player == PlayerUnderCursor;
 	const uint8_t outlineColor = wantOutline ? GetPlayerOutlineColor(player.getId()) : 0;
@@ -1522,6 +1557,12 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 		dl.flags = hd::LightFlagWallShadow | hd::LightFlagSpriteShadow | hd::LightFlagFlicker;
 		dl.id = 0x1000U + player.getId();
 		dynLights.push_back(dl);
+
+		// A hero casting a spell: its cast is a light of its spell's colour, ramping up and down with the animation
+		hd::CastKind castKind = hd::CastKind::Magic;
+		float castEnvelope = 0.0f;
+		if (HdCastOf(player, castKind, castEnvelope))
+			dynLights.push_back(hd::CastLight(castKind, castEnvelope, wx, wy, HdCastLightId(player)));
 	}
 
 	// 2. Active light-emitting objects (torches, braziers, candles, shrines)
@@ -1582,9 +1623,9 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 		case MissileID::Elemental:
 		case MissileID::Immolation:
 		case MissileID::FireballBow:
-			r = 1.00f;
-			g = 0.38f;
-			b = 0.08f;
+			r = hd::FireLightColour.r;
+			g = hd::FireLightColour.g;
+			b = hd::FireLightColour.b;
 			wz = 0.85f;
 			rad = 6.0f;
 			inten = 1.55f;
@@ -1597,9 +1638,9 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 		case MissileID::NovaBall:
 		case MissileID::LightningWall:
 		case MissileID::LightningArrow:
-			r = 0.32f;
-			g = 0.68f;
-			b = 1.00f;
+			r = hd::LightningLightColour.r;
+			g = hd::LightningLightColour.g;
+			b = hd::LightningLightColour.b;
 			wz = 0.90f;
 			rad = 6.5f;
 			inten = 1.65f;
@@ -1610,9 +1651,9 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 		case MissileID::Healing:
 		case MissileID::HealOther:
 		case MissileID::ResurrectBeam:
-			r = 1.00f;
-			g = 0.94f;
-			b = 0.68f;
+			r = hd::HolyLightColour.r;
+			g = hd::HolyLightColour.g;
+			b = hd::HolyLightColour.b;
 			wz = 0.95f;
 			rad = 5.5f;
 			inten = 1.35f;

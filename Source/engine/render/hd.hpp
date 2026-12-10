@@ -982,6 +982,68 @@ private:
 	bool active_ = false;
 };
 
+/** The colour of a light in linear RGB. The missiles' lights and the casts' lights share them (GatherHdDynamicLighting, CastLight). */
+struct LightColour {
+	float r = 1.0f;
+	float g = 1.0f;
+	float b = 1.0f;
+};
+constexpr LightColour FireLightColour { 1.00f, 0.38f, 0.08f };      ///< Firebolt, Fireball, Fire Wall, ...
+constexpr LightColour LightningLightColour { 0.32f, 0.68f, 1.00f }; ///< Lightning, Chain Lightning, Charged Bolt, Nova, ...
+constexpr LightColour HolyLightColour { 1.00f, 0.94f, 0.68f };      ///< Holy Bolt, Healing, Heal Other, Resurrect
+/** The casts of other magic (qm): the violet of their cast effect's glow (hd-live/fx/plrgfx/<class>/<set>/<set>qm, hue 264 degrees, sampled 12-10). */
+constexpr LightColour MagicCastLightColour { 0.37f, 0.14f, 1.00f };
+
+/** The cast animation a hero plays: its spell's magic type picks it (qm: magic, fm: fire, lm: lightning). */
+enum class CastKind : uint8_t {
+	Magic,
+	Fire,
+	Lightning,
+};
+
+/**
+ * How strongly a cast glows ``progress`` (0..1) through its animation: none at its start, full at ``release`` (the share of the animation
+ * at which the spell leaves the hands), none again at its end, eased in between, so that the light ramps up and down and never pops.
+ */
+float CastEnvelope(float progress, float release);
+
+/**
+ * The light a cast throws on the scene around a caster standing at (``wx``, ``wy``): a point light in its spell's colour, ``envelope``
+ * (CastEnvelope) of its full strength. It lights tiles, props, monsters and objects by their normals as any other light does; its caster's
+ * own pixels it leaves to the caster's glow (CastGlowOf). ``id`` keys it (and the glow that goes with it).
+ */
+DynamicLight CastLight(CastKind kind, float envelope, float wx, float wy, uint32_t id);
+
+/**
+ * A cast's glow on its caster: added to the ambient light of every pixel of the caster's draws, whatever way the pixel's normal faces, so
+ * the whole figure brightens evenly in its spell's colour. ``lightId`` is the id of the cast's own light (CastLight), which the caster's
+ * pixels then don't take as well.
+ */
+struct CastGlow {
+	float r = 0.0f;
+	float g = 0.0f;
+	float b = 0.0f;
+	uint32_t lightId = 0;
+};
+
+/** The glow of a cast of ``kind`` on its caster, ``envelope`` (CastEnvelope) of its full strength; its light is the one keyed ``lightId``. */
+CastGlow CastGlowOf(CastKind kind, float envelope, uint32_t lightId);
+
+/**
+ * While it lives, the HD figure art drawn (a hero's body and the layers of what it holds) is its caster's: lit by ``glow`` (CastGlow) on top
+ * of the dynamic lights. A glow of no colour does nothing. Cosmetic only: nothing of the game's state is read back from it.
+ */
+class CastGlowScope {
+public:
+	explicit CastGlowScope(const CastGlow &glow);
+	~CastGlowScope();
+	CastGlowScope(const CastGlowScope &) = delete;
+	CastGlowScope &operator=(const CastGlowScope &) = delete;
+
+private:
+	bool active_ = false;
+};
+
 /** Decoded world-space surface normal (Nx, Ny, Nz) and roughness in [0, 1]. */
 struct DecodedNormal {
 	float nx = 0.0f;
