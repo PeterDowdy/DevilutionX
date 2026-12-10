@@ -1,8 +1,9 @@
 #include "engine/render/hd.hpp"
 
+#include <algorithm> // (CastEnvelope and its kin are built without the HD layer too)
+
 #ifdef DEVILUTIONX_HD_LAYER
 
-#include <algorithm>
 #include <array>
 #include <atomic>
 #include <barrier>
@@ -454,6 +455,10 @@ std::unordered_map<uint32_t, uint8_t> DrawLights; ///< by draw serial, how much 
  * dynamic lights light its pixels as standing there (SampleBlockDynamicLit), however far its art's box reaches above or below the 1997 frame.
  */
 std::unordered_map<uint32_t, int16_t> DrawFeet;
+/** By draw serial, the glow of a cast on its caster's draws of this frame (CastGlowScope): SampleBlockDynamicLit adds it to their ambient. */
+std::unordered_map<uint32_t, CastGlow> DrawGlows;
+CastGlow ActiveCastGlow; ///< the glow of the CastGlowScope alive, while CastGlowOn
+bool CastGlowOn = false;
 /**
  * SetLightTint: the colour of a lit town's light by light level (x 256 per channel), applied to the grade of what is drawn through the light
  * tables (pillars by their level, sprites by the light table of their draw); off (LightTintOn false) everywhere else.
@@ -639,6 +644,7 @@ struct ComposeSource {
 	const std::vector<QueuedIcon> *icons = nullptr;
 	const std::unordered_map<uint32_t, uint8_t> *drawLights = nullptr;
 	const std::unordered_map<uint32_t, int16_t> *drawFeet = nullptr;
+	const std::unordered_map<uint32_t, CastGlow> *drawGlows = nullptr;
 	const std::unordered_map<uint32_t, uint8_t> *drawLevels = nullptr;
 	const std::unordered_map<uint32_t, uint8_t> *blendAlphas = nullptr;
 	const std::unordered_map<uint32_t, DrawOutlineInfo> *drawOutlines = nullptr;
@@ -2232,6 +2238,7 @@ ComposeSource LiveSource()
 	s.icons = &QueuedIcons;
 	s.drawLights = &DrawLights;
 	s.drawFeet = &DrawFeet;
+	s.drawGlows = &DrawGlows;
 	s.drawLevels = &DrawLevels;
 	s.blendAlphas = &BlendAlphas;
 	s.drawOutlines = &DrawOutlines;
@@ -4846,7 +4853,13 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 	float dLightVal = dl.dungeonLightGrid.empty() ? static_cast<float>(p.light) : SampleDLightBilinear(dl, dlTx, dlTy);
 	if (p.shade == ShadeLevel && p.light == 15 && dLightVal >= 14.5f) dLightVal = 15.0f;
 
-	const bool pitchBlack = dLightVal >= 14.95f;
+	// A caster's pixels (CastGlowScope): its spell lights them from all sides, even where the dungeon is dark
+	const CastGlow *glow = nullptr;
+	if (!Src.drawGlows->empty()) {
+		const auto found = Src.drawGlows->find(p.serial);
+		if (found != Src.drawGlows->end()) glow = &found->second;
+	}
+	const bool pitchBlack = dLightVal >= 14.95f && glow == nullptr;
 	if (pitchBlack && !outlined && inArt && !suppressShadow2 && BlockAllOpaque(img, p, x, y, n)) {
 		FillBlock(dst, outW, n, 0xFF000000U);
 		return true;
@@ -4854,9 +4867,10 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 
 	// Use dLight strictly as the dark-edge fog-of-war envelope (dLight >= 11.5..15) so interior lit tiles are not double-darkened.
 	const float fogMask = std::clamp((15.0f - dLightVal) * (1.0f / 3.5f), 0.0f, 1.0f);
-	const float ambR = (img.figure ? 0.42f : 0.30f) * fogMask;
-	const float ambG = (img.figure ? 0.42f : 0.30f) * fogMask;
-	const float ambB = (img.figure ? 0.44f : 0.32f) * fogMask;
+	// (the glow is non-directional: it adds to the ambient, which no normal turns away)
+	const float ambR = (img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->r : 0.0f);
+	const float ambG = (img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->g : 0.0f);
+	const float ambB = (img.figure ? 0.44f : 0.32f) * fogMask + (glow != nullptr ? glow->b : 0.0f);
 
 	constexpr float Vx = 0.6123724f;
 	constexpr float Vy = 0.6123724f;
@@ -4886,6 +4900,7 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			const uint8_t li = bin.idx[k];
 			const PreparedLight &pl = FrameLights[li];
 			const DynamicLight &L = pl.l;
+			if (glow != nullptr && L.id == glow->lightId) continue; // (the cast's own light: its glow lights its caster instead)
 			const float dx = L.wx - tx;
 			const float dy = L.wy - ty;
 			const float dz = L.wz - pz;
@@ -6398,6 +6413,7 @@ struct Snapshot {
 	std::vector<QueuedIcon> icons;
 	std::unordered_map<uint32_t, uint8_t> drawLights;
 	std::unordered_map<uint32_t, int16_t> drawFeet;
+	std::unordered_map<uint32_t, CastGlow> drawGlows;
 	std::unordered_map<uint32_t, uint8_t> drawLevels;
 	std::unordered_map<uint32_t, uint8_t> blendAlphas;
 	std::unordered_map<uint32_t, DrawOutlineInfo> drawOutlines;
@@ -6564,6 +6580,7 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	QueuedIcons.clear();
 	snap.drawLights = DrawLights;
 	snap.drawFeet = DrawFeet;
+	snap.drawGlows = DrawGlows;
 	snap.drawLevels = DrawLevels;
 	snap.blendAlphas = BlendAlphas;
 	snap.drawOutlines = DrawOutlines;
@@ -6603,6 +6620,7 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	s.icons = &snap.icons;
 	s.drawLights = &snap.drawLights;
 	s.drawFeet = &snap.drawFeet;
+	s.drawGlows = &snap.drawGlows;
 	s.drawLevels = &snap.drawLevels;
 	s.blendAlphas = &snap.blendAlphas;
 	s.drawOutlines = &snap.drawOutlines;
@@ -8668,6 +8686,7 @@ void ForgetView(const Surface &out)
 	SceneSerial = NextSerial;
 	DrawLights.clear();
 	DrawFeet.clear();
+	DrawGlows.clear();
 	DrawLevels.clear();
 	BlendAlphas.clear();
 	DrawOutlines.clear();
@@ -8951,6 +8970,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 		DrawOutlines[TrackSerial] = { TrackOutlineColor, TrackOutlineSkipShadow };
 	}
 	if (Images[image].world && !Images[image].isTile) DrawFeet[TrackSerial] = static_cast<int16_t>(SpriteFootRow(out.region.y + position.y));
+	if (CastGlowOn && Images[image].figure) DrawGlows[TrackSerial] = ActiveCastGlow;
 	if (LightTintOn.load(std::memory_order_relaxed) && drawTrn != nullptr && drawTrn >= LightTablesBegin && drawTrn < LightTablesEnd)
 		DrawLevels[TrackSerial] = LightLevelOf(drawTrn); // (its grade takes the light's colour: SetLightTint)
 	if (MinBright > 0 && Images[image].monster) {
@@ -9571,6 +9591,19 @@ ShadowCasterScope::~ShadowCasterScope()
 	if (active_) ActiveCasterScope.active = false;
 }
 
+CastGlowScope::CastGlowScope(const CastGlow &glow)
+{
+	if (!Active || std::max({ glow.r, glow.g, glow.b }) <= 0.0f) return;
+	active_ = true;
+	ActiveCastGlow = glow;
+	CastGlowOn = true;
+}
+
+CastGlowScope::~CastGlowScope()
+{
+	if (active_) CastGlowOn = false;
+}
+
 DecodedNormal DecodeNormalRoughness(uint8_t r, uint8_t g, uint8_t b)
 {
 	return DecodeNormalFast(r, g, b, GetColorLuts());
@@ -10041,6 +10074,8 @@ void SetDungeonLightGrid(const uint8_t * /*dLightGrid*/, int /*width*/, int /*he
 void SetDynamicLights(const DynamicLight * /*lights*/, size_t /*count*/) { }
 ShadowCasterScope::ShadowCasterScope(float /*footWx*/, float /*footWy*/, int /*footSx*/, int /*footSy*/) { }
 ShadowCasterScope::~ShadowCasterScope() = default;
+CastGlowScope::CastGlowScope(const CastGlow & /*glow*/) { }
+CastGlowScope::~CastGlowScope() = default;
 DecodedNormal DecodeNormalRoughness(uint8_t /*r*/, uint8_t /*g*/, uint8_t /*b*/) { return {}; }
 float TraceWallVisibilityDDA(const uint8_t * /*solidGrid*/, int /*width*/, int /*height*/, float /*x0*/, float /*y0*/, float /*x1*/, float /*y1*/) { return 1.0f; }
 void ProjectShadowPoint(float /*fx*/, float /*fy*/, float /*lx*/, float /*ly*/, float /*lz*/, float /*h*/, float &dsx, float &dsy) { dsx = dsy = 0.0f; }
@@ -10068,3 +10103,66 @@ void Shutdown() { }
 } // namespace devilution::hd
 
 #endif
+
+namespace devilution::hd {
+
+namespace {
+
+/** A cast's light at full strength, by its kind: the colour, reach and strength of its spell's missiles' lights. */
+struct CastLook {
+	LightColour colour;
+	float radius;
+	float intensity;
+};
+
+CastLook CastLookOf(CastKind kind)
+{
+	switch (kind) {
+	case CastKind::Fire:
+		return { FireLightColour, 6.0f, 1.55f };
+	case CastKind::Lightning:
+		return { LightningLightColour, 6.5f, 1.65f };
+	case CastKind::Magic:
+	default:
+		return { HolyLightColour, 5.5f, 1.35f };
+	}
+}
+
+/** How much of a cast light's strength its caster's glow adds to the caster's ambient light. */
+constexpr float CastGlowShare = 0.36f;
+
+} // namespace
+
+float CastEnvelope(float progress, float release)
+{
+	release = std::clamp(release, 0.1f, 0.9f);
+	progress = std::clamp(progress, 0.0f, 1.0f);
+	const float t = progress < release ? progress / release : (1.0f - progress) / (1.0f - release);
+	return t * t * (3.0f - 2.0f * t);
+}
+
+DynamicLight CastLight(CastKind kind, float envelope, float wx, float wy, uint32_t id)
+{
+	const CastLook look = CastLookOf(kind);
+	DynamicLight light;
+	light.wx = wx;
+	light.wy = wy;
+	light.wz = 1.0f; // (the hands)
+	light.radius = look.radius;
+	light.r = look.colour.r;
+	light.g = look.colour.g;
+	light.b = look.colour.b;
+	light.intensity = look.intensity * std::clamp(envelope, 0.0f, 1.0f);
+	light.flags = LightFlagWallShadow; // (no ground shadows: it stands in its caster)
+	light.id = id;
+	return light;
+}
+
+CastGlow CastGlowOf(CastKind kind, float envelope, uint32_t lightId)
+{
+	const CastLook look = CastLookOf(kind);
+	const float strength = CastGlowShare * look.intensity * std::clamp(envelope, 0.0f, 1.0f);
+	return { look.colour.r * strength, look.colour.g * strength, look.colour.b * strength, lightId };
+}
+
+} // namespace devilution::hd
