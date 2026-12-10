@@ -486,8 +486,10 @@ void AfterGameTick()
 		const auto trim = [](std::string &s) { s.erase(0, s.find_first_not_of(" \t")); };
 		trim(rss);
 		trim(hwm);
-		LogInfo("HD showcase: mem {} hd_bytes {} hd_peak {} images {} indexed {} loads {} unloads {} held_frames {} rss {} hwm {}", command.args.empty() ? "" : command.args[0],
-		    use.bytes, use.peak, use.images, use.indexed, use.loads, use.unloads, hd::Held().frames, rss, hwm);
+		const hd::HeldUse held = hd::Held();
+		LogInfo("HD showcase: mem {} hd_bytes {} hd_peak {} images {} indexed {} loads {} unloads {} held_frames {} rss {} hwm {} composed {} composed_indexed {}",
+		    command.args.empty() ? "" : command.args[0], use.bytes, use.peak, use.images, use.indexed, use.loads, use.unloads, held.frames, rss, hwm,
+		    held.composed, held.composedIndexed);
 	} else if (command.verb == "loadclose" && !command.args.empty()) {
 		// loadclose <level> [ms]: off to that level, and the window is closed during its loading screen, ms (default 500) after the level
 		// change is asked for (an SDL timer pushes the close request: by then the loading thread is building the level). The game must quit once

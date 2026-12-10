@@ -272,6 +272,7 @@ std::atomic<size_t> ResidentBytes { 0 };
 std::atomic<size_t> PeakBytes { 0 };
 std::atomic<uint32_t> LoadCount { 0 };
 std::atomic<uint32_t> ComposedLoads { 0 }; ///< hero frames composed of a body and item layers (ComposeLayers; main thread)
+std::atomic<uint32_t> ComposedIndexed { 0 }; ///< of them, kept as 8-bit indices (256 colours or fewer)
 std::atomic<uint32_t> UnloadCount { 0 };
 std::string MemLog;   ///< DEVILUTIONX_HD_MEMLOG
 double ComposeMs = 0; ///< time spent composing, for MemLog
@@ -1671,19 +1672,19 @@ bool DecodeArgb(const std::string &file, std::vector<uint32_t> &px, int &w, int 
 	return true;
 }
 
-/** ``src`` laid over ``dst`` by its alpha (0xAARRGGBB, straight alpha): exactly ``src`` where it is opaque or nothing is under it. */
-uint32_t Over(uint32_t dst, uint32_t src)
+/**
+ * ``src`` laid over ``dst`` (0xAARRGGBB) without making a colour of its own, so a composed frame has only its layers' colours (the hero
+ * renders' fixed palette split keeps those at 256 or fewer: body 127, weapon 64, shield 63, transparent and the shadow mark shared) and stays
+ * 8-bit (StorePixels): ``src`` where it is opaque or nothing is under it, else the more opaque of the two (a translucent edge of an item over
+ * the body: the body).
+ */
+uint32_t Pick(uint32_t dst, uint32_t src)
 {
 	if (src == static_cast<uint32_t>(ShadowMarkAlpha) << 24) return (dst >> 24) == 0 ? src : dst; // a marked shadow's pixel: under every figure, and a shadow over a shadow stays one
 	const uint32_t sa = src >> 24, da = dst >> 24;
 	if (sa == 0) return dst;
 	if (sa == 255 || da == 0) return src;
-	const uint32_t a = sa * 255 + da * (255 - sa); // (x 255)
-	const auto channel = [&](int shift) {
-		const uint32_t s = (src >> shift) & 0xFF, d = (dst >> shift) & 0xFF;
-		return std::min<uint32_t>(255, (s * sa * 255 + d * da * (255 - sa) + a / 2) / a);
-	};
-	return (std::min<uint32_t>(255, (a + 127) / 255) << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0);
+	return sa >= da ? src : dst;
 }
 
 /**
@@ -1692,6 +1693,7 @@ uint32_t Over(uint32_t dst, uint32_t src)
  * the body is 0, a layer below 0 goes under it; without the chunk the weapon's is 1 and the shield's 2), at the body's resolution. The frame
  * covers the union of their boxes (a box of its own where that is not the sprite's rectangle). The layers are made with the body held out
  * (cut away where the body is in front of the item), so laying them over it is exact; their order only matters where they overlap each other.
+ * They are laid without blending (Pick), so the frame has only their colours.
  */
 bool ComposeLayers(const std::string &file, HdImage &img)
 {
@@ -1765,7 +1767,7 @@ bool ComposeLayers(const std::string &file, HdImage &img)
 			const uint32_t *src = &p.px[static_cast<size_t>(rows[y]) * p.w];
 			uint32_t *dst = &out[static_cast<size_t>(y) * w];
 			for (int x = 0; x < w; ++x)
-				if (cols[x] >= 0) dst[x] = Over(dst[x], src[cols[x]]);
+				if (cols[x] >= 0) dst[x] = Pick(dst[x], src[cols[x]]);
 		}
 	}
 	SDL_Surface *argb = SDL_CreateRGBSurfaceWithFormatFrom(out.data(), w, h, 32, w * 4, SDL_PIXELFORMAT_ARGB8888);
@@ -1779,7 +1781,10 @@ bool ComposeLayers(const std::string &file, HdImage &img)
 	img.boxDy = img.boxed ? y0 : 0;
 	img.loW = x1 - x0;
 	img.loH = y1 - y0;
-	if (!LookFile(file)) ++ComposedLoads; // (a look's are counted by who made it: LooksMadeAhead, LooksOnDraw)
+	if (!LookFile(file)) { // (a look's are counted by who made it: LooksMadeAhead, LooksOnDraw)
+		++ComposedLoads;
+		if (!img.idx.empty()) ++ComposedIndexed;
+	}
 	return true;
 }
 
@@ -7410,6 +7415,7 @@ HeldUse Held()
 	use.layers = static_cast<uint32_t>(LayerFolder.kits.size());
 	use.layerKits = LayerFolder.kitCount;
 	use.composed = ComposedLoads;
+	use.composedIndexed = ComposedIndexed;
 	for (const auto &[key, entry] : Sprites)
 		use.frames += entry.heldImage != 0 && entry.heldGeneration == HeldGeneration ? 1 : 0; // (of this pack)
 	return use;

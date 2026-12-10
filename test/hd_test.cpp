@@ -1979,7 +1979,7 @@ void WriteLayer(const fs::path &file, int w, int h, const std::vector<std::pair<
 	SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
 	SDL_FillRect(s, nullptr, 0);
 	for (const auto &[rect, c] : fills)
-		SDL_FillRect(s, &rect, SDL_MapRGBA(s->format, c.r, c.g, c.b, 255));
+		SDL_FillRect(s, &rect, SDL_MapRGBA(s->format, c.r, c.g, c.b, c.a));
 	IMG_SavePNG(s, file.string().c_str());
 	SDL_FreeSurface(s);
 	if (!box.empty()) AddPngText(file, "hdbox", box);
@@ -2119,6 +2119,31 @@ TEST(HdTest, LayersAreLaidInTheirOrderOverTheBodyAndBeyondTheSprite)
 	expect(1, -1, Background, "clear in the box");
 	expect(1, 0, BodyArt, "a layer ordered below 0 goes under the body");
 	expect(1, 1, GenericShield, "the shield's layer");
+	SDL_FreeSurface(argb);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, LayersOf256ColoursOrFewerComposeIntoAn8BitFrameOfTheirColours)
+{
+	const fs::path pack = LayerPack("layers_split", "ah");
+	const std::string frame = "plrgfx/warrior/wld/wldah/0.0.png";
+	for (const char *key : { "_weapon", "_shield" })
+		WriteHeldJson(pack / "layers" / key, { { "plrgfx/warrior/wld/wldah", 1 } });
+	const SDL_Color edge = { 10, 250, 10, 160 }; // a translucent edge of the sword over the body (original column 1)
+	WriteLayer(pack / "layers/_weapon" / frame, 8, 8, { { { 0, 0, 2, 8 }, GenericSword }, { { 2, 0, 2, 8 }, edge } });
+	WriteLayer(pack / "layers/_shield" / frame, 8, 8, { { { 6, 0, 2, 8 }, GenericShield } });
+	std::vector<std::vector<uint8_t>> heroes;
+	using Scope = std::optional<hd::HeldItem>;
+	SDL_Surface *argb = DrawLayeredHeroes(pack, "ah", { [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 64 }, hd::HeldPiece { 84 } }; } }, heroes);
+	ASSERT_NE(argb, nullptr);
+	const auto expect = [&](int col, SDL_Color c, const char *what) { ExpectColor(At(argb, 8 + 2 * col, 6), c.r, c.g, c.b, what); };
+	expect(0, GenericSword, "the weapon's layer");
+	expect(1, BodyArt, "a translucent edge over the body: the body (no colour of its own)");
+	expect(3, GenericShield, "the shield's layer");
+	EXPECT_EQ(hd::HeldArt(heroes[0].data()), "_weapon/_shield");
+	const hd::MemoryUse use = hd::Memory("layered/_weapon/_shield/" + frame);
+	EXPECT_EQ(use.images, 1U) << "the composed frame loaded";
+	EXPECT_EQ(use.indexed, 1U) << "the composed frame kept as 8-bit indices";
 	SDL_FreeSurface(argb);
 	fs::remove_all(pack);
 }
