@@ -5664,6 +5664,65 @@ TEST(HdTest, CroppedArtRendersCleanlyUnderDynamicLight)
 	fs::remove_all(pack);
 }
 
+TEST(HdTest, TheDynamicLightsStandABoxedObjectOnItsTile)
+{
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_light_foot";
+	fs::remove_all(pack);
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		// an object's art box as the pack makes them: 16 pixels beside and below its 8 x 40 frame, 24 above (40 x 80, at scale 2)
+		const std::string file = "sprite/objects/foot/0.0.png";
+		fs::create_directories((pack / file).parent_path());
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 80, 160, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_FillRect(s, nullptr, SDL_MapRGBA(s->format, 200, 180, 160, 255));
+		IMG_SavePNG(s, (pack / file).string().c_str());
+		SDL_FreeSurface(s);
+		AddPngText(pack / file, "hdbox", "-16 -24 40 80");
+		index << "image " << file << " palettes/test.pal\n";
+		WriteArt(pack, "sprite/monsters/foot/0.0.png", { 120, 60, 60, 255 }, index); // without a box
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	unsetenv("DEVILUTIONX_HD_DUMP");
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 64, 100, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	hd::NewScene();
+	const Surface out(pal);
+	hd::ForgetView(out);
+	// one 8 x 40 frame, every pixel Own
+	std::vector<uint8_t> clx = { 1, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 6, 0, 8, 0, 40, 0 };
+	for (int row = 0; row < 40; ++row)
+		clx.insert(clx.end(), { 0xF8, Own, Own, Own, Own, Own, Own, Own, Own });
+	const auto end = static_cast<uint32_t>(clx.size());
+	for (int i = 0; i < 4; ++i)
+		clx[8 + i] = static_cast<uint8_t>(end >> (8 * i));
+	std::vector<uint8_t> monster = clx;
+	hd::RegisterSpriteList("Objects\\Foot.CL2", 0, ClxSpriteList { clx.data() });
+	hd::RegisterSpriteList("Monsters\\Foot.CL2", 0, ClxSpriteList { monster.data() });
+	ClxDraw(out, { 2, 50 }, ClxSpriteList { monster.data() }[0]); // its frame's rows 11..50
+	ClxDraw(out, { 28, 80 }, ClxSpriteList { clx.data() }[0]);    // rows 41..80; its art box 17..96
+
+	// The tile's floor centre is 16 rows above the bottom of the 1997 frame, wherever the art's box ends
+	EXPECT_EQ(hd::SpriteFootRow(80), 65);
+	EXPECT_EQ(hd::LightFootRowAt(30, 60), hd::SpriteFootRow(80)) << "the object's pixels stand on its tile, not 12 rows above its box's bottom (85)";
+	EXPECT_EQ(hd::LightFootRowAt(30, 41), hd::SpriteFootRow(80)) << "its top row, too";
+	EXPECT_EQ(hd::LightFootRowAt(5, 30), hd::SpriteFootRow(50)) << "a sprite without a box stands on its tile as well";
+	EXPECT_EQ(hd::LightFootRowAt(60, 5), -1) << "where no art was drawn";
+
+	hd::Present(nullptr, pal);
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+}
+
 /** A sprite list of ``frames`` frames, each as Sprite()'s (4 x 4 of Own). */
 std::vector<uint8_t> SpriteListOf(uint32_t frames)
 {

@@ -450,6 +450,11 @@ bool IsCycled(uint8_t source, uint8_t index)
 float MinBright = 0;
 std::unordered_map<uint32_t, uint8_t> DrawLights; ///< by draw serial, how much of MinBright applies (0..255) to the monsters' draws of this frame
 /**
+ * By draw serial, the PalSurface row of the floor point a world sprite or prop of this frame stands on (SpriteFootRow; a prop's "foot"): the
+ * dynamic lights light its pixels as standing there (SampleBlockDynamicLit), however far its art's box reaches above or below the 1997 frame.
+ */
+std::unordered_map<uint32_t, int16_t> DrawFeet;
+/**
  * SetLightTint: the colour of a lit town's light by light level (x 256 per channel), applied to the grade of what is drawn through the light
  * tables (pillars by their level, sprites by the light table of their draw); off (LightTintOn false) everywhere else.
  */
@@ -633,6 +638,7 @@ struct ComposeSource {
 	const std::vector<Overlay> *overlays = nullptr;
 	const std::vector<QueuedIcon> *icons = nullptr;
 	const std::unordered_map<uint32_t, uint8_t> *drawLights = nullptr;
+	const std::unordered_map<uint32_t, int16_t> *drawFeet = nullptr;
 	const std::unordered_map<uint32_t, uint8_t> *drawLevels = nullptr;
 	const std::unordered_map<uint32_t, uint8_t> *blendAlphas = nullptr;
 	const std::unordered_map<uint32_t, DrawOutlineInfo> *drawOutlines = nullptr;
@@ -2225,6 +2231,7 @@ ComposeSource LiveSource()
 	s.overlays = &Overlays;
 	s.icons = &QueuedIcons;
 	s.drawLights = &DrawLights;
+	s.drawFeet = &DrawFeet;
 	s.drawLevels = &DrawLevels;
 	s.blendAlphas = &BlendAlphas;
 	s.drawOutlines = &DrawOutlines;
@@ -3538,6 +3545,9 @@ void ApplyFloor(float factor, uint32_t ar, uint32_t ag, uint32_t ab, uint32_t &r
 struct FloorCache {
 	uint32_t serial = 0;
 	float factor = 0;
+	uint32_t footSerial = 0; ///< FootRowOf's: the draw whose foot ``footRow`` is (``footKnown``)
+	int footRow = 0;
+	bool footKnown = false;
 };
 float FloorFactorOf(const PixelProvenance &p, FloorCache &last)
 {
@@ -3547,6 +3557,27 @@ float FloorFactorOf(const PixelProvenance &p, FloorCache &last)
 		last = { p.serial, found != Src.drawLights->end() ? MinBright * (found->second / 255.0F) : 0 };
 	}
 	return last.factor;
+}
+
+constexpr int NoFoot = INT16_MIN;
+
+/** The row of the floor point the draw of ``p`` stands on (DrawFeet), else (a draw that didn't record one) 12 rows above its rectangle's bottom. */
+int FootRowOf(const HdImage &img, const PixelProvenance &p, const std::unordered_map<uint32_t, int16_t> &feet)
+{
+	const auto found = feet.find(p.serial);
+	return found != feet.end() ? found->second : p.top + img.loH - 12;
+}
+
+/** FootRowOf for the frame being composed, looked up once for each draw (``last``). */
+int FootRowOf(const HdImage &img, const PixelProvenance &p, FloorCache &last)
+{
+	if (!last.footKnown || last.footSerial != p.serial) {
+		const auto found = Src.drawFeet->find(p.serial);
+		last.footSerial = p.serial;
+		last.footKnown = true;
+		last.footRow = found != Src.drawFeet->end() ? found->second : NoFoot;
+	}
+	return last.footRow != NoFoot ? last.footRow : p.top + img.loH - 12;
 }
 
 void FillBlock(uint32_t *dst, int outW, int n, uint32_t color)
@@ -4720,7 +4751,7 @@ inline DecodedNormal DecodeNormalFast(uint8_t r, uint8_t g, uint8_t b, const Col
 }
 
 bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, int y, SDL_Color c, uint32_t *dst, int outW, const uint32_t *under,
-    float floorFactor, const SDL_Color *live, OutlineCache *outlineCache)
+    float floorFactor, int footRow, const SDL_Color *live, OutlineCache *outlineCache)
 {
 	const int n = Scale;
 	const int sx = x - p.left;
@@ -4801,7 +4832,7 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			const float wallSlope = 0.5f * std::clamp(repNrm.ny - repNrm.nx, -1.0f, 1.0f);
 			footSy = static_cast<float>(p.top + img.loH - 16) + wallSlope * (cx1 - static_cast<float>(p.left + 32));
 		} else {
-			footSy = static_cast<float>(p.top + img.loH - 12);
+			footSy = static_cast<float>(footRow); // (the draw's own floor point: FootRowOf)
 		}
 		pz = std::max(0.0f, (footSy - cy1) * (1.0f / 32.0f));
 	}
@@ -5421,7 +5452,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	                           int x, int y, uint8_t idxByte, SDL_Color col, Grade &sc, GradeCache &gc, uint32_t *outPtr, int stride,
 	                           const uint32_t *underPtr, FloorCache &fc, OutlineCache &oc, GradedPaletteCache &pc) -> bool {
 		if (ShouldDynamicLight(im, pr, x, y, idxByte)) {
-			if (!SampleBlockDynamicLit(im, pr, x, y, col, outPtr, stride, underPtr, FloorFactorOf(pr, fc), live, &oc)) return false;
+			if (!SampleBlockDynamicLit(im, pr, x, y, col, outPtr, stride, underPtr, FloorFactorOf(pr, fc), FootRowOf(im, pr, fc), live, &oc)) return false;
 			CycleBlock(im, pr, x, y, outPtr, stride, live);
 			return true;
 		}
@@ -6366,6 +6397,7 @@ struct Snapshot {
 	std::vector<Overlay> overlays;
 	std::vector<QueuedIcon> icons;
 	std::unordered_map<uint32_t, uint8_t> drawLights;
+	std::unordered_map<uint32_t, int16_t> drawFeet;
 	std::unordered_map<uint32_t, uint8_t> drawLevels;
 	std::unordered_map<uint32_t, uint8_t> blendAlphas;
 	std::unordered_map<uint32_t, DrawOutlineInfo> drawOutlines;
@@ -6531,6 +6563,7 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	snap.icons = std::move(QueuedIcons);
 	QueuedIcons.clear();
 	snap.drawLights = DrawLights;
+	snap.drawFeet = DrawFeet;
 	snap.drawLevels = DrawLevels;
 	snap.blendAlphas = BlendAlphas;
 	snap.drawOutlines = DrawOutlines;
@@ -6569,6 +6602,7 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	s.overlays = &snap.overlays;
 	s.icons = &snap.icons;
 	s.drawLights = &snap.drawLights;
+	s.drawFeet = &snap.drawFeet;
 	s.drawLevels = &snap.drawLevels;
 	s.blendAlphas = &snap.blendAlphas;
 	s.drawOutlines = &snap.drawOutlines;
@@ -8633,6 +8667,7 @@ void ForgetView(const Surface &out)
 	ViewY1 = std::min(out.region.y + out.region.h, Target->h);
 	SceneSerial = NextSerial;
 	DrawLights.clear();
+	DrawFeet.clear();
 	DrawLevels.clear();
 	BlendAlphas.clear();
 	DrawOutlines.clear();
@@ -8915,6 +8950,7 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 	if (TrackOutline != 0 && (TrackOutlineColor != 0 || TrackOutlineSkipShadow)) {
 		DrawOutlines[TrackSerial] = { TrackOutlineColor, TrackOutlineSkipShadow };
 	}
+	if (Images[image].world && !Images[image].isTile) DrawFeet[TrackSerial] = static_cast<int16_t>(SpriteFootRow(out.region.y + position.y));
 	if (LightTintOn.load(std::memory_order_relaxed) && drawTrn != nullptr && drawTrn >= LightTablesBegin && drawTrn < LightTablesEnd)
 		DrawLevels[TrackSerial] = LightLevelOf(drawTrn); // (its grade takes the light's colour: SetLightTint)
 	if (MinBright > 0 && Images[image].monster) {
@@ -9339,6 +9375,7 @@ void DrawProp(const Surface &out, const Prop &prop, Point pillarTopLeft, const u
 		if (blend != nullptr && BlendLit.size() != Plane.size()) BlendLit.assign(Plane.size(), 0);
 	}
 	const uint32_t serial = tracked ? ++NextSerial : 0;
+	if (tracked) DrawFeet[serial] = static_cast<int16_t>(top - prop.dy + prop.footY); // (the point it stands on, from its pillar's top-left)
 	const uint8_t shade = ShadeLevel;
 	auto *pixels = static_cast<uint8_t *>(out.surface->pixels);
 	const int pitch = out.surface->pitch;
@@ -9459,6 +9496,17 @@ FloorOnlyScope::~FloorOnlyScope()
 			if (tracked) Plane[at] = prov_[j * 64 + i];
 		}
 	}
+}
+
+int LightFootRowAt(int x, int y)
+{
+	if (!Active || Target == nullptr || Plane.size() != static_cast<size_t>(Target->pitch) * Target->h || x < 0 || y < 0 || x >= Target->w || y >= Target->h)
+		return -1;
+	const PixelProvenance &p = Plane[static_cast<size_t>(y) * Target->pitch + x];
+	if (p.image == 0 || p.image >= Images.size()) return -1;
+	const HdImage &img = Images[p.image];
+	if (!img.world || img.isTile) return -1;
+	return FootRowOf(img, p, DrawFeet);
 }
 
 void SetViewTransform(Point firstTile, Displacement offset, bool isTown, uint32_t frameTick)
@@ -9986,6 +10034,7 @@ FloorOnlyScope::FloorOnlyScope(const Surface &out, Point /*bottomLeft*/, const u
 }
 FloorOnlyScope::~FloorOnlyScope() = default;
 bool InFloorDiamond(int /*x*/, int /*k*/) { return false; }
+int LightFootRowAt(int /*x*/, int /*y*/) { return -1; }
 void SetViewTransform(Point /*firstTile*/, Displacement /*offset*/, bool /*isTown*/, uint32_t /*frameTick*/) { }
 void SetOcclusionGrid(const uint8_t * /*solidGrid*/, int /*width*/, int /*height*/) { }
 void SetDungeonLightGrid(const uint8_t * /*dLightGrid*/, int /*width*/, int /*height*/) { }
