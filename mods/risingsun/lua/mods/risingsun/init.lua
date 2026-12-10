@@ -1,5 +1,4 @@
--- The Rising Sun: Ogden's tavern built into Tristram, part of the game (run on every (re)load of the mods, before them: Source/lua/
--- lua_global.cpp LuaReloadActiveMods; docs/custom-towns.md, "A building inside a town"). Its door faces the town square; inside is
+-- The Rising Sun: Ogden's tavern built into Tristram (docs/custom-towns.md, "Interiors"). Its door faces the town square; inside is
 -- a long candle-lit hall running from the street door to a large sooty fireplace, two long low tables down it with a 2-square aisle
 -- between them, the trophy wall, and a small wing off the west side with Ogden's short bar and the ladder up to the loft.
 -- The building is part of Tristram's map, the same for every player; each player's own view takes its roof away (a quarter second)
@@ -78,7 +77,7 @@ towns.setNpc(0, { role = "tavern", x = 49, y = 58, anim = "towners\\twnf\\twnfle
   order = { 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 },
   drawAfter = { x = 49, y = 59 } })
 
--- Saves from 12-06..12-09 remaster builds, when the Rising Sun was a mod, may stand in its retired towns (1: the tavern as a map of
--- its own, 2: the loft): such a game loads in Tristram, at the tavern's door.
+-- Saves from 12-06..12-09 builds of this mod may stand in its retired towns (1: the tavern as a map of its own, 2: the loft): such a
+-- game loads in Tristram, at the tavern's door.
 towns.addEntry(0, { type = "townswitch", fromTown = 1, x = 53, y = 66 })
 towns.addEntry(0, { type = "townswitch", fromTown = 2, x = 53, y = 66 })

@@ -4,15 +4,12 @@ A mod can add town maps of its own (a second village, a building's interior) and
 walk-over transitions. Tristram stays the default: with no mod that registers a town, the game is the 1997 game (same map, same
 triggers, same saves).
 
-The game's own example is the Rising Sun (`assets/lua/devilutionx/risingsun.lua`, part of the game, always on): Ogden's tavern built into
-Tristram as an interior (see "A building inside a town"
+The example is `mods/risingsun`: Ogden's tavern, the Rising Sun, built into Tristram as an interior (see "A building inside a town"
 below): a long, candle-lit hall from the street door to a large fireplace, with two long low tables down it and a 2-square aisle
 between them, and a small wing with Ogden's short bar (Ogden leans on its end) and a ladder (only drawn for now: the loft above is not
 built). A trophy wall on the hall's west wall shows a boss's trophy once its quest is done (`questPieces`: the Butcher's Cleaver, King
 Leoric's sword and crown, the Warlord of Blood's blade, Lazarus' staff, Diablo's horn). Its roof fades away for a player whose hero
-walks in. It uses this page's API as a mod would and registers no town of its own; the rest of this page describes towns of their own
-all the same. It is not a mod: it is run on every (re)load of the mods, before them (`LuaReloadActiveMods`), and cannot be switched
-off (tests alone switch it off, `BuiltInTownAdditions`, for Tristram as built in 1997).
+walks in. The example registers no town of its own; the rest of this page describes towns of their own all the same.
 
 A town, or a building's inside, can be dark and lit by the engine, as a dungeon level is (see "Light" below): the example's hall has
 an ambient light of 12, a flickering fire, ten pairs of candles on the tables, a lantern on the bar and a sconce, an animated fire in
@@ -147,7 +144,7 @@ give the floor, walls, tables and bar, their solidity the paths, the NPCs and it
 * **Quest pieces** of an interior (a trophy wall) are applied again when another player's quest state arrives while this one is in town.
 * **Multiplayer.** Every player must run the same mods: the building's squares (and so the paths through them) are part of the map.
 
-The example builds the tavern in Tristram, its door facing the town square at 53, 65 (hall 51..56 x 50..65, the bar wing
+The example: `mods/risingsun` builds the tavern in Tristram, its door facing the town square at 53, 65 (hall 51..56 x 50..65, the bar wing
 48..50 x 58..61), Ogden leaning on his bar at 49, 58 (drawn with 49, 59), the fire, candles, lantern and sconce, the trophy wall, the
 ladder at 48, 60 (only drawn). Its tiles are made by `work/tavern3d/tristram_tileset.py` in the remaster repo (the v2 room's renders
 moved by +18, +24 and quantised to town.pal, the closed building from the 3D town). Saves from earlier versions of the example that
@@ -193,7 +190,10 @@ while the town uses Tristram's pieces, else `town<id>`. The example's pieces, ad
 * These change the wire format: `RemasterProtocol` is 3 (remaster builds of protocol 2 are refused at the join; stock DevilutionX
   never played with the remaster).
 * Every player must run the same mods (a town id the receiver does not know is ignored).
-* Multiplayer needs a mod **packed**: loose `*.lua`, `*.tsv` or `*.sol` files under a mods folder turn multiplayer off ("Cannot
-  play Multiplayer with overridden ... assets"); a packed mod (`mods/<name>.mpq`) is identified by its hash. The Rising Sun is part of the
-  game's own assets (`assets/levels/risingsun/`, `assets/lua/devilutionx/risingsun.lua`, `assets/towners/twnf/twnflean.cel`, in
-  `devilutionx.mpq`), so every player of a build has it.
+* Multiplayer needs the mod **packed**: loose `*.lua`, `*.tsv` or `*.sol` files under a mods folder turn multiplayer off ("Cannot
+  play Multiplayer with overridden ... assets"). Put `risingsun.mpq` in the `mods` folder of the save/settings folder (where loose
+  mods go) and switch it on in the Mods settings (`[Mods] risingsun=1` in diablo.ini). With `BUILD_ASSETS_MPQ` (smpq installed)
+  the build makes it, as it makes `mods/hf.mpq`: `<build>/mods/risingsun.mpq` (`CMake/Mods.cmake`; the example is not built in: the game
+  lists it only once it is in that mods folder). Without smpq:
+  `cd mods/risingsun && smpq -A -M 1 -C BZIP2 -c ../../risingsun.mpq manifest.ini lua/mods/risingsun/init.lua levels/risingsun/*`
+  (`tavern_add.*`, `tavern_town.dun`, `tavern_roof.dun`, `automap.dun` and the fire's `firetown.cl2`).

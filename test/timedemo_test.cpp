@@ -59,7 +59,6 @@ void RunTimedemo(std::string timedemoFolderName)
 	InitKeymapActions();
 	LoadOptions();
 	demo::OverrideOptions();
-	BuiltInTownAdditions = false; // the demos were recorded in Tristram as built in 1997
 	LuaInitialize();
 
 	const int demoNumber = 0;
@@ -98,7 +97,6 @@ void RunTimedemo(std::string timedemoFolderName)
 	gbRunGame = false;
 	init_cleanup();
 	LuaShutdown();
-	BuiltInTownAdditions = true;
 	SDL_Quit();
 }
 

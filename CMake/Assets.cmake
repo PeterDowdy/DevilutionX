@@ -159,17 +159,8 @@ set(devilutionx_assets
   levels/l2data/bonechat.dun
   levels/towndata/automap.dun
   levels/towndata/automap.amp
-  levels/risingsun/automap.dun
-  levels/risingsun/firetown.cl2
-  levels/risingsun/tavern_add.cel
-  levels/risingsun/tavern_add.min
-  levels/risingsun/tavern_add.sol
-  levels/risingsun/tavern_add.til
-  levels/risingsun/tavern_roof.dun
-  levels/risingsun/tavern_town.dun
   lua_internal/get_lua_function_signature.lua
   lua/devilutionx/events.lua
-  lua/devilutionx/risingsun.lua
   lua/inspect.lua
   lua/mods/adria_refills_mana/init.lua
   lua/mods/clock/init.lua
@@ -179,7 +170,6 @@ set(devilutionx_assets
   plrgfx/warrior/whu/whufm.trn
   plrgfx/warrior/whu/whulm.trn
   plrgfx/warrior/whu/whuqm.trn
-  towners/twnf/twnflean.cel
   txtdata/Experience.tsv
   txtdata/classes/barbarian/animations.tsv
   txtdata/classes/barbarian/attributes.tsv

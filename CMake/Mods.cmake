@@ -74,3 +74,34 @@ else()
     add_dependencies(libdevilutionx hellfire_copied_assets)
   endif()
 endif()
+
+# The example mod mods/risingsun (docs/custom-towns.md) is not built in: it is packed into mods/risingsun.mpq, to be put in a
+# player's mods folder. A packed mod is identified by its hash, so it plays in multiplayer; loose mod files do not (loose
+# *.lua, *.tsv or *.sol files turn multiplayer off).
+set(risingsun_mod
+  manifest.ini
+  lua/mods/risingsun/init.lua
+  towners/twnf/twnflean.cel
+  levels/risingsun/tavern_add.cel
+  levels/risingsun/tavern_add.min
+  levels/risingsun/tavern_add.sol
+  levels/risingsun/tavern_add.til
+  levels/risingsun/tavern_town.dun
+  levels/risingsun/tavern_roof.dun
+  levels/risingsun/firetown.cl2
+  levels/risingsun/automap.dun)
+
+if(BUILD_ASSETS_MPQ)
+  set(RISINGSUN_MPQ "${DEVILUTIONX_MODS_OUTPUT_DIRECTORY}/risingsun.mpq")
+  list(TRANSFORM risingsun_mod PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/mods/risingsun/" OUTPUT_VARIABLE RISINGSUN_SOURCES)
+  add_custom_command(
+    COMMENT "Building risingsun.mpq"
+    OUTPUT "${RISINGSUN_MPQ}"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${DEVILUTIONX_MODS_OUTPUT_DIRECTORY}"
+    COMMAND ${CMAKE_COMMAND} -E remove -f "${RISINGSUN_MPQ}"
+    COMMAND ${SMPQ} -A -M 1 -C BZIP2 -c "${RISINGSUN_MPQ}" ${risingsun_mod}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/mods/risingsun"
+    DEPENDS ${RISINGSUN_SOURCES}
+    VERBATIM)
+  add_custom_target(risingsun_mpq ALL DEPENDS "${RISINGSUN_MPQ}")
+endif()
