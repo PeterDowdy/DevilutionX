@@ -258,6 +258,7 @@
  * dumps) a frame is composed in place. DEVILUTIONX_HD_COMPOSE_THREADS=<n> sets how many threads compose (default half the cores, at most 16).
  */
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -465,6 +466,9 @@ DVL_API_FOR_TEST void SetCropRowsForTest(bool on);
 
 /** How many times a reference palette's grades were made (hd.cpp PaletteGrades): only for palettes on screen, again only when they change. */
 DVL_API_FOR_TEST uint32_t PaletteGradesMadeForTest();
+
+/** Tests only: the normal map of the loaded pack image ``file`` at HD pixel (``x``, ``y``) as kept (R, G, roughness); 0, 0, 0 for none. */
+DVL_API_FOR_TEST std::array<uint8_t, 3> NormalAtForTest(std::string_view file, int x, int y);
 
 /** What the Decoder did, and the draws that showed something else meanwhile (see "Loading in the background" at the top of this file). */
 struct DecodeUse {
