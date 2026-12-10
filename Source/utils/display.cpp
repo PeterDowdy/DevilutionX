@@ -159,11 +159,16 @@ Size GetPreferredWindowSize()
 }
 
 #ifndef USE_SDL1
+bool UseUpscaleRenderer()
+{
+	return *GetOptions().Graphics.upscale || hd::Enabled();
+}
+
 /** With an HD pack the window is the pack's scale times the game's size, so its art shows pixel for pixel: as large as the desktop allows (the title bar and panels need room). */
 Size WindowSizeForHdPack(Size windowSize)
 {
 #ifndef USE_SDL3
-	if (!*GetOptions().Graphics.upscale || *GetOptions().Graphics.fullscreen) return windowSize;
+	if (!UseUpscaleRenderer() || *GetOptions().Graphics.fullscreen) return windowSize;
 	hd::SetPackPath(GetOptions().Graphics.hdPack, paths::ConfigPath());
 	int factor = hd::PackScale();
 	if (factor <= 1) return windowSize;
@@ -777,7 +782,7 @@ void ReinitializeRenderer()
 	AdjustToScreenGeometry(Size(surface->w, surface->h));
 #else
 
-	if (*GetOptions().Graphics.upscale) {
+	if (UseUpscaleRenderer()) {
 		// We don't recreate the renderer, because this can result in a freezing (not refreshing) rendering
 		if (renderer == nullptr) {
 #ifdef USE_SDL3
@@ -843,10 +848,11 @@ void SetFullscreenMode()
 		ErrSdl();
 	}
 #else
+	const bool useUpscale = UseUpscaleRenderer();
 	// When switching from windowed to "true fullscreen",
 	// update the display mode of the window before changing the
 	// fullscreen mode so that the display mode only has to change once
-	if (*GetOptions().Graphics.fullscreen && !*GetOptions().Graphics.upscale) {
+	if (*GetOptions().Graphics.fullscreen && !useUpscale) {
 		const Size windowSize = GetPreferredWindowSize();
 #if defined(DEVILUTIONX_DISPLAY_PIXELFORMAT)
 		const SDL_DisplayMode displayMode = GetNearestDisplayMode(windowSize, DEVILUTIONX_DISPLAY_PIXELFORMAT);
@@ -863,7 +869,7 @@ void SetFullscreenMode()
 #if USE_SDL3
 	if (!SDL_SetWindowFullscreen(ghMainWnd, *GetOptions().Graphics.fullscreen)) ErrSdl();
 #else
-	const Uint32 flags = *GetOptions().Graphics.upscale ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_FULLSCREEN;
+	const Uint32 flags = useUpscale ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_FULLSCREEN;
 	if (SDL_SetWindowFullscreen(ghMainWnd, *GetOptions().Graphics.fullscreen ? flags : 0) != 0) ErrSdl();
 #endif
 
@@ -872,7 +878,7 @@ void SetFullscreenMode()
 		const Size windowSize = WindowSizeForHdPack(GetPreferredWindowSize());
 		SDL_SetWindowSize(ghMainWnd, windowSize.width, windowSize.height);
 	}
-	if (!*GetOptions().Graphics.upscale) {
+	if (!useUpscale) {
 		// Because "true fullscreen" is locked into specific resolutions based on the modes
 		// supported by the display, the resolution may have changed when fullscreen was toggled
 		ReinitializeRenderer();
@@ -893,8 +899,9 @@ void ResizeWindow()
 #ifdef USE_SDL1
 	SetVideoModeToPrimary(*GetOptions().Graphics.fullscreen, windowSize.width, windowSize.height);
 #else
+	const bool useUpscale = UseUpscaleRenderer();
 	// For "true fullscreen" windows, the window resizes automatically based on the display mode
-	const bool trueFullscreen = *GetOptions().Graphics.fullscreen && !*GetOptions().Graphics.upscale;
+	const bool trueFullscreen = *GetOptions().Graphics.fullscreen && !useUpscale;
 	if (trueFullscreen) {
 #if defined(DEVILUTIONX_DISPLAY_PIXELFORMAT)
 		const SDL_DisplayMode displayMode = GetNearestDisplayMode(windowSize, DEVILUTIONX_DISPLAY_PIXELFORMAT);
@@ -909,12 +916,12 @@ void ResizeWindow()
 	}
 
 	// Handle switching between "fake fullscreen" and "true fullscreen" when upscale is toggled
-	const bool upscaleChanged = *GetOptions().Graphics.upscale != (renderer != nullptr);
+	const bool upscaleChanged = useUpscale != (renderer != nullptr);
 	if (upscaleChanged && *GetOptions().Graphics.fullscreen) {
 #ifdef USE_SDL3
 		if (!SDL_SetWindowFullscreen(ghMainWnd, *GetOptions().Graphics.fullscreen)) ErrSdl();
 #else
-		const Uint32 flags = *GetOptions().Graphics.upscale ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_FULLSCREEN;
+		const Uint32 flags = useUpscale ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_FULLSCREEN;
 		if (SDL_SetWindowFullscreen(ghMainWnd, flags) != 0) ErrSdl();
 #endif
 		if (!*GetOptions().Graphics.fullscreen)
