@@ -478,4 +478,14 @@ void FinishSimulatedMouseClicks(Point mousePosition)
 	}
 }
 
+namespace {
+
+// vita-elf-create appends about 3.3 KiB of SCE import data after the first LOAD segment and fails
+// ("segment 1 overlaps") when that segment ends less than that before the next page boundary.
+// The segment size shifts whenever code is added or removed, so this padding moves it to a safe
+// place (the linked binary currently ends 48 bytes short of the boundary without it).
+[[maybe_unused]] __attribute__((used)) const char VitaElfCreatePadding[512] = { 1 };
+
+} // namespace
+
 } // namespace devilution
