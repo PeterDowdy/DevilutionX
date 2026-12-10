@@ -40,7 +40,6 @@ enum _mainmenu_selections : uint8_t {
 	MAINMENU_SETTINGS,
 	MAINMENU_SHOW_CREDITS,
 	MAINMENU_EXIT_DIABLO,
-	MAINMENU_ATTRACT_MODE,
 };
 
 enum _selhero_selections : uint8_t {
@@ -94,7 +93,7 @@ void UiSelHeroMultDialog(bool (*fninfo)(bool (*fninfofunc)(_uiheroinfo *)), bool
 void UiSelHeroSingDialog(bool (*fninfo)(bool (*fninfofunc)(_uiheroinfo *)), bool (*fncreate)(_uiheroinfo *), bool (*fnremove)(_uiheroinfo *), void (*fnstats)(HeroClass, _uidefaultstats *), _selhero_selections *dlgresult, uint32_t *saveNumber, _difficulty *difficulty);
 bool UiCreditsDialog();
 bool UiSupportDialog();
-bool UiMainMenuDialog(const char *name, _mainmenu_selections *pdwResult, int attractTimeOut);
+bool UiMainMenuDialog(const char *name, _mainmenu_selections *pdwResult);
 bool UiProgressDialog(int (*fnfunc)());
 bool UiSelectGame(GameData *gameData, int *playerId);
 bool UiSelectProvider(GameData *gameData);
@@ -130,5 +129,4 @@ void UiRenderItems(const std::vector<UiItemBase *> &items);
 void UiRenderItems(const std::vector<std::unique_ptr<UiItemBase>> &items);
 ClxSprite UiGetHeroDialogSprite(size_t heroClassIndex);
 
-void mainmenu_restart_repintro();
 } // namespace devilution

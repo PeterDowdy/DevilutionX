@@ -59,8 +59,6 @@ struct GameAction {
 
 ControllerButton TranslateTo(GamepadLayout layout, ControllerButton button);
 
-bool SkipsMovie(ControllerButtonEvent ctrlEvent);
-
 bool IsSimulatedMouseClickBinding(ControllerButtonEvent ctrlEvent);
 
 AxisDirection GetMoveDirection();

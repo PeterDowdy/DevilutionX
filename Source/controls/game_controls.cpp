@@ -348,15 +348,6 @@ ControllerButton TranslateTo(GamepadLayout layout, ControllerButton button)
 	}
 }
 
-bool SkipsMovie(ControllerButtonEvent ctrlEvent)
-{
-	return IsAnyOf(ctrlEvent.button,
-	    ControllerButton_BUTTON_A,
-	    ControllerButton_BUTTON_B,
-	    ControllerButton_BUTTON_START,
-	    ControllerButton_BUTTON_BACK);
-}
-
 bool IsSimulatedMouseClickBinding(ControllerButtonEvent ctrlEvent)
 {
 	if (ctrlEvent.button == ControllerButton_NONE)

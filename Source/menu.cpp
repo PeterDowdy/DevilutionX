@@ -22,7 +22,6 @@
 #include "game_mode.hpp"
 #include "init.hpp"
 #include "menu.h"
-#include "movie.h"
 #include "options.h"
 #include "pfile.h"
 #include "storm/storm_net.hpp"
@@ -93,16 +92,6 @@ bool InitMultiPlayerMenu()
 	return InitMenu(SELHERO_CONNECT);
 }
 
-void PlayIntro()
-{
-	music_stop();
-	if (gbIsHellfire)
-		play_movie("gendata\\Hellfire.smk", true);
-	else
-		play_movie("gendata\\diablo1.smk", true);
-	RefreshMusic();
-}
-
 bool DummyGetHeroInfo(_uiheroinfo * /*pInfo*/)
 {
 	return true;
@@ -169,7 +158,7 @@ void mainmenu_loop()
 		_mainmenu_selections menu = MAINMENU_NONE;
 		if (demo::IsRunning() || UiDeepLinkPending())
 			menu = MAINMENU_SINGLE_PLAYER;
-		else if (!UiMainMenuDialog(gszProductName, &menu, 30))
+		else if (!UiMainMenuDialog(gszProductName, &menu))
 			app_fatal(_("Unable to display mainmenu"));
 
 		switch (menu) {
@@ -182,12 +171,6 @@ void mainmenu_loop()
 		case MAINMENU_MULTIPLAYER:
 			if (!InitMultiPlayerMenu())
 				done = true;
-			break;
-		case MAINMENU_ATTRACT_MODE:
-			if (gbIsSpawn && !HaveIntro())
-				done = false;
-			else if (gbActive)
-				PlayIntro();
 			break;
 		case MAINMENU_SHOW_CREDITS:
 			UiCreditsDialog();

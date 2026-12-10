@@ -23,8 +23,6 @@
 
 namespace devilution {
 namespace {
-int mainmenu_attract_time_out; // seconds
-uint32_t dwAttractTicks;
 
 std::vector<std::unique_ptr<UiItemBase>> vecMainMenuDialog;
 std::vector<std::unique_ptr<UiListItem>> vecMenuItems;
@@ -100,26 +98,15 @@ void MainmenuFree()
 
 } // namespace
 
-void mainmenu_restart_repintro()
-{
-	dwAttractTicks = SDL_GetTicks() + mainmenu_attract_time_out * 1000;
-}
-
-bool UiMainMenuDialog(const char *name, _mainmenu_selections *pdwResult, int attractTimeOut)
+bool UiMainMenuDialog(const char *name, _mainmenu_selections *pdwResult)
 {
 	MainMenuResult = MAINMENU_NONE;
 	while (MainMenuResult == MAINMENU_NONE) {
-		mainmenu_attract_time_out = attractTimeOut;
 		MainmenuLoad(name);
-
-		mainmenu_restart_repintro(); // for automatic starts
 
 		while (MainMenuResult == MAINMENU_NONE) {
 			UiClearScreen();
 			UiPollAndRender();
-			if (SDL_GetTicks() >= dwAttractTicks && (HaveIntro() || gbIsHellfire)) {
-				MainMenuResult = MAINMENU_ATTRACT_MODE;
-			}
 		}
 
 		MainmenuFree();

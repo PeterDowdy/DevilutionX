@@ -38,14 +38,13 @@ import sys
 _DEPS = [
     "asio",
     "mpqfs",
-    "libsmackerdec",
     "libzt",
     "magic_enum",
     "sdl_audiolib",
     "sheenbidi",
     "unordered_dense",
 ]
-_ALWAYS_VENDORED_DEPS = ['asio', 'mpqfs', 'libsmackerdec', 'libzt']
+_ALWAYS_VENDORED_DEPS = ['asio', 'mpqfs', 'libzt']
 
 # These dependencies are not vendored by default.
 # Run with `--fully_vendored` to include them.

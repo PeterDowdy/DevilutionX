@@ -18,7 +18,6 @@
 #include "engine/demomode.h"
 #include "engine/render/primitive_render.hpp"
 #include "interfac.h"
-#include "movie.h"
 #include "options.h"
 #include "panels/console.hpp"
 #include "utils/display.h"
@@ -77,19 +76,17 @@ bool FetchMessage_Real(SDL_Event *event, uint16_t *modState)
 	if (IsAnyOf(e.type, SDL_EVENT_KEY_DOWN, SDL_EVENT_KEY_UP) && SDLC_EventKey(e) == SDLK_UNKNOWN) return true;
 
 #if !defined(USE_SDL1) && !defined(__vita__)
-	if (!movie_playing) {
-		// SDL generates mouse events from touch-based inputs to provide basic
-		// touchscreeen support for apps that don't explicitly handle touch events
-		if (IsAnyOf(e.type, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP)
-		    && e.button.which == SDL_TOUCH_MOUSEID) {
-			return true;
-		}
-		if (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which == SDL_TOUCH_MOUSEID) {
-			return true;
-		}
-		if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.which == SDL_TOUCH_MOUSEID) {
-			return true;
-		}
+	// SDL generates mouse events from touch-based inputs to provide basic
+	// touchscreeen support for apps that don't explicitly handle touch events
+	if (IsAnyOf(e.type, SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP)
+	    && e.button.which == SDL_TOUCH_MOUSEID) {
+		return true;
+	}
+	if (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which == SDL_TOUCH_MOUSEID) {
+		return true;
+	}
+	if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.which == SDL_TOUCH_MOUSEID) {
+		return true;
 	}
 #endif
 
