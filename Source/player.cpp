@@ -2375,6 +2375,7 @@ void CreatePlayer(Player &player, HeroClass c)
 	player._pMaxHP = player._pHitPoints;
 	player._pHPBase = player._pHitPoints;
 	player._pMaxHPBase = player._pHitPoints;
+	player.blackDeathDrain = 0;
 
 	player._pMana = player.calculateBaseMana();
 	player._pMaxMana = player._pMana;
@@ -2437,6 +2438,7 @@ int CalcStatDiff(Player &player)
 void NextPlrLevel(Player &player)
 {
 	player.setCharacterLevel(player.getCharacterLevel() + 1);
+	player.blackDeathDrain = 0;
 
 	CalcPlrInv(player, true);
 
@@ -2587,6 +2589,8 @@ void InitPlayer(Player &player, bool firstTime)
 	player._pAblSpells = GetSpellBitmask(GetPlayerStartingLoadoutForClass(player._pClass).skill);
 
 	player._pInvincible = false;
+	player.blockAnimCooldown = 0;
+	player.hitAnimCooldown = 0;
 
 	if (&player == MyPlayer) {
 		MyPlayerIsDead = false;
@@ -2664,6 +2668,11 @@ void StartPlrBlock(Player &player, Direction dir)
 
 	PlaySfxLoc(SfxID::ItemSword, player.position.tile);
 
+	if (player.blockAnimCooldown > 0) {
+		return;
+	}
+	player.blockAnimCooldown = BlockAnimCooldownTicks;
+
 	int8_t skippedAnimationFrames = 0;
 	if (HasAnyOf(player._pIFlags, ItemSpecialEffect::FastBlock)) {
 		skippedAnimationFrames = (player._pBFrames - 2); // ISPL_FASTBLOCK means we cancel the animation if frame 2 was shown
@@ -2706,6 +2715,11 @@ void StartPlrHit(Player &player, int dam, bool forcehit)
 	} else if (dam >> 6 < player.getCharacterLevel() && !forcehit) {
 		return;
 	}
+
+	if (!forcehit && player.hitAnimCooldown > 0) {
+		return;
+	}
+	player.hitAnimCooldown = HitAnimCooldownTicks;
 
 	const Direction pd = player._pdir;
 
@@ -2770,6 +2784,10 @@ StartPlayerKill(Player &player, DeathReason deathReason)
 	player._pBlockFlag = false;
 	player._pmode = PM_DEATH;
 	player._pInvincible = true;
+	if (player.blackDeathDrain > 0) {
+		player._pMaxHP += player.blackDeathDrain;
+		player.blackDeathDrain = 0;
+	}
 	SetPlayerHitPoints(player, 0);
 
 	if (&player != MyPlayer && dropItems) {
@@ -3002,7 +3020,13 @@ void RestartTownLvl(Player &player)
 
 	player.setLevel(0);
 	player._pInvincible = false;
+	player.blockAnimCooldown = 0;
+	player.hitAnimCooldown = 0;
 
+	if (player.blackDeathDrain > 0) {
+		player._pMaxHP += player.blackDeathDrain;
+		player.blackDeathDrain = 0;
+	}
 	SetPlayerHitPoints(player, 64);
 
 	player._pMana = 0;
@@ -3082,6 +3106,13 @@ void ProcessPlayers()
 	for (size_t pnum = 0; pnum < Players.size(); pnum++) {
 		Player &player = Players[pnum];
 		if (player.plractive && player.isOnActiveLevel() && (&player == MyPlayer || !player._pLvlChanging)) {
+			if (player.blockAnimCooldown > 0) {
+				player.blockAnimCooldown--;
+			}
+			if (player.hitAnimCooldown > 0) {
+				player.hitAnimCooldown--;
+			}
+
 			if (!PlrDeathModeOK(player) && player.hasNoLife()) {
 				SyncPlrKill(player, DeathReason::Unknown);
 			}

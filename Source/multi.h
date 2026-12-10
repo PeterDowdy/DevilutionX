@@ -37,7 +37,9 @@ struct Player;
 // so a remaster build from before the merge is refused at the join.
 // 3 = custom towns: CMD_TOWNTRAVEL and WM_DIABTOWNSWITCH shift the command and level-change ids, the player info carries
 // the town, portal deltas carry their town, and CMD_PLAYER_JOINLEVEL / CMD_ACTIVATEPORTAL put the town in the level's high byte.
-constexpr uint8_t RemasterProtocol = 3;
+// 4 = QoL gameplay rules (block/hit recovery cooldowns, temporary Black Death HP drain synced in PlayerNetPack, versatile 2H swords,
+// Hell L4 warp collision, area-only friendly fire & ally pass-through penalty).
+constexpr uint8_t RemasterProtocol = 4;
 
 /* @brief Contains info of running public game (for game list browsing) */
 struct GameInfo {

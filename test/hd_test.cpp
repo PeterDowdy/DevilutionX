@@ -4135,6 +4135,116 @@ TEST(HdTest, DrawPackIconCompositesCrisplyAndFallsBackWhenMissing)
 	fs::remove_all(pack);
 }
 
+TEST(HdTest, NormalDecodeAndHemisphereReconstruction)
+{
+	// Flat floor: R=128, G=128 -> Nx~0, Ny~0, Nz~1, roughness=0.88
+	const hd::DecodedNormal floor = hd::DecodeNormalRoughness(128, 128, 224);
+	EXPECT_NEAR(floor.nx, 0.0f, 0.01f);
+	EXPECT_NEAR(floor.ny, 0.0f, 0.01f);
+	EXPECT_NEAR(floor.nz, 1.0f, 0.01f);
+	EXPECT_NEAR(floor.roughness, 224.0f / 255.0f, 0.005f);
+
+	// NW wall facing SE (+X): R=255, G=128 -> Nx~1, Ny~0, Nz~0
+	const hd::DecodedNormal nwWall = hd::DecodeNormalRoughness(255, 128, 200);
+	EXPECT_NEAR(nwWall.nx, 1.0f, 0.01f);
+	EXPECT_NEAR(nwWall.ny, 0.0f, 0.01f);
+	EXPECT_NEAR(nwWall.nz, 0.0f, 0.05f);
+
+	// NE wall facing SW (+Y): R=128, G=255 -> Nx~0, Ny~1, Nz~0
+	const hd::DecodedNormal neWall = hd::DecodeNormalRoughness(128, 255, 100);
+	EXPECT_NEAR(neWall.nx, 0.0f, 0.01f);
+	EXPECT_NEAR(neWall.ny, 1.0f, 0.01f);
+	EXPECT_NEAR(neWall.nz, 0.0f, 0.05f);
+
+	// Out-of-unit-disk corner (255, 255) clamps cleanly to unit length with Nz = 0
+	const hd::DecodedNormal corner = hd::DecodeNormalRoughness(255, 255, 50);
+	EXPECT_NEAR(corner.nx * corner.nx + corner.ny * corner.ny + corner.nz * corner.nz, 1.0f, 1e-4f);
+	EXPECT_NEAR(corner.nz, 0.0f, 1e-4f);
+}
+
+TEST(HdTest, NormalShadingDiffuseSpecularAndDarkEnvelope)
+{
+	hd::DynamicLight cyanLight;
+	cyanLight.wx = 12.0f;
+	cyanLight.wy = 10.0f;
+	cyanLight.wz = 1.0f;
+	cyanLight.radius = 6.0f;
+	cyanLight.r = 0.25f;
+	cyanLight.g = 0.70f;
+	cyanLight.b = 1.00f;
+	cyanLight.intensity = 1.6f;
+	const float vis = 1.0f;
+
+	// Surface facing the light (+X) vs facing away (-X)
+	const hd::DecodedNormal facing { 1.0f, 0.0f, 0.0f, 0.85f };
+	const hd::DecodedNormal away { -1.0f, 0.0f, 0.0f, 0.85f };
+	const uint32_t litFacing = hd::ShadeNormalPixel(180, 180, 180, facing, 10.0f, 10.0f, 0.5f, 2.0f, &cyanLight, &vis, 1);
+	const uint32_t litAway = hd::ShadeNormalPixel(180, 180, 180, away, 10.0f, 10.0f, 0.5f, 2.0f, &cyanLight, &vis, 1);
+	const uint32_t bFacing = litFacing & 0xFF;
+	const uint32_t rFacing = (litFacing >> 16) & 0xFF;
+	const uint32_t bAway = litAway & 0xFF;
+	EXPECT_GT(bFacing, bAway + 40U) << "facing normal must be much brighter than away normal";
+	EXPECT_GT(bFacing, rFacing + 25U) << "cyan light must tint blue > red";
+
+	// Metallic steel (low roughness) produces stronger specular highlight than dead-matte stone at half-vector alignment
+	const hd::DecodedNormal steel { 0.65f, 0.45f, 0.61f, 0.20f };
+	const hd::DecodedNormal matte { 0.65f, 0.45f, 0.61f, 0.92f };
+	const uint32_t litSteel = hd::ShadeNormalPixel(160, 160, 160, steel, 10.5f, 10.0f, 0.5f, 2.0f, &cyanLight, &vis, 1);
+	const uint32_t litMatte = hd::ShadeNormalPixel(160, 160, 160, matte, 10.5f, 10.0f, 0.5f, 2.0f, &cyanLight, &vis, 1);
+	EXPECT_GT((litSteel & 0xFF), (litMatte & 0xFF)) << "polished steel must show specular boost over matte stone";
+
+	// Fog of war envelope: dLight == 15 stays strictly pitch black
+	const uint32_t unlit = hd::ShadeNormalPixel(220, 220, 220, facing, 10.0f, 10.0f, 0.5f, 15.0f, &cyanLight, &vis, 1);
+	EXPECT_EQ(unlit & 0x00FFFFFFU, 0U) << "dLight == 15 must remain pitch black";
+}
+
+TEST(HdTest, Tier2DdaWallOcclusionBlocksBleedAndLightsFrontFace)
+{
+	// 10x10 room with a solid dividing wall at x == 5 (all y)
+	constexpr int W = 10;
+	constexpr int H = 10;
+	std::array<uint8_t, W * H> solid {};
+	for (int y = 0; y < H; ++y)
+		solid[y * W + 5] = 1;
+
+	// Light at (3.5, 5.5) on left side of wall
+	// Open corridor on same side -> visible (1.0)
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(solid.data(), W, H, 3.5f, 5.5f, 4.5f, 5.5f), 1.0f);
+	// Corridor-facing wall face itself (5.5, 5.5) -> visible (1.0) so front of wall is lit
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(solid.data(), W, H, 3.5f, 5.5f, 5.5f, 5.5f), 1.0f);
+	// Room behind solid wall (6.5, 5.5) -> strictly blocked (0.0, zero bleed!)
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(solid.data(), W, H, 3.5f, 5.5f, 6.5f, 5.5f), 0.0f);
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(solid.data(), W, H, 3.5f, 5.5f, 7.5f, 6.5f), 0.0f);
+
+	// Diagonal corner pinch: two solid walls touching at corner must block diagonal ray
+	std::array<uint8_t, W * H> corner {};
+	corner[4 * W + 5] = 1;
+	corner[5 * W + 4] = 1;
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(corner.data(), W, H, 4.5f, 4.5f, 5.5f, 5.5f), 0.0f);
+
+	// Isolated freestanding pillar at (5, 5): blocks ray through inner pedestal core,
+	// but lets grazing ray over outer cobblestone floor skirt pass cleanly
+	std::array<uint8_t, W * H> pillar {};
+	pillar[5 * W + 5] = 1;
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(pillar.data(), W, H, 3.5f, 5.5f, 7.5f, 5.5f), 0.0f);
+	EXPECT_FLOAT_EQ(hd::TraceWallVisibilityDDA(pillar.data(), W, H, 3.5f, 5.1f, 7.5f, 5.1f), 1.0f);
+}
+
+TEST(HdTest, Tier1ShadowProjectionDirectionAndLengthClamp)
+{
+	// Light to the NW of foot (fx=10, fy=10, lx=8, ly=10, lz=1.0) -> shadow stretches toward +tx (SE: +dx, +dy)
+	float dsx = 0.0f, dsy = 0.0f;
+	hd::ProjectShadowPoint(10.0f, 10.0f, 8.0f, 10.0f, 1.0f, 1.0f, dsx, dsy);
+	EXPECT_GT(dsx, 0.0f);
+	EXPECT_GT(dsy, 0.0f);
+
+	// Low fireball far away must clamp shadow length factor <= 1.8 (max |dsx| <= 1.8 * 32 = 57.6 at h=1)
+	float dsxFar = 0.0f, dsyFar = 0.0f;
+	hd::ProjectShadowPoint(10.0f, 10.0f, 0.0f, 10.0f, 0.2f, 1.0f, dsxFar, dsyFar);
+	EXPECT_LE(std::abs(dsxFar), 58.0f);
+	EXPECT_LE(std::abs(dsyFar), 29.0f);
+}
+
 TEST(HdTest, ResamplePackPictureAveragesPremultiplied)
 {
 	// 4x2: an opaque red 2x2 block, then a block half transparent white, half opaque blue
@@ -5374,6 +5484,97 @@ TEST(HdTest, TheLooksOfTheLevelAreComposedAheadAndTakenByTheirFirstDraw)
 	hd::SetLookLevel(2, false); // the next level: what was made ahead and never drawn is let go of
 	EXPECT_EQ(hd::Looks().waiting, 0U);
 	SDL_FreeSurface(argb);
+	fs::remove_all(pack);
+}
+
+TEST(HdTest, CroppedArtRendersCleanlyUnderDynamicLight)
+{
+	const fs::path pack = fs::temp_directory_path() / "devilutionx_hd_cropped_dynlight";
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		// Write a 8x32 HD image whose top 24 rows are completely transparent so CropRows trims it to storedTop=24, storedRows=8.
+		fs::create_directories(pack / "sprite/monsters/crop");
+		SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, 8, 32, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_FillRect(s, nullptr, 0);
+		SDL_Rect bottom { 0, 24, 8, 8 };
+		SDL_FillRect(s, &bottom, SDL_MapRGBA(s->format, 200, 180, 160, 255));
+		IMG_SavePNG(s, (pack / "sprite/monsters/crop/0.0.png").string().c_str());
+		SDL_FreeSurface(s);
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		index << "image sprite/monsters/crop/0.0.png palettes/test.pal\n";
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	ASSERT_TRUE(hd::Enabled());
+
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 48, 32, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	const Surface out(pal);
+
+	// 4x16 1x sprite (bottom 4 rows opaque, top 12 rows transparent)
+	std::vector<uint8_t> clx = { 1, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 10, 0, 4, 0, 16, 0 };
+	for (int row = 0; row < 12; ++row)
+		clx.push_back(4); // 4 transparent pixels
+	for (int row = 0; row < 4; ++row)
+		clx.insert(clx.end(), { 0xFC, Own, Own, Own, Own });
+	const uint32_t endOff = static_cast<uint32_t>(clx.size());
+	clx[8] = static_cast<uint8_t>(endOff & 0xFF);
+	clx[9] = static_cast<uint8_t>((endOff >> 8) & 0xFF);
+	clx[10] = static_cast<uint8_t>((endOff >> 16) & 0xFF);
+	clx[11] = static_cast<uint8_t>((endOff >> 24) & 0xFF);
+
+	hd::RegisterSpriteList("Monsters\\Crop.CL2", 0, ClxSpriteList { clx.data() });
+	hd::ForgetView(out);
+	hd::SetViewTransform({ 10, 10 }, { 16, 20 }, false, 1);
+	std::vector<uint8_t> dLight(24 * 24, 2);
+	hd::SetDungeonLightGrid(dLight.data(), 24, 24);
+	hd::DynamicLight light;
+	light.wx = 10.5f;
+	light.wy = 10.5f;
+	light.wz = 1.2f;
+	light.radius = 6.0f;
+	light.r = 1.0f;
+	light.g = 0.85f;
+	light.b = 0.65f;
+	light.intensity = 1.8f;
+	light.flags = hd::LightFlagSpriteShadow;
+	hd::SetDynamicLights(&light, 1);
+
+	{
+		const hd::ShadowCasterScope caster(10.0f, 10.0f, 18, 23);
+		ClxDraw(out, { 16, 23 }, ClxSpriteList { clx.data() }[0]);
+	}
+	hd::RequestDump("cropped");
+	hd::Present(nullptr, pal);
+
+	SDL_Surface *hd = ReadPng((dump / "hd-cropped.png").string().c_str());
+	ASSERT_NE(hd, nullptr);
+	SDL_Surface *argb = SDL_ConvertSurfaceFormat(hd, SDL_PIXELFORMAT_ARGB8888, 0);
+	SDL_FreeSurface(hd);
+	// Opaque bottom rows of the sprite (1x y=20..23 -> HD y=40..47, x=32..39) must be dynamically lit and non-black
+	const SDL_Color litPx = At(argb, 35, 44);
+	EXPECT_GT(litPx.r, 80) << "cropped sprite opaque rows must render dynamically lit without corruption";
+	EXPECT_GT(litPx.r, litPx.b) << "warm dynamic light should tint red > blue";
+	// Transparent cropped top rows (1x y=8..19 -> HD y=16..39) must stay background (palette[0] = 100,100,100)
+	const SDL_Color topPx = At(argb, 35, 20);
+	ExpectColor(topPx, 100, 100, 100, "cropped transparent rows must not read out of bounds");
+
+	SDL_FreeSurface(argb);
+	SDL_FreeSurface(pal);
+	hd::SetDynamicLights(nullptr, 0);
+	hd::SetDungeonLightGrid(nullptr, 0, 0);
 	fs::remove_all(pack);
 }
 

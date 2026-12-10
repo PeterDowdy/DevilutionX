@@ -270,7 +270,7 @@ int ProjectileTrapDamage()
 	return currlevel + GenerateRnd(2 * currlevel);
 }
 
-bool MonsterMHit(const Player &player, Monster &monster, int mindam, int maxdam, int dist, MissileID t, WorldTilePosition startPos, DamageType damageType, bool shift)
+bool MonsterMHit(const Player &player, Monster &monster, int mindam, int maxdam, int dist, MissileID t, WorldTilePosition startPos, DamageType damageType, bool shift, uint8_t passedAlliesMask = 0)
 {
 	if (!monster.isPossibleToHit() || monster.isImmune(t, damageType))
 		return false;
@@ -322,6 +322,8 @@ bool MonsterMHit(const Player &player, Monster &monster, int mindam, int maxdam,
 		dam <<= 6;
 	if (resist)
 		dam >>= 2;
+	if (sgGameInitInfo.bAllyPassThroughPenalty != 0 && passedAlliesMask != 0)
+		dam = ApplyAllyPassThroughDamagePenalty(dam, passedAlliesMask);
 
 	if (&player == MyPlayer)
 		ApplyMonsterDamage(damageType, monster, dam);
@@ -348,7 +350,7 @@ bool MonsterMHit(const Player &player, Monster &monster, int mindam, int maxdam,
 
 bool Plr2PlrMHit(const Player &player, Player &target, int mindam, int maxdam, int dist, MissileID mtype, DamageType damageType, bool shift, bool *blocked)
 {
-	if (sgGameInitInfo.bFriendlyFire == 0 && player.friendlyMode)
+	if (IsFriendlyFireDisabledForMissile(player, mtype))
 		return false;
 
 	*blocked = false;
@@ -497,7 +499,7 @@ void CheckMissileCol(Missile &missile, DamageType damageType, int minDamage, int
 				// then the missile can potentially hit this target
 				isMonsterHit = MonsterTrapHit(monster, minDamage, maxDamage, missile._midist, missile._mitype, damageType, isDamageShifted);
 			} else if (IsAnyOf(missile._micaster, TARGET_BOTH, TARGET_MONSTERS)) {
-				isMonsterHit = MonsterMHit(*missile.sourcePlayer(), monster, minDamage, maxDamage, missile._midist, missile._mitype, missile.position.start, damageType, isDamageShifted);
+				isMonsterHit = MonsterMHit(*missile.sourcePlayer(), monster, minDamage, maxDamage, missile._midist, missile._mitype, missile.position.start, damageType, isDamageShifted, missile.passedAlliesMask);
 			}
 		}
 	}
@@ -514,8 +516,15 @@ void CheckMissileCol(Missile &missile, DamageType damageType, int minDamage, int
 	if (player != nullptr && (onlyHitWalking.has_value() ? (player->isWalking() && CheckCanHitOnlyWalking(missile, player->position, *onlyHitWalking)) : true)) {
 		if (missile._micaster != TARGET_BOTH && !missile.IsTrap()) {
 			if (missile._micaster == TARGET_MONSTERS) {
-				if (player->getId() != missile._misource)
-					isPlayerHit = Plr2PlrMHit(Players[missile._misource], *player, minDamage, maxDamage, missile._midist, missile._mitype, damageType, isDamageShifted, &blocked);
+				if (player->getId() != missile._misource) {
+					const Player &caster = Players[missile._misource];
+					if (IsFriendlyFireDisabledForMissile(caster, missile._mitype)) {
+						if (!player->hasNoLife() && player->getId() < MAX_PLRS)
+							missile.passedAlliesMask |= static_cast<uint8_t>(1U << player->getId());
+					} else {
+						isPlayerHit = Plr2PlrMHit(caster, *player, minDamage, maxDamage, missile._midist, missile._mitype, damageType, isDamageShifted, &blocked);
+					}
+				}
 			} else {
 				Monster &monster = Monsters[missile._misource];
 				isPlayerHit = PlayerMHit(*player, &monster, missile._midist, minDamage, maxDamage, missile._mitype, damageType, isDamageShifted, DeathReason::MonsterOrTrap, &blocked);
@@ -804,6 +813,16 @@ void SyncPositionWithParent(Missile &missile, const AddMissileParameter &paramet
 
 void SpawnLightning(Missile &missile, int dam)
 {
+	auto recordPassedAlly = [&](Point tile) {
+		if (missile.IsTrap() || missile._micaster != TARGET_MONSTERS)
+			return;
+		if (!IsFriendlyFireDisabledForMissile(Players[missile._misource], MissileID::Lightning))
+			return;
+		const Player *ally = PlayerAtPosition(tile);
+		if (ally != nullptr && ally->getId() != missile._misource && !ally->hasNoLife() && ally->getId() < MAX_PLRS)
+			missile.passedAlliesMask |= static_cast<uint8_t>(1U << ally->getId());
+	};
+
 	missile.duration--;
 	MoveMissile(
 	    missile, [&](Point tile) {
@@ -818,6 +837,7 @@ void SpawnLightning(Missile &missile, int dam)
 			    }
 		    }
 
+		    recordPassedAlly(tile);
 		    return true;
 	    });
 
@@ -829,7 +849,7 @@ void SpawnLightning(Missile &missile, int dam)
 			    && IsAnyOf(missile.sourceMonster()->type().type, MT_STORM, MT_RSTORM, MT_STORML, MT_MAEL)) {
 				type = MissileID::ThinLightning;
 			}
-			AddMissile(
+			Missile *child = AddMissile(
 			    position,
 			    missile.position.start,
 			    Direction::South,
@@ -839,6 +859,8 @@ void SpawnLightning(Missile &missile, int dam)
 			    dam,
 			    missile._mispllvl,
 			    &missile);
+			if (child != nullptr)
+				child->passedAlliesMask = missile.passedAlliesMask;
 			missile.var1 = position.x;
 			missile.var2 = position.y;
 		}
@@ -2824,6 +2846,7 @@ Missile *AddMissile(WorldTilePosition src, WorldTilePosition dst, Direction midi
 	missile._miDrawFlag = missileData.isDrawn();
 	missile._mlid = NO_LIGHT;
 	missile.lastCollisionTargetHash = 0;
+	missile.passedAlliesMask = 0;
 
 	if (!missile.IsTrap() && micaster == TARGET_PLAYERS) {
 		const Monster &monster = Monsters[id];
@@ -4273,5 +4296,73 @@ void RedoMissileFlags()
 		PutMissile(missile);
 	}
 }
+
+bool IsAreaEffectMissile(MissileID missileId)
+{
+	switch (missileId) {
+	case MissileID::FireWall:
+	case MissileID::FireWallControl:
+	case MissileID::Fireball:
+	case MissileID::FireballBow:
+	case MissileID::FlashBottom:
+	case MissileID::FlashTop:
+	case MissileID::FlameWave:
+	case MissileID::FlameWaveControl:
+	case MissileID::Nova:
+	case MissileID::NovaBall:
+	case MissileID::Apocalypse:
+	case MissileID::ApocalypseBoom:
+	case MissileID::DiabloApocalypse:
+	case MissileID::DiabloApocalypseBoom:
+	case MissileID::Inferno:
+	case MissileID::InfernoControl:
+	case MissileID::Elemental:
+	case MissileID::AcidPuddle:
+	case MissileID::LightningWall:
+	case MissileID::LightningWallControl:
+	case MissileID::Immolation:
+	case MissileID::RingOfFire:
+	case MissileID::RingOfLightning:
+	case MissileID::BigExplosion:
+	case MissileID::RuneOfFire:
+	case MissileID::RuneOfLight:
+	case MissileID::RuneOfNova:
+	case MissileID::RuneOfImmolation:
+	case MissileID::RuneOfStone:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool IsFriendlyFireDisabledForMissile(const Player &caster, MissileID missileId)
+{
+	if (!caster.friendlyMode)
+		return false;
+	if (sgGameInitInfo.bFriendlyFire == FriendlyFireOff)
+		return true;
+	if (sgGameInitInfo.bFriendlyFire == FriendlyFireAreaOnly)
+		return !IsAreaEffectMissile(missileId);
+	return false;
+}
+
+int ApplyAllyPassThroughDamagePenalty(int damage, uint8_t passedAlliesMask)
+{
+	if (damage <= 0 || passedAlliesMask == 0)
+		return damage;
+
+	int result = damage;
+	for (uint8_t mask = passedAlliesMask; mask != 0; mask &= static_cast<uint8_t>(mask - 1)) {
+		result = std::max(1, (result * 3 + 2) / 4);
+	}
+	return result;
+}
+
+#ifdef BUILD_TESTING
+void TestCheckMissileCol(Missile &missile, DamageType damageType, int minDamage, int maxDamage, bool isDamageShifted, Point position, bool dontDeleteOnCollision)
+{
+	CheckMissileCol(missile, damageType, minDamage, maxDamage, isDamageShifted, position, dontDeleteOnCollision);
+}
+#endif
 
 } // namespace devilution

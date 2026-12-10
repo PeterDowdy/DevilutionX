@@ -5,6 +5,7 @@
 #include "cursor.h"
 #include "engine/assets.hpp"
 #include "init.hpp"
+#include "pack.h"
 #include "tables/playerdat.hpp"
 
 using namespace devilution;
@@ -19,6 +20,7 @@ int RunBlockTest(int frames, ItemSpecialEffect flags)
 
 	player._pHFrames = frames;
 	player._pIFlags = flags;
+	player.hitAnimCooldown = 0;
 	// StartPlrHit compares damage (a 6 bit fixed point value) to character level to determine if the player shrugs off the hit.
 	// We don't initialise player so this comparison can't be relied on, instead we use forcehit to ensure the player enters hit mode
 	StartPlrHit(player, 0, true);
@@ -203,4 +205,163 @@ TEST(Player, CreatePlayer)
 	Players.resize(1);
 	CreatePlayer(Players[0], HeroClass::Rogue);
 	AssertPlayer(Players[0]);
+}
+
+namespace {
+
+Player &SetupCooldownTestPlayer()
+{
+	LoadCoreArchives();
+	LoadPlayerDataFiles();
+
+	Players.clear();
+	Players.resize(1);
+	Player &player = Players[0];
+	MyPlayer = &player;
+
+	player.plractive = true;
+	player.setLevel(currlevel);
+	player.setCharacterLevel(10);
+	player._pClass = HeroClass::Warrior;
+	player._pHitPoints = 100 << 6;
+	player._pMaxHP = 100 << 6;
+	player._pBFrames = 6;
+	player._pHFrames = 6;
+	player._pNFrames = 8;
+	player._pmode = PM_STAND;
+	player._pdir = Direction::South;
+	player.position.tile = { 25, 25 };
+	player.walkpath[0] = WALK_NONE;
+	player.destAction = ACTION_NONE;
+	player.blockAnimCooldown = 0;
+	player.hitAnimCooldown = 0;
+	return player;
+}
+
+} // namespace
+
+TEST(Player, BlockAnimCooldown)
+{
+	Player &player = SetupCooldownTestPlayer();
+
+	// First blocked hit enters PM_BLOCK and starts the 1-second (20-tick) cooldown.
+	StartPlrBlock(player, Direction::North);
+	EXPECT_EQ(player._pmode, PM_BLOCK);
+	EXPECT_EQ(player.blockAnimCooldown, BlockAnimCooldownTicks);
+
+	// Subsequent blocked hits during cooldown do not interrupt walking/attacking/standing or re-enter PM_BLOCK.
+	player._pmode = PM_ATTACK;
+	StartPlrBlock(player, Direction::East);
+	EXPECT_EQ(player._pmode, PM_ATTACK);
+	EXPECT_EQ(player.blockAnimCooldown, BlockAnimCooldownTicks);
+
+	player._pmode = PM_WALK_NORTHWARDS;
+	StartPlrBlock(player, Direction::West);
+	EXPECT_EQ(player._pmode, PM_WALK_NORTHWARDS);
+	EXPECT_EQ(player.blockAnimCooldown, BlockAnimCooldownTicks);
+
+	// Advance 19 game ticks: cooldown should still be active (1 tick remaining).
+	player._pmode = PM_STAND;
+	for (int tick = 0; tick < BlockAnimCooldownTicks - 1; tick++) {
+		ProcessPlayers();
+	}
+	EXPECT_EQ(player.blockAnimCooldown, 1);
+
+	StartPlrBlock(player, Direction::East);
+	EXPECT_EQ(player._pmode, PM_STAND);
+	EXPECT_EQ(player.blockAnimCooldown, 1);
+
+	// Advance 1 more tick (20 total): cooldown expires and next block enters PM_BLOCK again.
+	ProcessPlayers();
+	EXPECT_EQ(player.blockAnimCooldown, 0);
+
+	StartPlrBlock(player, Direction::South);
+	EXPECT_EQ(player._pmode, PM_BLOCK);
+	EXPECT_EQ(player.blockAnimCooldown, BlockAnimCooldownTicks);
+}
+
+TEST(Player, HitAnimCooldown)
+{
+	Player &player = SetupCooldownTestPlayer();
+	const int hitDam = std::max(1, static_cast<int>(player.getCharacterLevel())) << 6;
+
+	// Shrugged-off hits (damage below level threshold, not forced) do not enter PM_GOTHIT or consume cooldown.
+	StartPlrHit(player, 0, false);
+	EXPECT_EQ(player._pmode, PM_STAND);
+	EXPECT_EQ(player.hitAnimCooldown, 0);
+
+	// First real hit enters PM_GOTHIT and starts the 1-second (20-tick) cooldown.
+	StartPlrHit(player, hitDam, false);
+	EXPECT_EQ(player._pmode, PM_GOTHIT);
+	EXPECT_EQ(player.hitAnimCooldown, HitAnimCooldownTicks);
+
+	// Subsequent normal hits during cooldown do not interrupt walking/attacking/standing or re-enter PM_GOTHIT.
+	player._pmode = PM_ATTACK;
+	StartPlrHit(player, hitDam, false);
+	EXPECT_EQ(player._pmode, PM_ATTACK);
+	EXPECT_EQ(player.hitAnimCooldown, HitAnimCooldownTicks);
+
+	player._pmode = PM_WALK_SOUTHWARDS;
+	StartPlrHit(player, hitDam, false);
+	EXPECT_EQ(player._pmode, PM_WALK_SOUTHWARDS);
+	EXPECT_EQ(player.hitAnimCooldown, HitAnimCooldownTicks);
+
+	// Knockback's forced hit (forcehit = true) bypasses hitAnimCooldown so knockback still interrupts reliably.
+	player._pmode = PM_ATTACK;
+	StartPlrHit(player, 0, true);
+	EXPECT_EQ(player._pmode, PM_GOTHIT);
+	EXPECT_EQ(player.hitAnimCooldown, HitAnimCooldownTicks);
+
+	// Block and hit cooldowns are independent: active hit cooldown does not suppress PM_BLOCK.
+	player._pmode = PM_STAND;
+	StartPlrBlock(player, Direction::North);
+	EXPECT_EQ(player._pmode, PM_BLOCK);
+	EXPECT_EQ(player.blockAnimCooldown, BlockAnimCooldownTicks);
+	EXPECT_EQ(player.hitAnimCooldown, HitAnimCooldownTicks);
+
+	// Advance 19 game ticks: hit cooldown still has 1 tick left.
+	player._pmode = PM_STAND;
+	for (int tick = 0; tick < HitAnimCooldownTicks - 1; tick++) {
+		ProcessPlayers();
+	}
+	EXPECT_EQ(player.hitAnimCooldown, 1);
+
+	StartPlrHit(player, hitDam, false);
+	EXPECT_EQ(player._pmode, PM_STAND);
+	EXPECT_EQ(player.hitAnimCooldown, 1);
+
+	// Advance 1 more tick (20 total): cooldown expires and next hit enters PM_GOTHIT again.
+	ProcessPlayers();
+	EXPECT_EQ(player.hitAnimCooldown, 0);
+
+	StartPlrHit(player, hitDam, false);
+	EXPECT_EQ(player._pmode, PM_GOTHIT);
+	EXPECT_EQ(player.hitAnimCooldown, HitAnimCooldownTicks);
+}
+
+TEST(Player, BlackDeathDrainPersistsAcrossPackUnpack)
+{
+	Player &player = SetupCooldownTestPlayer();
+	player._pBaseStr = 30;
+	player._pBaseMag = 10;
+	player._pBaseDex = 20;
+	player._pBaseVit = 25;
+	player._pMaxHPBase = 60 << 6;
+	player._pHPBase = 60 << 6;
+	player._pMaxManaBase = 10 << 6;
+	player._pManaBase = 10 << 6;
+	const int drain = 10 << 6;
+	player.blackDeathDrain = drain;
+	CalcPlrInv(player, false);
+	const int expectedMaxHP = player._pMaxHP;
+	ASSERT_EQ(player.blackDeathDrain, drain);
+
+	PlayerPack packed {};
+	PackPlayer(packed, player);
+
+	Player reloaded {};
+	UnPackPlayer(packed, reloaded);
+	EXPECT_EQ(reloaded.blackDeathDrain, drain);
+	EXPECT_EQ(reloaded._pMaxHP, expectedMaxHP);
+	EXPECT_LE(reloaded._pHitPoints, reloaded._pMaxHP);
 }

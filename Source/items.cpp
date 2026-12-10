@@ -2714,8 +2714,11 @@ void CalcPlrLifeMana(Player &player, int vitality, int magic, int life, int mana
 	magic = (magic * playerClassAttributes.itmMana) >> 6;
 	mana += (magic << 6);
 
-	player._pMaxHP = std::clamp(life + player._pMaxHPBase, 1 << 6, 2000 << 6);
-	player._pHitPoints = std::min(life + player._pHPBase, player._pMaxHP);
+	const int unreducedMaxHP = std::clamp(life + player._pMaxHPBase, 1 << 6, 2000 << 6);
+	const int maxDrain = std::min(((unreducedMaxHP >> 6) * 3 / 4) << 6, unreducedMaxHP - (1 << 6));
+	player.blackDeathDrain = std::clamp(player.blackDeathDrain, 0, maxDrain);
+	player._pMaxHP = std::max(1 << 6, unreducedMaxHP - player.blackDeathDrain);
+	player._pHitPoints = std::min(life + player._pHPBase - player.blackDeathDrain, player._pMaxHP);
 
 	if (&player == MyPlayer && player.hasNoLife()) {
 		SetPlayerHitPoints(player, 0);
@@ -2744,6 +2747,30 @@ void CalcPlrBlockFlag(Player &player)
 	player._pBlockFlag = player._pBlockFlag || player.isHoldingItem(ItemType::Shield);
 }
 
+bool IsVersatileSword(const Item &item)
+{
+	if (item.isEmpty() || item._itype != ItemType::Sword)
+		return false;
+	if (item.IDidx < 0 || static_cast<size_t>(item.IDidx) >= AllItemsList.size())
+		return false;
+	const unique_base_item baseItem = AllItemsList[static_cast<size_t>(item.IDidx)].iItemId;
+	return baseItem == UITYPE_CLAYMORE || baseItem == UITYPE_BASTARDSWR;
+}
+
+bool IsWieldingVersatileSwordTwoHanded(const Player &player)
+{
+	const Item &leftHandItem = player.InvBody[INVLOC_HAND_LEFT];
+	const Item &rightHandItem = player.InvBody[INVLOC_HAND_RIGHT];
+	const bool leftUsable = !leftHandItem.isEmpty() && leftHandItem._iStatFlag;
+	const bool rightUsable = !rightHandItem.isEmpty() && rightHandItem._iStatFlag;
+
+	if (leftUsable && IsVersatileSword(leftHandItem))
+		return !rightUsable;
+	if (rightUsable && IsVersatileSword(rightHandItem))
+		return !leftUsable;
+	return false;
+}
+
 PlayerWeaponGraphic GetPlrAnimWeaponId(const Player &player)
 {
 	const Item &leftHandItem = player.InvBody[INVLOC_HAND_LEFT];
@@ -2756,12 +2783,12 @@ PlayerWeaponGraphic GetPlrAnimWeaponId(const Player &player)
 
 	if (!leftHandItem.isEmpty() && leftHandItem._iClass == ICLASS_WEAPON && leftHandUsable) {
 		weaponItemType = leftHandItem._itype;
-		twoHanded = leftHandItem._iLoc == ILOC_TWOHAND;
+		twoHanded = leftHandItem._iLoc == ILOC_TWOHAND || (IsVersatileSword(leftHandItem) && !rightHandUsable);
 	}
 
 	if (!rightHandItem.isEmpty() && rightHandItem._iClass == ICLASS_WEAPON && rightHandUsable) {
 		weaponItemType = rightHandItem._itype;
-		twoHanded = rightHandItem._iLoc == ILOC_TWOHAND;
+		twoHanded = rightHandItem._iLoc == ILOC_TWOHAND || (IsVersatileSword(rightHandItem) && !leftHandUsable);
 	}
 
 	switch (weaponItemType) {
@@ -2909,11 +2936,19 @@ void CalcPlrItemVals(Player &player, bool loadgfx)
 	int minLightDam = 0;
 	int maxLightDam = 0;
 
+	const bool versatileSwordTwoHanded = IsWieldingVersatileSwordTwoHanded(player);
+
 	for (const Item &item : player.InvBody) {
 		if (!item.isEmpty() && item._iStatFlag) {
+			int itemMinDam = item._iMinDam;
+			int itemMaxDam = item._iMaxDam;
+			if (versatileSwordTwoHanded && IsVersatileSword(item)) {
+				itemMinDam = std::max(1, (itemMinDam * 5 + 2) / 4);
+				itemMaxDam = std::max(itemMinDam, (itemMaxDam * 5 + 2) / 4);
+			}
 
-			minDamage += item._iMinDam;
-			maxDamage += item._iMaxDam;
+			minDamage += itemMinDam;
+			maxDamage += itemMaxDam;
 			ac += item._iAC;
 
 			if (IsValidSpell(item._iSpell) && item._iCharges != 0) {

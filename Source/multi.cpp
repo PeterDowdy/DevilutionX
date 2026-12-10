@@ -622,7 +622,13 @@ void InitGameInfo()
 	sgGameInitInfo.bRunInTown = *options.Gameplay.runInTown ? 1 : 0;
 	sgGameInitInfo.bTheoQuest = *options.Gameplay.theoQuest ? 1 : 0;
 	sgGameInitInfo.bCowQuest = *options.Gameplay.cowQuest ? 1 : 0;
-	sgGameInitInfo.bFriendlyFire = *options.Gameplay.friendlyFire ? 1 : 0;
+	if (!*options.Gameplay.friendlyFire)
+		sgGameInitInfo.bFriendlyFire = FriendlyFireOff;
+	else if (*options.Gameplay.friendlyFireAreaOnly)
+		sgGameInitInfo.bFriendlyFire = FriendlyFireAreaOnly;
+	else
+		sgGameInitInfo.bFriendlyFire = FriendlyFireAll;
+	sgGameInitInfo.bAllyPassThroughPenalty = *options.Gameplay.friendlyProjectilePassThroughPenalty ? 1 : 0;
 	sgGameInitInfo.fullQuests = (!gbIsMultiplayer || *options.Gameplay.multiplayerFullQuests) ? 1 : 0;
 	ScoreInitGameInfo(sgGameInitInfo);
 }

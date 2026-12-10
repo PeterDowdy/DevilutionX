@@ -129,20 +129,10 @@ std::string HdTilesetName()
 
 } // namespace
 
-std::expected<void, std::string> LoadLevelSOLData()
+void ApplyLevelSOLDataFixes(dungeon_type type)
 {
-	switch (leveltype) {
-	case DTYPE_TOWN: {
-		const TownAssets &active = GetActiveTownConfigForTileLoad().assets;
-		const TownAssets &tristram = GetTownRegistry().GetTown(TristramTownId).assets;
-		LogVerbose("LoadLevelSOLData (town): {}", active.solPath);
-		RETURN_IF_ERROR(LoadTownAssetWithFallback(
-		    active.solPath, tristram.solPath.c_str(), TownAssets::RetailSol,
-		    [](const char *p) { return LoadIntegralFileInMemWithStatus(p, SOLData); }));
-		break;
-	}
+	switch (type) {
 	case DTYPE_CATHEDRAL:
-		RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("levels\\l1data\\l1.sol", SOLData));
 		// Fix incorrectly marked arched tiles
 		SOLData[9] |= TileProperties::BlockLight | TileProperties::BlockMissile;
 		SOLData[15] |= TileProperties::BlockLight | TileProperties::BlockMissile;
@@ -169,11 +159,7 @@ std::expected<void, std::string> LoadLevelSOLData()
 		// Fix incorrectly marked wall tile
 		SOLData[450] |= TileProperties::BlockLight | TileProperties::BlockMissile;
 		break;
-	case DTYPE_CATACOMBS:
-		RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("levels\\l2data\\l2.sol", SOLData));
-		break;
 	case DTYPE_CAVES:
-		RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("levels\\l3data\\l3.sol", SOLData));
 		// The graphics for tile 48 sub-tile 171 frame 461 are partly incorrect, as they
 		// have a few pixels that should belong to the solid tile 49 instead.
 		// Marks the sub-tile as "BlockMissile" to avoid treating it as a floor during rendering.
@@ -184,19 +170,55 @@ std::expected<void, std::string> LoadLevelSOLData()
 		SOLData[487] |= TileProperties::Solid;
 		break;
 	case DTYPE_HELL:
-		RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("levels\\l4data\\l4.sol", SOLData));
 		SOLData[210] = TileProperties::None; // Tile is incorrectly marked as being solid
+		// HD Hell town warp (L4TWARP) replaces the old solid bone arch with an open chalk ritual circle.
+		// Clear Solid/BlockMissile on the 12 formerly solid 0-based L4TWARP pieces (1-based: 425, 427, 429-434, 437-440).
+		for (const uint16_t piece : { 424, 426, 428, 429, 430, 431, 432, 433, 436, 437, 438, 439 }) {
+			SOLData[piece] = TileProperties::None;
+		}
+		break;
+	case DTYPE_CRYPT:
+		SOLData[142] = TileProperties::None; // Tile is incorrectly marked as being solid
+		break;
+	default:
+		break;
+	}
+}
+
+std::expected<void, std::string> LoadLevelSOLData()
+{
+	switch (leveltype) {
+	case DTYPE_TOWN: {
+		const TownAssets &active = GetActiveTownConfigForTileLoad().assets;
+		const TownAssets &tristram = GetTownRegistry().GetTown(TristramTownId).assets;
+		LogVerbose("LoadLevelSOLData (town): {}", active.solPath);
+		RETURN_IF_ERROR(LoadTownAssetWithFallback(
+		    active.solPath, tristram.solPath.c_str(), TownAssets::RetailSol,
+		    [](const char *p) { return LoadIntegralFileInMemWithStatus(p, SOLData); }));
+		break;
+	}
+	case DTYPE_CATHEDRAL:
+		RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("levels\\l1data\\l1.sol", SOLData));
+		break;
+	case DTYPE_CATACOMBS:
+		RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("levels\\l2data\\l2.sol", SOLData));
+		break;
+	case DTYPE_CAVES:
+		RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("levels\\l3data\\l3.sol", SOLData));
+		break;
+	case DTYPE_HELL:
+		RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("levels\\l4data\\l4.sol", SOLData));
 		break;
 	case DTYPE_NEST:
 		RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("nlevels\\l6data\\l6.sol", SOLData));
 		break;
 	case DTYPE_CRYPT:
 		RETURN_IF_ERROR(LoadIntegralFileInMemWithStatus("nlevels\\l5data\\l5.sol", SOLData));
-		SOLData[142] = TileProperties::None; // Tile is incorrectly marked as being solid
 		break;
 	default:
 		return std::unexpected("LoadLevelSOLData");
 	}
+	ApplyLevelSOLDataFixes(leveltype);
 	return {};
 }
 

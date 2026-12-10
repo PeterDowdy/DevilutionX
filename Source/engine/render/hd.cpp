@@ -35,6 +35,10 @@
 #include <malloc.h>
 #endif
 
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
 #include "engine/render/hd_archive.hpp"
 #include "engine/render/hd_perf.hpp"
 #include "engine/render/hd_sysmem.hpp"
@@ -58,6 +62,7 @@ bool TrackBlend = false;
 uint8_t TrackOutline = 0;            ///< 0 none, 1 HD-alpha outline active (OutlineScope)
 uint8_t TrackOutlineColor = 0;       ///< palette index of the HD-alpha outline colour (OutlineScope)
 bool TrackOutlineSkipShadow = false; ///< exclude pure-black baked shadow pixels from outline mask
+uint8_t TrackFloor = 0;              ///< 1 while DrawFloor draws ground floor tiles (FloorPassScope)
 std::atomic<bool> OffThreadTracking { false };
 
 namespace {
@@ -99,6 +104,10 @@ struct HdImage {
 	bool figure = false;               ///< a monster's, hero's or towner's art (OverEarlierFigure)
 	bool monster = false;              ///< a monster's art (MinBright)
 	bool font = false;                 ///< a font glyph's art ("sprite/fonts/"): graded per draw even through a text-colour TRN
+	bool isTile = false;               ///< a dungeon tile/pillar ("tile/...")
+	bool isProp = false;               ///< a 3D prop ("prop/...")
+	bool hasShadow2 = false;           ///< PNG tEXt "hdextras" contains "shadow2" (baked ground ellipse beneath feet)
+	std::vector<uint8_t> normalRgb;    ///< optional companion normal+roughness map (storedRows*w*3 RGB: R=enc(Nx), G=enc(Ny), B=roughness; 0,0,0 = mask 0)
 	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
 	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: the art (reach) or outlineAlpha is in its block
@@ -574,6 +583,37 @@ bool IsZoomed(const PixelProvenance &p, uint8_t index)
  * view's rectangle (Stale), the effect layers, the queued icons and the draws' notes. While Present composes the frame itself, the live ones
  * (LiveSource); while the main thread already draws the next frame (pipelining, see Present), copies of the frame's own.
  */
+struct RecordedCaster {
+	uint32_t image = 0;
+	float footWx = 0.0f;
+	float footWy = 0.0f;
+	int16_t footSx = 0;
+	int16_t footSy = 0;
+	int16_t left = 0;
+	int16_t top = 0;
+	bool hasShadow2 = false;
+};
+
+/** Per-frame dynamic lighting inputs snapshotted on the main thread before pipelined compose runs. */
+struct DynamicLightSnapshot {
+	float camTx = 0.0f;
+	float camTy = 0.0f;
+	float camCx = 0.0f;
+	float camCy = 0.0f;
+	bool viewTransformValid = false;
+	bool viewIsTown = false;
+	uint32_t viewFrameTick = 0;
+	std::vector<uint8_t> occlusionGrid;
+	int occlusionW = 0;
+	int occlusionH = 0;
+	uint32_t occlusionGeneration = 1;
+	std::vector<uint8_t> dungeonLightGrid;
+	int dungeonLightW = 0;
+	int dungeonLightH = 0;
+	std::vector<DynamicLight> lights;
+	std::vector<RecordedCaster> casters;
+};
+
 struct ComposeSource {
 	PixelProvenance *plane = nullptr; ///< (PrepareRows clears its stale pixels)
 	int pitch = 0;                    ///< PlanePitch
@@ -593,7 +633,8 @@ struct ComposeSource {
 	const std::unordered_map<uint32_t, uint8_t> *blendAlphas = nullptr;
 	const std::unordered_map<uint32_t, DrawOutlineInfo> *drawOutlines = nullptr;
 	const std::unordered_set<uint32_t> *chromaticLocal = nullptr;
-	ZoomCapture *zoom = nullptr; ///< the zoomed view's half-size picture (ZoomLive, or the snapshot's copy)
+	ZoomCapture *zoom = nullptr;                    ///< the zoomed view's half-size picture (ZoomLive, or the snapshot's copy)
+	const DynamicLightSnapshot *dynLight = nullptr; ///< per-frame dynamic lighting inputs (LiveDynLight, or the snapshot's copy)
 
 	/** Stale, for this frame's game view. */
 	[[nodiscard]] bool Stale(const PixelProvenance &p, int x, int y) const
@@ -615,6 +656,8 @@ struct ComposeSource {
 };
 /** What the frame being composed reads: set before its threads start, read-only until they are done. */
 ComposeSource Src;
+/** Main-thread dynamic lighting inputs for the frame currently being drawn. */
+DynamicLightSnapshot LiveDynLight;
 
 std::vector<uint32_t> Frame;
 SDL_Texture *FrameTextures[2] = { nullptr, nullptr };
@@ -719,6 +762,14 @@ inline const uint32_t *Row32(const HdImage &img, int v)
 {
 	const auto r = static_cast<unsigned>(v - img.storedTop);
 	return r < static_cast<unsigned>(img.storedRows) ? &img.px[static_cast<size_t>(r) * img.w] : ClearPixels.data();
+}
+
+/** The HD row ``v`` of the art's compact RGB normal+roughness map, or null if absent or outside stored rows. */
+inline const uint8_t *RowNormal(const HdImage &img, int v)
+{
+	if (img.normalRgb.empty()) return nullptr;
+	const auto r = static_cast<unsigned>(v - img.storedTop);
+	return r < static_cast<unsigned>(img.storedRows) ? &img.normalRgb[static_cast<size_t>(r) * img.w * 3] : nullptr;
 }
 
 /** Where the art's pixel ``i`` (of the whole picture, row by row) is kept; SIZE_MAX when its row was left out (it is clear). */
@@ -1182,6 +1233,61 @@ struct LoadTimer {
 	}
 };
 
+/** Loads an optional companion normal+roughness PNG from ``normal/<file>`` into compact 3-byte/px ``img.normalRgb``. */
+void LoadNormalMap(const std::string &file, HdImage &img)
+{
+	img.normalRgb.clear();
+	if (img.w <= 0 || img.h <= 0 || img.storedRows <= 0) return;
+	if (file.compare(0, 3, "fx/") == 0) return;
+	const bool eligible = file.compare(0, 5, "tile/") == 0 || file.compare(0, 5, "prop/") == 0
+	    || file.compare(0, 7, "sprite/") == 0 || file.compare(0, 5, "held/") == 0 || file.compare(0, 6, "pairs/") == 0;
+	if (!eligible) return;
+
+	SDL_Surface *loaded = nullptr;
+	const std::string normalFile = "normal/" + file;
+	if (LooseFiles) {
+		const std::string loosePath = PackDir + "/" + normalFile;
+		if (FileExists(loosePath)) loaded = LoadPng(loosePath, nullptr);
+	}
+	if (loaded == nullptr) {
+		const Archive *archive = nullptr;
+		Archive::Entry entry;
+		std::vector<uint8_t> bytes;
+		if (ArchiveEntry(normalFile, archive, entry) && archive->Read(entry, bytes)) {
+			if (entry.codec != Archive::Img8) loaded = LoadPng(normalFile, &bytes);
+		}
+	}
+	if (loaded == nullptr) return;
+	SDL_Surface *rgba = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_RGBA32, 0);
+	SDL_FreeSurface(loaded);
+	if (rgba == nullptr) return;
+	if (rgba->w == img.w && rgba->h == img.h) {
+		img.normalRgb.resize(static_cast<size_t>(img.w) * img.storedRows * 3);
+		const auto *src = static_cast<const uint8_t *>(rgba->pixels);
+		for (int r = 0; r < img.storedRows; ++r) {
+			const uint8_t *sRow = src + static_cast<size_t>(img.storedTop + r) * rgba->pitch;
+			uint8_t *dRow = &img.normalRgb[static_cast<size_t>(r) * img.w * 3];
+			for (int x = 0; x < img.w; ++x) {
+				const uint8_t a = sRow[x * 4 + 3];
+				if (a == 0) {
+					dRow[x * 3] = 0;
+					dRow[x * 3 + 1] = 0;
+					dRow[x * 3 + 2] = 0;
+				} else {
+					const uint8_t nx = sRow[x * 4];
+					const uint8_t ny = sRow[x * 4 + 1];
+					dRow[x * 3] = (nx == 0 && ny == 0) ? 1 : nx;
+					dRow[x * 3 + 1] = ny;
+					dRow[x * 3 + 2] = sRow[x * 4 + 2];
+				}
+			}
+		}
+	} else {
+		LogWarn("HD: ignoring normal map {} ({}x{} does not match albedo {}x{})", normalFile, rgba->w, rgba->h, img.w, img.h);
+	}
+	SDL_FreeSurface(rgba);
+}
+
 /**
  * Whether the art marks its baked ground shadow: any pixel pure black of alpha ShadowMarkAlpha (the shadow baker's mark; no unmarked art of
  * the world has one) makes those pixels the shadow and every other opaque pixel the figure (OutlineMask). Font glyphs are never marked.
@@ -1320,9 +1426,10 @@ void FinishLoad(const std::string &file, const std::string &palette, bool keepCl
 	img.outlineAlpha.clear();
 	img.outlineReach.clear();
 	img.propSource.clear();
+	LoadNormalMap(file, img);
 	img.extendCache = {};
 	img.bytes = 0;
-	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.shadowMask.size());
+	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgb.size() + img.shadowMask.size());
 	img.resident = true;
 	++LoadCount;
 }
@@ -1362,6 +1469,7 @@ void InstallPixels(HdImage &dst, HdImage &src)
 	dst.shadowMarked = src.shadowMarked;
 	dst.shadowIndex = src.shadowIndex;
 	dst.shadowMask = std::move(src.shadowMask);
+	dst.normalRgb = std::move(src.normalRgb);
 	dst.hasRef = src.hasRef;
 	dst.townRef = src.townRef;
 	dst.ref = src.ref;
@@ -1393,6 +1501,7 @@ void Unload(HdImage &img)
 	std::vector<uint8_t>().swap(img.outlineAlpha);
 	std::vector<uint8_t>().swap(img.outlineReach);
 	std::vector<uint8_t>().swap(img.propSource);
+	std::vector<uint8_t>().swap(img.normalRgb);
 	std::vector<uint8_t>().swap(img.shadowMask);
 	img.extendCache = {};
 	img.resident = false;
@@ -1632,7 +1741,13 @@ HdImage DescribeImage(const std::string &file, const std::string &palette, int l
 		img.figure = img.figure || held || look || file.rfind(figure, 0) == 0;
 	img.monster = look || file.rfind("sprite/monsters/", 0) == 0;
 	img.font = file.rfind("sprite/fonts/", 0) == 0;
-	if (file.compare(0, 7, "sprite/") == 0 || (held && !LayeredFile(file))) ReadBox(file, img); // (a composed frame's box is its layers')
+	img.isTile = file.rfind("tile/", 0) == 0;
+	img.isProp = file.rfind("prop/", 0) == 0;
+	if (file.compare(0, 7, "sprite/") == 0 || (held && !LayeredFile(file))) {
+		ReadBox(file, img); // (a composed frame's box is its layers')
+		const std::string extras = PackText(file, "hdextras");
+		img.hasShadow2 = extras.find("shadow2") != std::string::npos;
+	}
 	img.lastUse = UseClock.load(std::memory_order_relaxed);
 	return img;
 }
@@ -2045,6 +2160,7 @@ ComposeSource LiveSource()
 	s.drawOutlines = &DrawOutlines;
 	s.chromaticLocal = &ChromaticLocalDraws;
 	s.zoom = &ZoomLive;
+	s.dynLight = &LiveDynLight;
 	return s;
 }
 
@@ -2631,7 +2747,7 @@ void ExtendFootprint()
 		const size_t at = FreeAt(pairs[k], w);
 		const PixelProvenance d = Plane[FreeAt(pairs[k + 1], w)];
 		pixels[at] = d.written;
-		Plane[at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), d.source, d.written, 2, 0, TrackShade, d.light, 0, TrackOutline, TrackSerial };
+		Plane[at] = { Free.image, static_cast<int16_t>(Free.left), static_cast<int16_t>(Free.top), d.source, d.written, 2, 0, TrackShade, d.light, 0, TrackOutline, 0, TrackSerial };
 	}
 }
 
@@ -3768,6 +3884,1380 @@ bool SampleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, SDL
 	return true;
 }
 
+uint32_t FadeLevel(const SDL_Color *live);
+
+// ---------------------------------------------------------------------------
+// 2.5D Normal-Mapped Dynamic Colored Lighting + Tier 1 & Tier 2 Shadows
+// ---------------------------------------------------------------------------
+
+struct ColorSpaceLuts {
+	struct RoughnessEntry {
+		float specPow;
+		float kSpec;
+		float metalMix;
+		float diel;
+		float wWrap0;
+		float invWrap0;
+		float wWrapFig;
+		float invWrapFig;
+	};
+	float srgbToLin[256] {};
+	uint8_t linToSrgb[4096] {};
+	float normalComp[256] {};
+	float sqrtOneMinus[1025] {};
+	RoughnessEntry roughLut[256] {};
+	ColorSpaceLuts()
+	{
+		for (int i = 0; i < 256; ++i) {
+			const float c = static_cast<float>(i) * (1.0f / 255.0f);
+			srgbToLin[i] = c <= 0.04045f ? c * (1.0f / 12.92f) : std::pow((c + 0.055f) * (1.0f / 1.055f), 2.4f);
+			normalComp[i] = static_cast<float>(i) * (2.0f / 255.0f) - 1.0f;
+			const float sm = 1.0f - c;
+			const float s2 = sm * sm;
+			const float metalMix = sm * std::sqrt(sm);
+			const float w0 = 0.12f * c;
+			const float wf = 0.22f + w0;
+			roughLut[i] = {
+				6.0f + 90.0f * s2,
+				0.85f * s2,
+				metalMix,
+				0.04f * (1.0f - metalMix),
+				w0,
+				1.0f / (1.0f + w0),
+				wf,
+				1.0f / (1.0f + wf),
+			};
+		}
+		for (int i = 0; i <= 1024; ++i) {
+			sqrtOneMinus[i] = std::sqrt(std::max(0.0f, 1.0f - static_cast<float>(i) * (1.0f / 1024.0f)));
+		}
+		for (int i = 0; i < 4096; ++i) {
+			const float c = static_cast<float>(i) * (1.0f / 4095.0f);
+			const float s = c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+			linToSrgb[i] = static_cast<uint8_t>(std::clamp(static_cast<int>(s * 255.0f + 0.5f), 0, 255));
+		}
+	}
+};
+
+const ColorSpaceLuts &GetColorLuts()
+{
+	static const ColorSpaceLuts luts;
+	return luts;
+}
+
+// Fast Schlick spherical-Gaussian approximation of pow(x, p) for specular highlights (zero transcendentals).
+inline float FastSpecPow(float x, float p)
+{
+	return x / (p - p * x + x);
+}
+
+struct PendingCasterScope {
+	bool active = false;
+	float footWx = 0.0f;
+	float footWy = 0.0f;
+	int16_t footSx = 0;
+	int16_t footSy = 0;
+};
+PendingCasterScope ActiveCasterScope;
+
+constexpr int VisSub = 2; ///< 2x sub-tile resolution (0.5 tile cells)
+struct VisGrid {
+	int ox = 0; ///< world tile origin X
+	int oy = 0; ///< world tile origin Y
+	int gw = 0; ///< width in sub-tile cells
+	int gh = 0; ///< height in sub-tile cells
+	std::vector<uint8_t> vis;
+};
+std::unordered_map<uint64_t, VisGrid> StaticVisCache;
+uint32_t StaticVisCacheGen = 0;
+
+struct PreparedLight {
+	DynamicLight l;
+	const VisGrid *visGrid = nullptr;
+	int shadowLayer = -1; ///< index into ShadowLayers, or -1 if none
+};
+std::vector<PreparedLight> FrameLights;
+std::deque<VisGrid> DynamicVisGrids;
+size_t DynamicVisGridCount = 0;
+std::vector<uint8_t> VisRawScratch;
+std::vector<uint8_t> VisSolidScratch;
+std::vector<uint8_t> VisTmpScratch;
+
+constexpr int LightBinShift = 4; ///< 16x16 1x-screen-pixel bins
+constexpr int MaxLightsPerBin = 8;
+struct LightBin {
+	uint8_t count = 0;
+	uint8_t idx[MaxLightsPerBin] {};
+};
+std::vector<LightBin> LightBins;
+int LightBinW = 0;
+int LightBinH = 0;
+
+constexpr int MaxShadowLayers = 4;
+constexpr int ShadowScale = 2; ///< 2x original resolution for Tier 1 sprite ground shadows
+struct ShadowLayer {
+	int lightIndex = -1;
+	int minX = 0, minY = 0, maxX = -1, maxY = -1;
+	int prevMinX = 0, prevMinY = 0, prevMaxX = -1, prevMaxY = -1;
+	std::vector<uint8_t> map;
+};
+std::array<ShadowLayer, MaxShadowLayers> ShadowLayers;
+std::vector<uint8_t> ShadowBlurTmp;
+int ShadowLayerCount = 0;
+int ShadowW = 0;
+int ShadowH = 0;
+
+bool DynamicLightingActive = false;
+float FrameFadeFactor = 1.0f;
+
+bool IsTileSolidAt(const uint8_t *solidGrid, int width, int height, int tx, int ty)
+{
+	if (solidGrid == nullptr || tx < 0 || ty < 0 || tx >= width || ty >= height) return true;
+	return solidGrid[static_cast<size_t>(ty) * width + tx] != 0;
+}
+
+/** True when (tx, ty) is an isolated freestanding pillar (solid tile with all 4 cardinal neighbors open). */
+bool IsFreestandingPillarAt(const uint8_t *solidGrid, int width, int height, int tx, int ty)
+{
+	if (!IsTileSolidAt(solidGrid, width, height, tx, ty)) return false;
+	return !IsTileSolidAt(solidGrid, width, height, tx - 1, ty)
+	    && !IsTileSolidAt(solidGrid, width, height, tx + 1, ty)
+	    && !IsTileSolidAt(solidGrid, width, height, tx, ty - 1)
+	    && !IsTileSolidAt(solidGrid, width, height, tx, ty + 1);
+}
+
+/** 2D ray-vs-AABB intersection for shrinking freestanding pillar blockers to their inner pedestal core. */
+bool SegmentIntersectsBox(float x0, float y0, float x1, float y1, float minX, float minY, float maxX, float maxY)
+{
+	const float dx = x1 - x0;
+	const float dy = y1 - y0;
+	float tMin = 0.0f;
+	float tMax = 1.0f;
+	if (std::abs(dx) < 1e-6f) {
+		if (x0 < minX || x0 > maxX) return false;
+	} else {
+		float t1 = (minX - x0) / dx;
+		float t2 = (maxX - x0) / dx;
+		if (t1 > t2) std::swap(t1, t2);
+		tMin = std::max(tMin, t1);
+		tMax = std::min(tMax, t2);
+		if (tMin > tMax) return false;
+	}
+	if (std::abs(dy) < 1e-6f) {
+		if (y0 < minY || y0 > maxY) return false;
+	} else {
+		float t1 = (minY - y0) / dy;
+		float t2 = (maxY - y0) / dy;
+		if (t1 > t2) std::swap(t1, t2);
+		tMin = std::max(tMin, t1);
+		tMax = std::min(tMax, t2);
+		if (tMin > tMax) return false;
+	}
+	return tMax >= tMin && tMin <= 1.0f && tMax >= 0.0f;
+}
+
+float TraceWallVisibilityDDAImpl(const uint8_t *solidGrid, int width, int height, float x0, float y0, float x1, float y1)
+{
+	if (solidGrid == nullptr || width <= 0 || height <= 0) return 1.0f;
+	int ix = static_cast<int>(std::floor(x0));
+	int iy = static_cast<int>(std::floor(y0));
+	const int tx = static_cast<int>(std::floor(x1));
+	const int ty = static_cast<int>(std::floor(y1));
+	if (ix == tx && iy == ty) return 1.0f;
+
+	const float dx = x1 - x0;
+	const float dy = y1 - y0;
+	const int stepX = dx > 0.0f ? 1 : -1;
+	const int stepY = dy > 0.0f ? 1 : -1;
+	const float tDeltaX = std::abs(dx) > 1e-6f ? std::abs(1.0f / dx) : 1e30f;
+	const float tDeltaY = std::abs(dy) > 1e-6f ? std::abs(1.0f / dy) : 1e30f;
+	float tMaxX = std::abs(dx) > 1e-6f ? ((dx > 0.0f ? (std::floor(x0) + 1.0f - x0) : (x0 - std::floor(x0))) * tDeltaX) : 1e30f;
+	float tMaxY = std::abs(dy) > 1e-6f ? ((dy > 0.0f ? (std::floor(y0) + 1.0f - y0) : (y0 - std::floor(y0))) * tDeltaY) : 1e30f;
+
+	for (int step = 0; step < 64 && (ix != tx || iy != ty); ++step) {
+		if (std::abs(tMaxX - tMaxY) < 1e-4f) {
+			// Prevent diagonal light leak between two touching solid wall corners
+			if (IsTileSolidAt(solidGrid, width, height, ix + stepX, iy) && IsTileSolidAt(solidGrid, width, height, ix, iy + stepY))
+				return 0.0f;
+		}
+		if (tMaxX < tMaxY) {
+			ix += stepX;
+			tMaxX += tDeltaX;
+		} else {
+			iy += stepY;
+			tMaxY += tDeltaY;
+		}
+		if (ix == tx && iy == ty) return 1.0f; // allow corridor-facing surface of destination tile to be lit
+		if (IsTileSolidAt(solidGrid, width, height, ix, iy)) {
+			// Freestanding pillars only block light in their inner stone pedestal core (0.56 x 0.56) so their cobblestone floor skirt stays cleanly lit
+			if (IsFreestandingPillarAt(solidGrid, width, height, ix, iy)) {
+				constexpr float Pad = 0.22f;
+				if (!SegmentIntersectsBox(x0, y0, x1, y1, ix + Pad, iy + Pad, ix + 1.0f - Pad, iy + 1.0f - Pad))
+					continue;
+			}
+			return 0.0f;
+		}
+	}
+	return 1.0f;
+}
+
+void BuildVisGrid(const DynamicLightSnapshot &dl, const DynamicLight &light, VisGrid &out, int clipMinTx = 0, int clipMaxTx = 0, int clipMinTy = 0, int clipMaxTy = 0, bool useClip = false)
+{
+	const uint8_t *occ = dl.occlusionGrid.data();
+	const int occW = dl.occlusionW;
+	const int occH = dl.occlusionH;
+	const int rTiles = std::clamp(static_cast<int>(std::ceil(light.radius)) + 1, 2, 16);
+	int minTx = static_cast<int>(std::floor(light.wx)) - rTiles;
+	int maxTx = static_cast<int>(std::floor(light.wx)) + rTiles;
+	int minTy = static_cast<int>(std::floor(light.wy)) - rTiles;
+	int maxTy = static_cast<int>(std::floor(light.wy)) + rTiles;
+	if (useClip) {
+		minTx = std::max(minTx, clipMinTx);
+		maxTx = std::min(maxTx, clipMaxTx);
+		minTy = std::max(minTy, clipMinTy);
+		maxTy = std::min(maxTy, clipMaxTy);
+		if (minTx >= maxTx || minTy >= maxTy) {
+			out.ox = minTx;
+			out.oy = minTy;
+			out.gw = 0;
+			out.gh = 0;
+			out.vis.clear();
+			return;
+		}
+	}
+	out.ox = minTx;
+	out.oy = minTy;
+	out.gw = (maxTx - minTx) * VisSub + 1;
+	out.gh = (maxTy - minTy) * VisSub + 1;
+	const size_t total = static_cast<size_t>(out.gw) * out.gh;
+	VisRawScratch.assign(total, 0);
+	VisSolidScratch.resize(total);
+	VisTmpScratch.resize(total);
+	out.vis.resize(total);
+
+	const float maxR2 = (light.radius + 1.5f) * (light.radius + 1.5f);
+	constexpr float InvSub = 1.0f / VisSub;
+
+	// Fast 1-tap DDA + 3x3 separable [1, 2, 1]/4 tent blur over open cells (~0.5-tile soft penumbra at 5x lower DDA cost)
+	for (int gy = 0; gy < out.gh; ++gy) {
+		const float cy = out.oy + (gy + 0.5f) * InvSub;
+		const float dy = cy - light.wy;
+		const float dy2 = dy * dy;
+		const int ty = static_cast<int>(std::floor(cy));
+		const size_t rowBase = static_cast<size_t>(gy) * out.gw;
+		for (int gx = 0; gx < out.gw; ++gx) {
+			const float cx = out.ox + (gx + 0.5f) * InvSub;
+			const float dx = cx - light.wx;
+			const int tx = static_cast<int>(std::floor(cx));
+			const bool solid = IsTileSolidAt(occ, occW, occH, tx, ty)
+			    && !IsFreestandingPillarAt(occ, occW, occH, tx, ty);
+			VisSolidScratch[rowBase + gx] = solid ? 1 : 0;
+			if (dx * dx + dy2 > maxR2) continue;
+			VisRawScratch[rowBase + gx] = TraceWallVisibilityDDAImpl(occ, occW, occH, light.wx, light.wy, cx, cy) > 0.5f ? 255 : 0;
+		}
+	}
+
+	auto divWsum = [](int acc, int wsum) -> uint8_t {
+		if (wsum == 4) return static_cast<uint8_t>(acc >> 2);
+		if (wsum == 2) return static_cast<uint8_t>(acc >> 1);
+		return static_cast<uint8_t>((acc * 341 + 512) >> 10); // wsum == 3
+	};
+
+	// Single 3x3 separable [1, 2, 1]/4 soft-penumbra blur over open cells only (solid-behind-wall cells stay strictly 0 -> zero wall bleed!)
+	const uint8_t *raw = VisRawScratch.data();
+	const uint8_t *solidCell = VisSolidScratch.data();
+	uint8_t *tmp = VisTmpScratch.data();
+	uint8_t *dst = out.vis.data();
+	for (int gy = 0; gy < out.gh; ++gy) {
+		const size_t rowBase = static_cast<size_t>(gy) * out.gw;
+		for (int gx = 0; gx < out.gw; ++gx) {
+			const size_t idx = rowBase + gx;
+			if (solidCell[idx] != 0) {
+				tmp[idx] = raw[idx];
+				continue;
+			}
+			int acc = raw[idx] * 2;
+			int wsum = 2;
+			if (gx > 0 && solidCell[idx - 1] == 0) {
+				acc += raw[idx - 1];
+				wsum += 1;
+			}
+			if (gx + 1 < out.gw && solidCell[idx + 1] == 0) {
+				acc += raw[idx + 1];
+				wsum += 1;
+			}
+			tmp[idx] = divWsum(acc, wsum);
+		}
+	}
+	for (int gy = 0; gy < out.gh; ++gy) {
+		const size_t rowBase = static_cast<size_t>(gy) * out.gw;
+		for (int gx = 0; gx < out.gw; ++gx) {
+			const size_t idx = rowBase + gx;
+			if (solidCell[idx] != 0) {
+				dst[idx] = tmp[idx];
+				continue;
+			}
+			int acc = tmp[idx] * 2;
+			int wsum = 2;
+			if (gy > 0 && solidCell[idx - out.gw] == 0) {
+				acc += tmp[idx - out.gw];
+				wsum += 1;
+			}
+			if (gy + 1 < out.gh && solidCell[idx + out.gw] == 0) {
+				acc += tmp[idx + out.gw];
+				wsum += 1;
+			}
+			dst[idx] = divWsum(acc, wsum);
+		}
+	}
+}
+
+inline float SampleVisGrid(const VisGrid *grid, float tx, float ty)
+{
+	if (grid == nullptr || grid->vis.empty()) return 1.0f;
+	const float fx = (tx - grid->ox) * VisSub - 0.5f;
+	const float fy = (ty - grid->oy) * VisSub - 0.5f;
+	if (fx < 0.0f || fy < 0.0f) return 0.0f;
+	const int x0 = static_cast<int>(fx);
+	const int y0 = static_cast<int>(fy);
+	if (x0 + 1 >= grid->gw || y0 + 1 >= grid->gh) return 0.0f;
+	const float u = fx - x0;
+	const float v = fy - y0;
+	const size_t r0 = static_cast<size_t>(y0) * grid->gw + x0;
+	const size_t r1 = r0 + grid->gw;
+	const uint8_t *vis = grid->vis.data();
+	const float c00 = vis[r0];
+	const float c10 = vis[r0 + 1];
+	const float c01 = vis[r1];
+	const float c11 = vis[r1 + 1];
+	const float top = c00 + (c10 - c00) * u;
+	const float bot = c01 + (c11 - c01) * u;
+	return (top + (bot - top) * v) * (1.0f / 255.0f);
+}
+
+inline float SampleDLightBilinear(const DynamicLightSnapshot &dl, float tx, float ty)
+{
+	if (dl.dungeonLightGrid.empty() || dl.dungeonLightW <= 0 || dl.dungeonLightH <= 0) return 0.0f;
+	const float fx = tx - 0.5f;
+	const float fy = ty - 0.5f;
+	if (fx >= 0.0f && fy >= 0.0f) {
+		const int x0 = static_cast<int>(fx);
+		const int y0 = static_cast<int>(fy);
+		if (x0 + 1 < dl.dungeonLightW && y0 + 1 < dl.dungeonLightH) {
+			const float u = fx - x0;
+			const float v = fy - y0;
+			const size_t r0 = static_cast<size_t>(y0) * dl.dungeonLightW + x0;
+			const size_t r1 = r0 + dl.dungeonLightW;
+			const uint8_t *g = dl.dungeonLightGrid.data();
+			const float c00 = g[r0];
+			const float c10 = g[r0 + 1];
+			const float c01 = g[r1];
+			const float c11 = g[r1 + 1];
+			const float top = c00 + (c10 - c00) * u;
+			const float bot = c01 + (c11 - c01) * u;
+			return top + (bot - top) * v;
+		}
+	}
+	const int x0 = static_cast<int>(std::floor(fx));
+	const int y0 = static_cast<int>(std::floor(fy));
+	const float u = fx - x0;
+	const float v = fy - y0;
+	auto at = [&](int x, int y) -> float {
+		if (x < 0 || y < 0 || x >= dl.dungeonLightW || y >= dl.dungeonLightH) return 15.0f;
+		return static_cast<float>(dl.dungeonLightGrid[static_cast<size_t>(y) * dl.dungeonLightW + x]);
+	};
+	const float c00 = at(x0, y0);
+	const float c10 = at(x0 + 1, y0);
+	const float c01 = at(x0, y0 + 1);
+	const float c11 = at(x0 + 1, y0 + 1);
+	const float top = c00 + (c10 - c00) * u;
+	const float bot = c01 + (c11 - c01) * u;
+	return top + (bot - top) * v;
+}
+
+void ProjectShadowPointImpl(float fx, float fy, float lx, float ly, float lz, float h, float &dsx, float &dsy)
+{
+	const float denom = std::max(lz, 0.65f);
+	float dtx = (fx - lx) / denom;
+	float dty = (fy - ly) / denom;
+	const float len = std::sqrt(dtx * dtx + dty * dty);
+	if (len > 1.8f) {
+		const float s = 1.8f / len;
+		dtx *= s;
+		dty *= s;
+	}
+	dtx *= h;
+	dty *= h;
+	dsx = (dtx - dty) * 32.0f;
+	dsy = (dtx + dty) * 16.0f;
+}
+
+void PrepareTier1Shadows(const DynamicLightSnapshot &dl, int palW, int palH)
+{
+	ShadowLayerCount = 0;
+	const int newW = palW * ShadowScale;
+	const int newH = palH * ShadowScale;
+	const bool sizeChanged = (newW != ShadowW || newH != ShadowH);
+	ShadowW = newW;
+	ShadowH = newH;
+	if (dl.casters.empty() || FrameLights.empty()) return;
+
+	const size_t mapBytes = static_cast<size_t>(ShadowW) * ShadowH;
+	auto getOrAllocLayer = [&](int lightIdx) -> int {
+		if (FrameLights[lightIdx].shadowLayer >= 0) return FrameLights[lightIdx].shadowLayer;
+		if (ShadowLayerCount >= MaxShadowLayers) return -1;
+		const int li = ShadowLayerCount++;
+		ShadowLayer &layer = ShadowLayers[li];
+		layer.lightIndex = lightIdx;
+		layer.minX = ShadowW;
+		layer.minY = ShadowH;
+		layer.maxX = -1;
+		layer.maxY = -1;
+		if (sizeChanged || layer.map.size() != mapBytes) {
+			layer.map.assign(mapBytes, 255);
+		} else if (layer.prevMaxX >= layer.prevMinX && layer.prevMaxY >= layer.prevMinY) {
+			const int cx0 = std::max(0, layer.prevMinX - 2);
+			const int cy0 = std::max(0, layer.prevMinY - 2);
+			const int cx1 = std::min(ShadowW - 1, layer.prevMaxX + 2);
+			const int cy1 = std::min(ShadowH - 1, layer.prevMaxY + 2);
+			const size_t rowBytes = static_cast<size_t>(cx1 - cx0 + 1);
+			for (int y = cy0; y <= cy1; ++y)
+				std::memset(&layer.map[static_cast<size_t>(y) * ShadowW + cx0], 255, rowBytes);
+		}
+		layer.prevMinX = ShadowW;
+		layer.prevMinY = ShadowH;
+		layer.prevMaxX = -1;
+		layer.prevMaxY = -1;
+		FrameLights[lightIdx].shadowLayer = li;
+		return li;
+	};
+
+	for (const RecordedCaster &c : dl.casters) {
+		if (c.image == 0 || c.image >= Images.size()) continue;
+		const HdImage &img = Images[c.image];
+		if (!img.resident || img.w <= 0 || img.h <= 0 || img.loW <= 0 || img.loH <= 0) continue;
+
+		// Select top 1-2 dominant shadow-casting lights for this caster
+		int bestIdx[2] = { -1, -1 };
+		float bestScore[2] = { 0.08f, 0.08f };
+		for (int li = 0; li < static_cast<int>(FrameLights.size()); ++li) {
+			const PreparedLight &pl = FrameLights[li];
+			if ((pl.l.flags & LightFlagSpriteShadow) == 0) continue;
+			const float dx = pl.l.wx - c.footWx;
+			const float dy = pl.l.wy - c.footWy;
+			const float dz = pl.l.wz;
+			const float d2 = dx * dx + dy * dy + dz * dz;
+			const float r2 = pl.l.radius * pl.l.radius;
+			if (d2 >= r2) continue;
+			const float u = 1.0f - d2 / r2;
+			const float atten = (u * u) / (1.0f + 0.35f * d2);
+			const float vis = SampleVisGrid(pl.visGrid, c.footWx, c.footWy);
+			const float score = pl.l.intensity * atten * vis;
+			if (score > bestScore[0]) {
+				bestScore[1] = bestScore[0];
+				bestIdx[1] = bestIdx[0];
+				bestScore[0] = score;
+				bestIdx[0] = li;
+			} else if (score > bestScore[1]) {
+				bestScore[1] = score;
+				bestIdx[1] = li;
+			}
+		}
+
+		const bool indexed = !img.idx.empty();
+		const int step = std::max(1, Scale / ShadowScale);
+		const float invScaleW = static_cast<float>(img.loW) / static_cast<float>(img.w);
+		const float invScaleH = static_cast<float>(img.loH) / static_cast<float>(img.h);
+		const float stepX2 = invScaleW * ShadowScale;
+
+		for (int k = 0; k < 2; ++k) {
+			if (bestIdx[k] < 0) continue;
+			const int layerIdx = getOrAllocLayer(bestIdx[k]);
+			if (layerIdx < 0) continue;
+			ShadowLayer &layer = ShadowLayers[layerIdx];
+			const DynamicLight &light = FrameLights[bestIdx[k]].l;
+			const float baseStrength = std::clamp(bestScore[k] * 0.72f, 0.18f, 0.68f);
+
+			// Hoist shadow projection direction (constant for all rows of this caster)
+			const float denom = std::max(light.wz, 0.65f);
+			float dtx = (c.footWx - light.wx) / denom;
+			float dty = (c.footWy - light.wy) / denom;
+			const float len2 = dtx * dtx + dty * dty;
+			if (len2 > 1.8f * 1.8f) {
+				const float s = 1.8f / std::sqrt(len2);
+				dtx *= s;
+				dty *= s;
+			}
+			const float dirSx = (dtx - dty) * 32.0f;
+			const float dirSy = (dtx + dty) * 16.0f;
+
+			const int vStart = std::max(0, img.storedTop);
+			const int vEnd = std::min(img.h, img.storedTop + img.storedRows);
+			for (int v = vStart; v < vEnd; v += step) {
+				const float sy1 = c.top + v * invScaleH;
+				const float h = std::max(0.0f, (c.footSy - sy1) * (1.0f / 32.0f));
+				if (h <= 0.0f && sy1 > c.footSy + 6.0f) continue;
+				const float dsx = dirSx * h;
+				const float dsy = dirSy * h;
+				const int ty2 = static_cast<int>((c.footSy + dsy) * ShadowScale);
+				if (ty2 < 0 || ty2 >= ShadowH) continue;
+
+				const float baseTx2 = (c.left + dsx) * ShadowScale;
+				int uStart = 0;
+				int uEnd = img.w;
+				if (baseTx2 < 0.0f) {
+					uStart = static_cast<int>(std::ceil(-baseTx2 / stepX2));
+					uStart = ((uStart + step - 1) / step) * step;
+				}
+				if (baseTx2 + static_cast<float>(uEnd - 1) * stepX2 >= static_cast<float>(ShadowW)) {
+					uEnd = std::min(uEnd, static_cast<int>(std::floor((static_cast<float>(ShadowW) - baseTx2) / stepX2)) + 1);
+				}
+				if (uStart >= uEnd) continue;
+
+				const float tipFade = std::clamp(1.0f - h * 0.28f, 0.25f, 1.0f);
+				const uint8_t sVal = static_cast<uint8_t>(std::clamp(1.0f - baseStrength * tipFade, 0.25f, 1.0f) * 255.0f);
+				const uint8_t *indices = indexed ? Row8(img, v) : nullptr;
+				const uint32_t *row32 = indexed ? nullptr : Row32(img, v);
+				uint8_t *dstRow = &layer.map[static_cast<size_t>(ty2) * ShadowW];
+				int rowMinX = ShadowW;
+				int rowMaxX = -1;
+				for (int u = uStart; u < uEnd; u += step) {
+					const uint32_t px = indexed ? img.colours[indices[u]] : row32[u];
+					if ((px >> 24) < 180) continue; // exclude baked shadow2 soft ellipse (alpha <= 165)
+					const int tx2 = static_cast<int>(baseTx2 + u * stepX2);
+					if (tx2 >= 0 && tx2 < ShadowW) {
+						if (sVal < dstRow[tx2]) dstRow[tx2] = sVal;
+						if (tx2 + 1 < ShadowW && sVal < dstRow[tx2 + 1]) dstRow[tx2 + 1] = sVal;
+						if (tx2 < rowMinX) rowMinX = tx2;
+						const int txEnd = tx2 + 1 < ShadowW ? tx2 + 1 : ShadowW - 1;
+						if (txEnd > rowMaxX) rowMaxX = txEnd;
+					}
+				}
+				if (rowMaxX >= rowMinX) {
+					if (rowMinX < layer.minX) layer.minX = rowMinX;
+					if (rowMaxX > layer.maxX) layer.maxX = rowMaxX;
+					if (ty2 < layer.minY) layer.minY = ty2;
+					if (ty2 > layer.maxY) layer.maxY = ty2;
+				}
+			}
+
+			// Tight contact AO ellipse right under the caster's feet (r ~ 0.22 tiles = 14x7 orig px -> 28x14 at 2x)
+			const int fx2 = c.footSx * ShadowScale;
+			const int fy2 = c.footSy * ShadowScale;
+			constexpr int AoRx = 14;
+			constexpr int AoRy = 7;
+			if (fx2 + AoRx >= 0 && fx2 - AoRx < ShadowW && fy2 + AoRy >= 0 && fy2 - AoRy < ShadowH) {
+				for (int dy = -AoRy; dy <= AoRy; ++dy) {
+					const int py = fy2 + dy;
+					if (py < 0 || py >= ShadowH) continue;
+					const float ny = static_cast<float>(dy) * (1.0f / AoRy);
+					const float ny2 = ny * ny;
+					uint8_t *dstRow = &layer.map[static_cast<size_t>(py) * ShadowW];
+					const int dx0 = std::max(-AoRx, -fx2);
+					const int dx1 = std::min(AoRx, ShadowW - 1 - fx2);
+					for (int dx = dx0; dx <= dx1; ++dx) {
+						const float nx = static_cast<float>(dx) * (1.0f / AoRx);
+						const float r2 = nx * nx + ny2;
+						if (r2 >= 1.0f) continue;
+						const float ao = 1.0f - (1.0f - r2) * 0.42f;
+						const uint8_t aoByte = static_cast<uint8_t>(std::clamp(ao, 0.45f, 1.0f) * 255.0f);
+						const int px = fx2 + dx;
+						if (aoByte < dstRow[px]) dstRow[px] = aoByte;
+					}
+				}
+				layer.minX = std::min(layer.minX, std::max(0, fx2 - AoRx));
+				layer.maxX = std::max(layer.maxX, std::min(ShadowW - 1, fx2 + AoRx));
+				layer.minY = std::min(layer.minY, std::max(0, fy2 - AoRy));
+				layer.maxY = std::max(layer.maxY, std::min(ShadowH - 1, fy2 + AoRy));
+			}
+		}
+	}
+
+	// Fast 1-tap separable [1, 2, 1]/4 penumbra blur over each layer's dirty bbox
+	for (int li = 0; li < ShadowLayerCount; ++li) {
+		ShadowLayer &layer = ShadowLayers[li];
+		if (layer.maxX < layer.minX || layer.maxY < layer.minY) continue;
+		layer.prevMinX = layer.minX;
+		layer.prevMinY = layer.minY;
+		layer.prevMaxX = layer.maxX;
+		layer.prevMaxY = layer.maxY;
+		const int x0 = std::max(1, layer.minX - 1);
+		const int y0 = std::max(1, layer.minY - 1);
+		const int x1 = std::min(ShadowW - 2, layer.maxX + 1);
+		const int y1 = std::min(ShadowH - 2, layer.maxY + 1);
+		const int bw = x1 - x0 + 1;
+		const int bh = y1 - y0 + 1;
+		if (bw <= 0 || bh <= 0) continue;
+		ShadowBlurTmp.resize(static_cast<size_t>(bw) * bh);
+		uint8_t *tmp = ShadowBlurTmp.data();
+		for (int y = y0; y <= y1; ++y) {
+			const uint8_t *src = &layer.map[static_cast<size_t>(y) * ShadowW];
+			uint8_t *dst = &tmp[static_cast<size_t>(y - y0) * bw];
+			for (int x = x0; x <= x1; ++x)
+				dst[x - x0] = static_cast<uint8_t>((src[x - 1] + src[x] * 2 + src[x + 1]) >> 2);
+		}
+		for (int y = y0 + 1; y < y1; ++y) {
+			const uint8_t *r0 = &tmp[static_cast<size_t>(y - 1 - y0) * bw];
+			const uint8_t *r1 = &tmp[static_cast<size_t>(y - y0) * bw];
+			const uint8_t *r2 = &tmp[static_cast<size_t>(y + 1 - y0) * bw];
+			uint8_t *dst = &layer.map[static_cast<size_t>(y) * ShadowW];
+			for (int x = x0; x <= x1; ++x) {
+				const int bx = x - x0;
+				dst[x] = static_cast<uint8_t>((r0[bx] + r1[bx] * 2 + r2[bx]) >> 2);
+			}
+		}
+	}
+}
+
+void PrepareDynamicLighting(SDL_Surface *pal)
+{
+	DynamicLightingActive = false;
+	FrameLights.clear();
+	DynamicVisGridCount = 0;
+	ShadowLayerCount = 0;
+
+	if (Src.dynLight == nullptr) return;
+	const DynamicLightSnapshot &dl = *Src.dynLight;
+	if (!dl.viewTransformValid || dl.viewIsTown || dl.lights.empty())
+		return;
+
+	if (dl.occlusionGeneration != StaticVisCacheGen) {
+		StaticVisCache.clear();
+		StaticVisCacheGen = dl.occlusionGeneration;
+	}
+
+	FrameFadeFactor = static_cast<float>(FadeLevel(pal->format->palette->colors)) * (1.0f / 256.0f);
+	if (FrameFadeFactor <= 0.001f) return;
+
+	const int w = pal->w;
+	const int h = pal->h;
+	LightBinW = (w + (1 << LightBinShift) - 1) >> LightBinShift;
+	LightBinH = (h + (1 << LightBinShift) - 1) >> LightBinShift;
+	LightBins.assign(static_cast<size_t>(LightBinW) * LightBinH, LightBin {});
+
+	// Compute visible viewport world-tile bounding box (with margin for tall walls/pillars & blur) for clipping dynamic light VisGrids
+	const float vx0 = static_cast<float>(std::max(0, Src.viewX0));
+	const float vx1 = static_cast<float>(std::min(w, Src.viewX1));
+	const float vy0 = static_cast<float>(std::max(0, Src.viewY0));
+	const float vy1 = static_cast<float>(std::min(h, Src.viewY1));
+	auto screenToTx = [&](float sx, float sy) {
+		return dl.camTx + (sx - dl.camCx) * (1.0f / 64.0f) + (sy - dl.camCy) * (1.0f / 32.0f);
+	};
+	auto screenToTy = [&](float sx, float sy) {
+		return dl.camTy - (sx - dl.camCx) * (1.0f / 64.0f) + (sy - dl.camCy) * (1.0f / 32.0f);
+	};
+	const float cTx0 = screenToTx(vx0, vy0);
+	const float cTx1 = screenToTx(vx1, vy0);
+	const float cTx2 = screenToTx(vx0, vy1);
+	const float cTx3 = screenToTx(vx1, vy1);
+	const float cTy0 = screenToTy(vx0, vy0);
+	const float cTy1 = screenToTy(vx1, vy0);
+	const float cTy2 = screenToTy(vx0, vy1);
+	const float cTy3 = screenToTy(vx1, vy1);
+	const int clipMinTx = static_cast<int>(std::floor(std::min({ cTx0, cTx1, cTx2, cTx3 }))) - 3;
+	const int clipMaxTx = static_cast<int>(std::ceil(std::max({ cTx0, cTx1, cTx2, cTx3 }))) + 4;
+	const int clipMinTy = static_cast<int>(std::floor(std::min({ cTy0, cTy1, cTy2, cTy3 }))) - 3;
+	const int clipMaxTy = static_cast<int>(std::ceil(std::max({ cTy0, cTy1, cTy2, cTy3 }))) + 4;
+
+	const float t = static_cast<float>(dl.viewFrameTick) * 0.18f;
+	for (const DynamicLight &src : dl.lights) {
+		if (src.radius <= 0.1f || src.intensity <= 0.001f) continue;
+		PreparedLight pl;
+		pl.l = src;
+		if ((pl.l.flags & LightFlagFlicker) != 0) {
+			const float phase = static_cast<float>(pl.l.id * 2654435761U & 0xFFFFU) * (6.283185f / 65536.0f);
+			const float wave = 0.65f * std::sin(t * 1.13f + phase) + 0.35f * std::sin(t * 2.71f + phase * 1.7f);
+			pl.l.intensity *= (1.0f + 0.07f * wave);
+		}
+		// Screen-space bounding box of this light in 1x pixels
+		const float lsx = dl.camCx + (pl.l.wx - dl.camTx) * 32.0f - (pl.l.wy - dl.camTy) * 32.0f;
+		const float lsy = dl.camCy + (pl.l.wx - dl.camTx) * 16.0f + (pl.l.wy - dl.camTy) * 16.0f;
+		const float radPxX = pl.l.radius * 36.0f + 48.0f;
+		const float radPxY = pl.l.radius * 22.0f + 128.0f; // extra headroom above for tall walls/pillars
+		const int bx0 = std::clamp(static_cast<int>(std::floor(lsx - radPxX)) >> LightBinShift, 0, LightBinW - 1);
+		const int bx1 = std::clamp(static_cast<int>(std::ceil(lsx + radPxX)) >> LightBinShift, 0, LightBinW - 1);
+		const int by0 = std::clamp(static_cast<int>(std::floor(lsy - radPxY)) >> LightBinShift, 0, LightBinH - 1);
+		const int by1 = std::clamp(static_cast<int>(std::ceil(lsy + radPxY * 0.65f)) >> LightBinShift, 0, LightBinH - 1);
+		if (lsx + radPxX < 0 || lsx - radPxX > w || lsy + radPxY * 0.65f < 0 || lsy - radPxY > h)
+			continue; // off-screen
+
+		if ((pl.l.flags & LightFlagWallShadow) != 0 && !dl.occlusionGrid.empty()) {
+			if ((pl.l.flags & LightFlagStatic) != 0) {
+				const uint64_t key = (static_cast<uint64_t>(pl.l.id) << 32)
+				    ^ (static_cast<uint64_t>(static_cast<int>(pl.l.wx * 16.0f) & 0xFFFF) << 16)
+				    ^ static_cast<uint64_t>(static_cast<int>(pl.l.wy * 16.0f) & 0xFFFF)
+				    ^ (static_cast<uint64_t>(dl.occlusionGeneration) * 0x9E3779B97F4A7C15ULL);
+				auto it = StaticVisCache.find(key);
+				if (it == StaticVisCache.end()) {
+					VisGrid g;
+					BuildVisGrid(dl, pl.l, g);
+					it = StaticVisCache.emplace(key, std::move(g)).first;
+				}
+				pl.visGrid = &it->second;
+			} else {
+				if (DynamicVisGridCount >= DynamicVisGrids.size())
+					DynamicVisGrids.emplace_back();
+				VisGrid &g = DynamicVisGrids[DynamicVisGridCount++];
+				BuildVisGrid(dl, pl.l, g, clipMinTx, clipMaxTx, clipMinTy, clipMaxTy, true);
+				pl.visGrid = &g;
+			}
+		}
+
+		const uint8_t lightIdx = static_cast<uint8_t>(FrameLights.size());
+		FrameLights.push_back(pl);
+		for (int by = by0; by <= by1; ++by) {
+			for (int bx = bx0; bx <= bx1; ++bx) {
+				LightBin &bin = LightBins[static_cast<size_t>(by) * LightBinW + bx];
+				if (bin.count < MaxLightsPerBin) {
+					bin.idx[bin.count++] = lightIdx;
+				} else {
+					// Replace lowest-intensity light in this bin if current light is brighter
+					int weakest = 0;
+					for (int k = 1; k < MaxLightsPerBin; ++k)
+						if (FrameLights[bin.idx[k]].l.intensity < FrameLights[bin.idx[weakest]].l.intensity) weakest = k;
+					if (pl.l.intensity > FrameLights[bin.idx[weakest]].l.intensity)
+						bin.idx[weakest] = lightIdx;
+				}
+			}
+		}
+		if (FrameLights.size() >= 64) break;
+	}
+
+	if (FrameLights.empty()) return;
+	PrepareTier1Shadows(dl, w, h);
+	DynamicLightingActive = true;
+}
+
+inline DecodedNormal DecodeNormalFast(uint8_t r, uint8_t g, uint8_t b, const ColorSpaceLuts &luts)
+{
+	DecodedNormal out;
+	float nx = luts.normalComp[r];
+	float ny = luts.normalComp[g];
+	const float xy2 = nx * nx + ny * ny;
+	if (xy2 > 1.0f) {
+		const float inv = 1.0f / std::sqrt(xy2);
+		nx *= inv;
+		ny *= inv;
+		out.nz = 0.0f;
+	} else {
+		out.nz = luts.sqrtOneMinus[static_cast<int>(xy2 * 1024.0f + 0.5f)];
+	}
+	out.nx = nx;
+	out.ny = ny;
+	out.roughness = static_cast<float>(b) * (1.0f / 255.0f);
+	return out;
+}
+
+bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, int y, SDL_Color c, uint32_t *dst, int outW, const uint32_t *under,
+    float floorFactor, const SDL_Color *live, OutlineCache *outlineCache)
+{
+	const int n = Scale;
+	const int sx = x - p.left;
+	const int sy = y - p.top;
+	const bool outlined = p.outline != 0 && !img.outlineAlpha.empty();
+	const int pad = outlined ? 1 : 0;
+	if (sx < -pad || sy < -pad || sx >= img.loW + pad || sy >= img.loH + pad) return false;
+	const bool inArt = sx >= 0 && sy >= 0 && sx < img.loW && sy < img.loH;
+	const bool exactScale = (img.w == img.loW * n && img.h == img.loH * n);
+	const bool indexed = !img.idx.empty();
+	const bool hasNormal = !img.normalRgb.empty();
+	const uint32_t *colours = img.colours.data();
+	const DynamicLightSnapshot &dl = *Src.dynLight;
+	const ColorSpaceLuts &luts = GetColorLuts();
+
+	int us[8];
+	if (sx >= 0 && sx < img.loW) {
+		if (exactScale) {
+			for (int i = 0; i < n; ++i)
+				us[i] = sx * n + i;
+		} else {
+			for (int i = 0; i < n; ++i)
+				us[i] = std::min(img.w - 1, (sx * n + i) * img.w / (img.loW * n));
+		}
+	}
+
+	SDL_Color oc { 0, 0, 0, 255 };
+	bool skipShadow = false;
+	if (outlined && !Src.drawOutlines->empty()) {
+		if (outlineCache != nullptr && outlineCache->serial == p.serial) {
+			if (outlineCache->valid) {
+				if (live != nullptr) oc = live[outlineCache->color];
+				skipShadow = outlineCache->skipShadow;
+			}
+		} else {
+			const auto found = Src.drawOutlines->find(p.serial);
+			if (found != Src.drawOutlines->end()) {
+				if (live != nullptr) oc = live[found->second.color];
+				skipShadow = found->second.skipShadow;
+				if (outlineCache != nullptr) *outlineCache = { p.serial, true, found->second.color, found->second.skipShadow };
+			} else if (outlineCache != nullptr) {
+				*outlineCache = { p.serial, false, 0, false };
+			}
+		}
+	}
+
+	const int bx = std::clamp(x >> LightBinShift, 0, LightBinW - 1);
+	const int by = std::clamp(y >> LightBinShift, 0, LightBinH - 1);
+	const LightBin &bin = LightBins[static_cast<size_t>(by) * LightBinW + bx];
+	const int ow = img.w + 2 * n;
+	const float invN = 1.0f / static_cast<float>(n);
+	const bool suppressShadow2 = img.hasShadow2 && sy > img.loH - 14;
+	const DecodedNormal fallbackFloor { 0.0f, 0.0f, 1.0f, 0.88f };
+	const DecodedNormal fallbackTile { 0.30f, 0.30f, 0.905f, 0.85f };
+	const DecodedNormal fallbackSprite { 0.38f, 0.38f, 0.84f, 0.72f };
+
+	// Precompute smooth per-1x-pixel world position, dLight fog-of-war envelope, and active light vectors once for the entire n x n HD block.
+	const float cx1 = static_cast<float>(x) + 0.5f;
+	const float cy1 = static_cast<float>(y) + 0.5f;
+	DecodedNormal repNrm = p.floor != 0 ? fallbackFloor : (img.isTile ? fallbackTile : fallbackSprite);
+	uint8_t repRoughByte = p.floor != 0 ? 224 : (img.isTile ? 217 : 184);
+	if (inArt && hasNormal) {
+		const int cu = exactScale ? (sx * n + (n >> 1)) : std::min(img.w - 1, (sx * n + (n >> 1)) * img.w / (img.loW * n));
+		const int cv = exactScale ? (sy * n + (n >> 1)) : std::min(img.h - 1, (sy * n + (n >> 1)) * img.h / (img.loH * n));
+		if (const uint8_t *rnRow = RowNormal(img, cv); rnRow != nullptr) {
+			const uint8_t *rn = &rnRow[cu * 3];
+			if (rn[0] != 0 || rn[1] != 0) {
+				repNrm = DecodeNormalFast(rn[0], rn[1], rn[2], luts);
+				repRoughByte = rn[2];
+			}
+		}
+	}
+	const bool isFloorBlock = p.floor != 0 || (img.isTile && repNrm.nz > 0.85f);
+	float footSy = cy1;
+	float pz = 0.0f;
+	if (!isFloorBlock) {
+		if (img.isTile) {
+			const float wallSlope = 0.5f * std::clamp(repNrm.ny - repNrm.nx, -1.0f, 1.0f);
+			footSy = static_cast<float>(p.top + img.loH - 16) + wallSlope * (cx1 - static_cast<float>(p.left + 32));
+		} else {
+			footSy = static_cast<float>(p.top + img.loH - 12);
+		}
+		pz = std::max(0.0f, (footSy - cy1) * (1.0f / 32.0f));
+	}
+	const float dxCam = cx1 - dl.camCx;
+	const float dyCam = footSy - dl.camCy;
+	const float tx = dl.camTx + dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
+	const float ty = dl.camTy - dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
+
+	const float dlTx = isFloorBlock ? tx : tx + repNrm.nx * 0.35f;
+	const float dlTy = isFloorBlock ? ty : ty + repNrm.ny * 0.35f;
+	float dLightVal = dl.dungeonLightGrid.empty() ? static_cast<float>(p.light) : SampleDLightBilinear(dl, dlTx, dlTy);
+	if (p.shade == ShadeLevel && p.light == 15 && dLightVal >= 14.5f) dLightVal = 15.0f;
+
+	const bool pitchBlack = dLightVal >= 14.95f;
+	if (pitchBlack && !outlined && inArt && !suppressShadow2 && BlockAllOpaque(img, p, x, y, n)) {
+		FillBlock(dst, outW, n, 0xFF000000U);
+		return true;
+	}
+
+	// Use dLight strictly as the dark-edge fog-of-war envelope (dLight >= 11.5..15) so interior lit tiles are not double-darkened.
+	const float fogMask = std::clamp((15.0f - dLightVal) * (1.0f / 3.5f), 0.0f, 1.0f);
+	const float ambR = (img.figure ? 0.42f : 0.30f) * fogMask;
+	const float ambG = (img.figure ? 0.42f : 0.30f) * fogMask;
+	const float ambB = (img.figure ? 0.44f : 0.32f) * fogMask;
+
+	constexpr float Vx = 0.6123724f;
+	constexpr float Vy = 0.6123724f;
+	constexpr float Vz = 0.5000000f;
+	constexpr int MaxBlockLights = 4;
+
+	struct BlockLight {
+		float lx, ly, lz;
+		float hx, hy, hz;
+		float wr, wg, wb;
+		int shadowLayer;
+	};
+	BlockLight blkLights[MaxBlockLights];
+	int blkCount = 0;
+	bool anyShadow = false;
+	if (!pitchBlack && bin.count > 0) {
+		struct CandLight {
+			float score;
+			float dx, dy, dz, d2, weight;
+			uint8_t lightIdx;
+		};
+		CandLight cands[MaxBlockLights];
+		int candCount = 0;
+		const float visTx = isFloorBlock ? tx : tx + repNrm.nx * 0.45f;
+		const float visTy = isFloorBlock ? ty : ty + repNrm.ny * 0.45f;
+		for (uint8_t k = 0; k < bin.count; ++k) {
+			const uint8_t li = bin.idx[k];
+			const PreparedLight &pl = FrameLights[li];
+			const DynamicLight &L = pl.l;
+			const float dx = L.wx - tx;
+			const float dy = L.wy - ty;
+			const float dz = L.wz - pz;
+			const float d2 = dx * dx + dy * dy + dz * dz;
+			const float r2 = L.radius * L.radius;
+			if (d2 >= r2) continue;
+			const float u = 1.0f - d2 / r2;
+			const float atten = (u * u) / (1.0f + 0.35f * d2);
+			const float baseWeight = L.intensity * atten * fogMask;
+			if (baseWeight <= 0.015f) continue;
+			const float vWall = SampleVisGrid(pl.visGrid, visTx, visTy);
+			const float weight = baseWeight * vWall;
+			if (weight <= 0.015f) continue;
+			const float score = weight * std::max({ L.r, L.g, L.b });
+			if (candCount < MaxBlockLights) {
+				cands[candCount++] = { score, dx, dy, dz, d2, weight, li };
+			} else {
+				int weakest = 0;
+				for (int m = 1; m < MaxBlockLights; ++m)
+					if (cands[m].score < cands[weakest].score) weakest = m;
+				if (score > cands[weakest].score)
+					cands[weakest] = { score, dx, dy, dz, d2, weight, li };
+			}
+		}
+
+		const bool canShadow = isFloorBlock || img.isTile;
+		const int blkSx0 = x * ShadowScale;
+		const int blkSy0 = y * ShadowScale;
+		const int blkSx1 = blkSx0 + ShadowScale - 1;
+		const int blkSy1 = blkSy0 + ShadowScale - 1;
+		for (int k = 0; k < candCount; ++k) {
+			const CandLight &cl = cands[k];
+			const PreparedLight &pl = FrameLights[cl.lightIdx];
+			const DynamicLight &L = pl.l;
+			const float invD = 1.0f / std::max(std::sqrt(cl.d2), 0.001f);
+			const float lx = cl.dx * invD;
+			const float ly = cl.dy * invD;
+			const float lz = cl.dz * invD;
+			const float hx = lx + Vx;
+			const float hy = ly + Vy;
+			const float hz = lz + Vz;
+			const float invH = 1.0f / std::max(std::sqrt(hx * hx + hy * hy + hz * hz), 1e-4f);
+			int sLayer = -1;
+			if (canShadow && pl.shadowLayer >= 0) {
+				const ShadowLayer &sl = ShadowLayers[pl.shadowLayer];
+				if (sl.maxX >= sl.minX && blkSx1 >= sl.minX - 1 && blkSx0 <= sl.maxX + 1 && blkSy1 >= sl.minY - 1 && blkSy0 <= sl.maxY + 1) {
+					sLayer = pl.shadowLayer;
+					anyShadow = true;
+				}
+			}
+			blkLights[blkCount++] = { lx, ly, lz, hx * invH, hy * invH, hz * invH, L.r * cl.weight, L.g * cl.weight, L.b * cl.weight, sLayer };
+		}
+	}
+
+	// Fast path for images without normal maps OR ambient-only blocks (blkCount == 0): compute irradiance ONCE per 1x PalSurface pixel!
+	const bool flatLit = !hasNormal || blkCount == 0;
+	float flatGainR = ambR, flatGainG = ambG, flatGainB = ambB;
+	float flatAddR = 0.0f, flatAddG = 0.0f, flatAddB = 0.0f;
+	if (!hasNormal && !pitchBlack && blkCount > 0) {
+		float diffR = ambR, diffG = ambG, diffB = ambB;
+		float specR = 0.0f, specG = 0.0f, specB = 0.0f;
+		const ColorSpaceLuts::RoughnessEntry &re = luts.roughLut[repRoughByte];
+		const float wWrap = img.figure ? re.wWrapFig : re.wWrap0;
+		const float invWrap = img.figure ? re.invWrapFig : re.invWrap0;
+		const int csx2 = x * ShadowScale;
+		const int csy2 = y * ShadowScale;
+		const bool cShadowValid = anyShadow && isFloorBlock && csx2 >= 0 && csx2 < ShadowW && csy2 >= 0 && csy2 < ShadowH;
+		const size_t cShadowIdx = cShadowValid ? static_cast<size_t>(csy2) * ShadowW + csx2 : 0;
+
+		for (int k = 0; k < blkCount; ++k) {
+			const BlockLight &bl = blkLights[k];
+			float vSprite = 1.0f;
+			if (cShadowValid && bl.shadowLayer >= 0)
+				vSprite = ShadowLayers[bl.shadowLayer].map[cShadowIdx] * (1.0f / 255.0f);
+			const float ndotlRaw = repNrm.nx * bl.lx + repNrm.ny * bl.ly + repNrm.nz * bl.lz;
+			const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
+			diffR += ndotlDiff * bl.wr;
+			diffG += ndotlDiff * bl.wg;
+			diffB += ndotlDiff * bl.wb;
+			if (ndotlRaw > 0.0f && re.kSpec > 0.02f) {
+				const float ndoth = repNrm.nx * bl.hx + repNrm.ny * bl.hy + repNrm.nz * bl.hz;
+				if (ndoth > 0.15f) {
+					const float tSmooth = std::clamp(ndotlRaw * (1.0f / 0.15f), 0.0f, 1.0f);
+					const float smooth = tSmooth * tSmooth * (3.0f - 2.0f * tSmooth);
+					const float spec = re.kSpec * FastSpecPow(ndoth, re.specPow) * smooth * vSprite;
+					specR += spec * bl.wr;
+					specG += spec * bl.wg;
+					specB += spec * bl.wb;
+				}
+			}
+		}
+		flatGainR = diffR + re.metalMix * specR;
+		flatGainG = diffG + re.metalMix * specG;
+		flatGainB = diffB + re.metalMix * specB;
+		flatAddR = re.diel * specR;
+		flatAddG = re.diel * specG;
+		flatAddB = re.diel * specB;
+	}
+
+	const bool hasFloor = floorFactor > 0.0f;
+	const bool hasFade = FrameFadeFactor < 0.999f;
+	const bool isFloorProv = p.floor != 0;
+	const bool isTileImg = img.isTile;
+	const bool isFigureImg = img.figure;
+	const bool fastShadowCoords = (n == 4 && ShadowScale == 2);
+
+#if defined(__SSE2__)
+	// 4-wide SSE2 fast path for Scale == 4 (handles 95%+ of dungeon world pixels: 4 HD subpixels per row in lockstep)
+	if (inArt && !outlined && !suppressShadow2 && !pitchBlack && exactScale && n == 4 && !hasFloor && !hasFade) {
+		const int u0 = sx * 4;
+		const int v0 = sy * 4;
+		const __m128 vZero = _mm_setzero_ps();
+		const __m128 vOne = _mm_set1_ps(1.0f);
+		const __m128 v022 = _mm_set1_ps(0.22f);
+		const __m128 v4095 = _mm_set1_ps(4095.0f);
+		const __m128 vAmbR = _mm_set1_ps(ambR);
+		const __m128 vAmbG = _mm_set1_ps(ambG);
+		const __m128 vAmbB = _mm_set1_ps(ambB);
+		const __m128 vGainR = _mm_set1_ps(flatGainR);
+		const __m128 vGainG = _mm_set1_ps(flatGainG);
+		const __m128 vGainB = _mm_set1_ps(flatGainB);
+		const __m128 vAddR = _mm_set1_ps(flatAddR);
+		const __m128 vAddG = _mm_set1_ps(flatAddG);
+		const __m128 vAddB = _mm_set1_ps(flatAddB);
+
+		auto store4ToneMapped = [&](__m128 vCr, __m128 vCg, __m128 vCb, uint32_t *outPtr) {
+			const __m128 vPeak = _mm_max_ps(vCr, _mm_max_ps(vCg, vCb));
+			const __m128 vTm = _mm_div_ps(v4095, _mm_add_ps(vOne, _mm_mul_ps(v022, vPeak)));
+			const __m128i vRi = _mm_cvtps_epi32(_mm_min_ps(v4095, _mm_max_ps(vZero, _mm_mul_ps(vCr, vTm))));
+			const __m128i vGi = _mm_cvtps_epi32(_mm_min_ps(v4095, _mm_max_ps(vZero, _mm_mul_ps(vCg, vTm))));
+			const __m128i vBi = _mm_cvtps_epi32(_mm_min_ps(v4095, _mm_max_ps(vZero, _mm_mul_ps(vCb, vTm))));
+			alignas(16) int32_t ri[4], gi[4], bi[4];
+			_mm_store_si128(reinterpret_cast<__m128i *>(ri), vRi);
+			_mm_store_si128(reinterpret_cast<__m128i *>(gi), vGi);
+			_mm_store_si128(reinterpret_cast<__m128i *>(bi), vBi);
+			outPtr[0] = 0xFF000000U | (static_cast<uint32_t>(luts.linToSrgb[ri[0]]) << 16) | (static_cast<uint32_t>(luts.linToSrgb[gi[0]]) << 8) | luts.linToSrgb[bi[0]];
+			outPtr[1] = 0xFF000000U | (static_cast<uint32_t>(luts.linToSrgb[ri[1]]) << 16) | (static_cast<uint32_t>(luts.linToSrgb[gi[1]]) << 8) | luts.linToSrgb[bi[1]];
+			outPtr[2] = 0xFF000000U | (static_cast<uint32_t>(luts.linToSrgb[ri[2]]) << 16) | (static_cast<uint32_t>(luts.linToSrgb[gi[2]]) << 8) | luts.linToSrgb[bi[2]];
+			outPtr[3] = 0xFF000000U | (static_cast<uint32_t>(luts.linToSrgb[ri[3]]) << 16) | (static_cast<uint32_t>(luts.linToSrgb[gi[3]]) << 8) | luts.linToSrgb[bi[3]];
+		};
+
+		const int sx2_0 = (x << 1);
+		const int sx2_1 = sx2_0 + 1;
+		const bool sx2InBounds = anyShadow && sx2_0 >= 0 && sx2_1 < ShadowW;
+		const __m128 v070 = _mm_set1_ps(0.70f);
+		const __m128 v085 = _mm_set1_ps(0.85f);
+		const __m128 v015 = _mm_set1_ps(0.15f);
+		const __m128 vInv015 = _mm_set1_ps(1.0f / 0.15f);
+		const __m128 vThree = _mm_set1_ps(3.0f);
+		const __m128 vTwo = _mm_set1_ps(2.0f);
+
+		bool handledAll = true;
+		for (int j = 0; j < 4; ++j) {
+			const int v = v0 + j;
+			uint32_t s0, s1, s2, s3;
+			if (indexed) {
+				const uint8_t *indices = Row8(img, v) + u0;
+				s0 = colours[indices[0]];
+				s1 = colours[indices[1]];
+				s2 = colours[indices[2]];
+				s3 = colours[indices[3]];
+			} else {
+				const uint32_t *row = Row32(img, v) + u0;
+				s0 = row[0];
+				s1 = row[1];
+				s2 = row[2];
+				s3 = row[3];
+			}
+			if ((s0 & s1 & s2 & s3) < 0xFF000000U) {
+				handledAll = false;
+				break;
+			}
+			uint32_t *out = dst + static_cast<size_t>(j) * outW;
+			const __m128 vAr = _mm_set_ps(luts.srgbToLin[(s3 >> 16) & 0xFF], luts.srgbToLin[(s2 >> 16) & 0xFF], luts.srgbToLin[(s1 >> 16) & 0xFF], luts.srgbToLin[(s0 >> 16) & 0xFF]);
+			const __m128 vAg = _mm_set_ps(luts.srgbToLin[(s3 >> 8) & 0xFF], luts.srgbToLin[(s2 >> 8) & 0xFF], luts.srgbToLin[(s1 >> 8) & 0xFF], luts.srgbToLin[(s0 >> 8) & 0xFF]);
+			const __m128 vAb = _mm_set_ps(luts.srgbToLin[s3 & 0xFF], luts.srgbToLin[s2 & 0xFF], luts.srgbToLin[s1 & 0xFF], luts.srgbToLin[s0 & 0xFF]);
+
+			if (flatLit) {
+				store4ToneMapped(
+				    _mm_add_ps(_mm_mul_ps(vAr, vGainR), vAddR),
+				    _mm_add_ps(_mm_mul_ps(vAg, vGainG), vAddG),
+				    _mm_add_ps(_mm_mul_ps(vAb, vGainB), vAddB),
+				    out);
+				continue;
+			}
+
+			const uint8_t *nrmRow = RowNormal(img, v);
+			if (nrmRow == nullptr) {
+				handledAll = false;
+				break;
+			}
+			const uint8_t *rn = nrmRow + u0 * 3;
+			if (((rn[0] | rn[1]) == 0) || ((rn[3] | rn[4]) == 0) || ((rn[6] | rn[7]) == 0) || ((rn[9] | rn[10]) == 0)) {
+				handledAll = false;
+				break;
+			}
+			__m128 vNx = _mm_set_ps(luts.normalComp[rn[9]], luts.normalComp[rn[6]], luts.normalComp[rn[3]], luts.normalComp[rn[0]]);
+			__m128 vNy = _mm_set_ps(luts.normalComp[rn[10]], luts.normalComp[rn[7]], luts.normalComp[rn[4]], luts.normalComp[rn[1]]);
+			__m128 vXy2 = _mm_add_ps(_mm_mul_ps(vNx, vNx), _mm_mul_ps(vNy, vNy));
+			if (_mm_movemask_ps(_mm_cmpgt_ps(vXy2, vOne)) != 0) {
+				const __m128 vOver = _mm_cmpgt_ps(vXy2, vOne);
+				const __m128 vInv = _mm_div_ps(vOne, _mm_sqrt_ps(_mm_max_ps(vXy2, vOne)));
+				vNx = _mm_or_ps(_mm_and_ps(vOver, _mm_mul_ps(vNx, vInv)), _mm_andnot_ps(vOver, vNx));
+				vNy = _mm_or_ps(_mm_and_ps(vOver, _mm_mul_ps(vNy, vInv)), _mm_andnot_ps(vOver, vNy));
+				vXy2 = _mm_min_ps(vXy2, vOne);
+			}
+			__m128 vNz = _mm_sqrt_ps(_mm_max_ps(vZero, _mm_sub_ps(vOne, vXy2)));
+			if (isFloorProv && _mm_movemask_ps(_mm_cmplt_ps(vNz, v070)) != 0) {
+				const __m128 vLow = _mm_cmplt_ps(vNz, v070);
+				const __m128 vNx2 = _mm_mul_ps(vNx, v022);
+				const __m128 vNy2 = _mm_mul_ps(vNy, v022);
+				const __m128 vNz2 = _mm_sqrt_ps(_mm_max_ps(vZero, _mm_sub_ps(vOne, _mm_add_ps(_mm_mul_ps(vNx2, vNx2), _mm_mul_ps(vNy2, vNy2)))));
+				vNx = _mm_or_ps(_mm_and_ps(vLow, vNx2), _mm_andnot_ps(vLow, vNx));
+				vNy = _mm_or_ps(_mm_and_ps(vLow, vNy2), _mm_andnot_ps(vLow, vNy));
+				vNz = _mm_or_ps(_mm_and_ps(vLow, vNz2), _mm_andnot_ps(vLow, vNz));
+			}
+
+			const ColorSpaceLuts::RoughnessEntry &re0 = luts.roughLut[rn[2]];
+			const ColorSpaceLuts::RoughnessEntry &re1 = luts.roughLut[rn[5]];
+			const ColorSpaceLuts::RoughnessEntry &re2 = luts.roughLut[rn[8]];
+			const ColorSpaceLuts::RoughnessEntry &re3 = luts.roughLut[rn[11]];
+			const __m128 vWWrap = isFigureImg ? _mm_set_ps(re3.wWrapFig, re2.wWrapFig, re1.wWrapFig, re0.wWrapFig)
+			                                  : _mm_set_ps(re3.wWrap0, re2.wWrap0, re1.wWrap0, re0.wWrap0);
+			const __m128 vInvWrap = isFigureImg ? _mm_set_ps(re3.invWrapFig, re2.invWrapFig, re1.invWrapFig, re0.invWrapFig)
+			                                    : _mm_set_ps(re3.invWrap0, re2.invWrap0, re1.invWrap0, re0.invWrap0);
+
+			const int sy2 = anyShadow ? ((y << 1) + (j >> 1)) : 0;
+			const bool rowShadowValid = sx2InBounds && sy2 >= 0 && sy2 < ShadowH;
+			const size_t rowShadowOff = rowShadowValid ? static_cast<size_t>(sy2) * ShadowW + sx2_0 : 0;
+			const __m128 vFloorMask = isFloorBlock ? _mm_cmpeq_ps(vZero, vZero) : (isTileImg ? _mm_cmpgt_ps(vNz, v085) : vZero);
+
+			__m128 vDiffR = vAmbR;
+			__m128 vDiffG = vAmbG;
+			__m128 vDiffB = vAmbB;
+
+			if (rn[2] >= 216 && rn[5] >= 216 && rn[8] >= 216 && rn[11] >= 216) {
+				// Fast matte SSE2 path (stone floors, walls, dirt, wood)
+				for (int k = 0; k < blkCount; ++k) {
+					const BlockLight &bl = blkLights[k];
+					const __m128 vNdotl = _mm_add_ps(_mm_add_ps(_mm_mul_ps(vNx, _mm_set1_ps(bl.lx)), _mm_mul_ps(vNy, _mm_set1_ps(bl.ly))), _mm_mul_ps(vNz, _mm_set1_ps(bl.lz)));
+					__m128 vDiff = _mm_min_ps(vOne, _mm_max_ps(vZero, _mm_mul_ps(_mm_add_ps(vNdotl, vWWrap), vInvWrap)));
+					if (rowShadowValid && bl.shadowLayer >= 0) {
+						const uint8_t *sp = &ShadowLayers[bl.shadowLayer].map[rowShadowOff];
+						const float vs0 = sp[0] * (1.0f / 255.0f);
+						const float vs1 = sp[1] * (1.0f / 255.0f);
+						const __m128 vS = _mm_set_ps(vs1, vs1, vs0, vs0);
+						const __m128 vSprite = _mm_or_ps(_mm_and_ps(vFloorMask, vS), _mm_andnot_ps(vFloorMask, vOne));
+						vDiff = _mm_mul_ps(vDiff, vSprite);
+					}
+					vDiffR = _mm_add_ps(vDiffR, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wr)));
+					vDiffG = _mm_add_ps(vDiffG, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wg)));
+					vDiffB = _mm_add_ps(vDiffB, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wb)));
+				}
+				store4ToneMapped(_mm_mul_ps(vAr, vDiffR), _mm_mul_ps(vAg, vDiffG), _mm_mul_ps(vAb, vDiffB), out);
+			} else {
+				// Full SSE2 diffuse + specular path (metal armor, weapons, glossy surfaces)
+				const __m128 vSpecPow = _mm_set_ps(re3.specPow, re2.specPow, re1.specPow, re0.specPow);
+				const __m128 vKSpec = _mm_set_ps(re3.kSpec, re2.kSpec, re1.kSpec, re0.kSpec);
+				const __m128 vMetal = _mm_set_ps(re3.metalMix, re2.metalMix, re1.metalMix, re0.metalMix);
+				const __m128 vDiel = _mm_set_ps(re3.diel, re2.diel, re1.diel, re0.diel);
+				__m128 vSpecR = vZero;
+				__m128 vSpecG = vZero;
+				__m128 vSpecB = vZero;
+				for (int k = 0; k < blkCount; ++k) {
+					const BlockLight &bl = blkLights[k];
+					const __m128 vNdotl = _mm_add_ps(_mm_add_ps(_mm_mul_ps(vNx, _mm_set1_ps(bl.lx)), _mm_mul_ps(vNy, _mm_set1_ps(bl.ly))), _mm_mul_ps(vNz, _mm_set1_ps(bl.lz)));
+					__m128 vSprite = vOne;
+					if (rowShadowValid && bl.shadowLayer >= 0) {
+						const uint8_t *sp = &ShadowLayers[bl.shadowLayer].map[rowShadowOff];
+						const float vs0 = sp[0] * (1.0f / 255.0f);
+						const float vs1 = sp[1] * (1.0f / 255.0f);
+						const __m128 vS = _mm_set_ps(vs1, vs1, vs0, vs0);
+						vSprite = _mm_or_ps(_mm_and_ps(vFloorMask, vS), _mm_andnot_ps(vFloorMask, vOne));
+					}
+					const __m128 vDiff = _mm_mul_ps(_mm_min_ps(vOne, _mm_max_ps(vZero, _mm_mul_ps(_mm_add_ps(vNdotl, vWWrap), vInvWrap))), vSprite);
+					const __m128 vWr = _mm_set1_ps(bl.wr);
+					const __m128 vWg = _mm_set1_ps(bl.wg);
+					const __m128 vWb = _mm_set1_ps(bl.wb);
+					vDiffR = _mm_add_ps(vDiffR, _mm_mul_ps(vDiff, vWr));
+					vDiffG = _mm_add_ps(vDiffG, _mm_mul_ps(vDiff, vWg));
+					vDiffB = _mm_add_ps(vDiffB, _mm_mul_ps(vDiff, vWb));
+
+					const __m128 vNdotH = _mm_add_ps(_mm_add_ps(_mm_mul_ps(vNx, _mm_set1_ps(bl.hx)), _mm_mul_ps(vNy, _mm_set1_ps(bl.hy))), _mm_mul_ps(vNz, _mm_set1_ps(bl.hz)));
+					const __m128 vSpecMask = _mm_and_ps(_mm_cmpgt_ps(vNdotl, vZero), _mm_cmpgt_ps(vNdotH, v015));
+					if (_mm_movemask_ps(vSpecMask) != 0) {
+						const __m128 vTSm = _mm_min_ps(vOne, _mm_max_ps(vZero, _mm_mul_ps(vNdotl, vInv015)));
+						const __m128 vSmooth = _mm_mul_ps(_mm_mul_ps(vTSm, vTSm), _mm_sub_ps(vThree, _mm_mul_ps(vTwo, vTSm)));
+						const __m128 vPow = _mm_div_ps(vNdotH, _mm_add_ps(_mm_sub_ps(vSpecPow, _mm_mul_ps(vSpecPow, vNdotH)), vNdotH));
+						const __m128 vSpec = _mm_and_ps(vSpecMask, _mm_mul_ps(_mm_mul_ps(_mm_mul_ps(vKSpec, vPow), vSmooth), vSprite));
+						vSpecR = _mm_add_ps(vSpecR, _mm_mul_ps(vSpec, vWr));
+						vSpecG = _mm_add_ps(vSpecG, _mm_mul_ps(vSpec, vWg));
+						vSpecB = _mm_add_ps(vSpecB, _mm_mul_ps(vSpec, vWb));
+					}
+				}
+				store4ToneMapped(
+				    _mm_add_ps(_mm_mul_ps(vAr, _mm_add_ps(vDiffR, _mm_mul_ps(vMetal, vSpecR))), _mm_mul_ps(vDiel, vSpecR)),
+				    _mm_add_ps(_mm_mul_ps(vAg, _mm_add_ps(vDiffG, _mm_mul_ps(vMetal, vSpecG))), _mm_mul_ps(vDiel, vSpecG)),
+				    _mm_add_ps(_mm_mul_ps(vAb, _mm_add_ps(vDiffB, _mm_mul_ps(vMetal, vSpecB))), _mm_mul_ps(vDiel, vSpecB)),
+				    out);
+			}
+		}
+		if (handledAll) return true;
+	}
+#endif
+
+	for (int j = 0; j < n; ++j) {
+		const int v = inArt ? (exactScale ? (sy * n + j) : std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n))) : 0;
+		const uint32_t *row = inArt && !indexed ? Row32(img, v) : nullptr;
+		const uint8_t *indices = inArt && indexed ? Row8(img, v) : nullptr;
+		const uint8_t *nrmRow = inArt && !flatLit ? RowNormal(img, v) : nullptr;
+		const int ov = outlined ? (sy < 0 ? j : sy >= img.loH ? img.h + n + j
+		                                                      : n + v)
+		                        : 0;
+		const uint8_t *outRow = outlined ? &img.outlineAlpha[static_cast<size_t>(ov) * ow] : nullptr;
+		uint32_t *out = dst + static_cast<size_t>(j) * outW;
+		const int sy2 = anyShadow ? (fastShadowCoords ? ((y << 1) + (j >> 1)) : static_cast<int>((static_cast<float>(y) + (static_cast<float>(j) + 0.5f) * invN) * ShadowScale)) : 0;
+		const bool sy2Valid = anyShadow && sy2 >= 0 && sy2 < ShadowH;
+		const size_t sy2Row = sy2Valid ? static_cast<size_t>(sy2) * ShadowW : 0;
+
+		for (int i = 0; i < n; ++i) {
+			uint32_t a = 0, r = 0, g = 0, b = 0;
+			bool isShadow = false;
+			if (inArt) {
+				const int u = us[i];
+				const uint32_t s = indexed ? colours[indices[u]] : row[u];
+				a = s >> 24;
+				if (suppressShadow2 && a < 180) a = 0;
+				isShadow = outlined && skipShadow && a > 0 && (s & 0x00FFFFFFU) == 0;
+				if (a > 0 && !isShadow && !pitchBlack) {
+					const uint8_t artR = static_cast<uint8_t>((s >> 16) & 0xFF);
+					const uint8_t artG = static_cast<uint8_t>((s >> 8) & 0xFF);
+					const uint8_t artB = static_cast<uint8_t>(s & 0xFF);
+					const float ar = luts.srgbToLin[artR];
+					const float ag = luts.srgbToLin[artG];
+					const float ab = luts.srgbToLin[artB];
+					float cr, cg, cb;
+					if (flatLit) {
+						cr = ar * flatGainR + flatAddR;
+						cg = ag * flatGainG + flatAddG;
+						cb = ab * flatGainB + flatAddB;
+					} else {
+						DecodedNormal nrm = repNrm;
+						uint8_t roughByte = repRoughByte;
+						if (nrmRow != nullptr) {
+							const uint8_t *rn = &nrmRow[u * 3];
+							if (rn[0] != 0 || rn[1] != 0) {
+								nrm = DecodeNormalFast(rn[0], rn[1], rn[2], luts);
+								roughByte = rn[2];
+							}
+						}
+						if (isFloorProv && nrm.nz < 0.70f) {
+							// Pillar/arch floor-triangle skirt (LeftTriangle/RightTriangle) is geometrically flat floor (z=0);
+							// re-project any mis-baked vertical wall normal back onto the horizontal floor hemisphere
+							nrm.nx *= 0.22f;
+							nrm.ny *= 0.22f;
+							const float xy2 = nrm.nx * nrm.nx + nrm.ny * nrm.ny;
+							nrm.nz = luts.sqrtOneMinus[static_cast<int>(std::min(xy2, 1.0f) * 1024.0f + 0.5f)];
+						}
+
+						const ColorSpaceLuts::RoughnessEntry &re = luts.roughLut[roughByte];
+						const float wWrap = isFigureImg ? re.wWrapFig : re.wWrap0;
+						const float invWrap = isFigureImg ? re.invWrapFig : re.invWrap0;
+						const bool s2Valid = sy2Valid && (isFloorBlock || (isTileImg && nrm.nz > 0.85f));
+						const int sx2 = s2Valid ? (fastShadowCoords ? ((x << 1) + (i >> 1)) : static_cast<int>((static_cast<float>(x) + (static_cast<float>(i) + 0.5f) * invN) * ShadowScale)) : 0;
+						const bool pxShadowValid = s2Valid && sx2 >= 0 && sx2 < ShadowW;
+						const size_t pxShadowIdx = pxShadowValid ? sy2Row + sx2 : 0;
+
+						float diffR = ambR;
+						float diffG = ambG;
+						float diffB = ambB;
+						if (re.kSpec <= 0.02f) {
+							// Fast matte path (most stone floors, walls, dirt, wood): skip specular entirely
+							for (int k = 0; k < blkCount; ++k) {
+								const BlockLight &bl = blkLights[k];
+								float vSprite = 1.0f;
+								if (pxShadowValid && bl.shadowLayer >= 0)
+									vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
+								const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
+								const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
+								diffR += ndotlDiff * bl.wr;
+								diffG += ndotlDiff * bl.wg;
+								diffB += ndotlDiff * bl.wb;
+							}
+							cr = ar * diffR;
+							cg = ag * diffG;
+							cb = ab * diffB;
+						} else {
+							float specR = 0.0f;
+							float specG = 0.0f;
+							float specB = 0.0f;
+							for (int k = 0; k < blkCount; ++k) {
+								const BlockLight &bl = blkLights[k];
+								float vSprite = 1.0f;
+								if (pxShadowValid && bl.shadowLayer >= 0)
+									vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
+								const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
+								const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
+								diffR += ndotlDiff * bl.wr;
+								diffG += ndotlDiff * bl.wg;
+								diffB += ndotlDiff * bl.wb;
+								if (ndotlRaw > 0.0f) {
+									const float ndoth = nrm.nx * bl.hx + nrm.ny * bl.hy + nrm.nz * bl.hz;
+									if (ndoth > 0.15f) {
+										const float tSmooth = std::clamp(ndotlRaw * (1.0f / 0.15f), 0.0f, 1.0f);
+										const float smooth = tSmooth * tSmooth * (3.0f - 2.0f * tSmooth);
+										const float spec = re.kSpec * FastSpecPow(ndoth, re.specPow) * smooth * vSprite;
+										specR += spec * bl.wr;
+										specG += spec * bl.wg;
+										specB += spec * bl.wb;
+									}
+								}
+							}
+							cr = ar * (diffR + re.metalMix * specR) + re.diel * specR;
+							cg = ag * (diffG + re.metalMix * specG) + re.diel * specG;
+							cb = ab * (diffB + re.metalMix * specB) + re.diel * specB;
+						}
+					}
+
+					const float peak = std::max({ cr, cg, cb });
+					const float tm = 4095.0f / (1.0f + 0.22f * peak);
+					r = luts.linToSrgb[std::clamp(static_cast<int>(cr * tm + 0.5f), 0, 4095)];
+					g = luts.linToSrgb[std::clamp(static_cast<int>(cg * tm + 0.5f), 0, 4095)];
+					b = luts.linToSrgb[std::clamp(static_cast<int>(cb * tm + 0.5f), 0, 4095)];
+					if (hasFloor) ApplyFloor(floorFactor, artR, artG, artB, r, g, b);
+					if (hasFade) {
+						r = static_cast<uint32_t>(r * FrameFadeFactor);
+						g = static_cast<uint32_t>(g * FrameFadeFactor);
+						b = static_cast<uint32_t>(b * FrameFadeFactor);
+					}
+				}
+			}
+			if (a < 255 || isShadow) {
+				uint32_t br = c.r, bg = c.g, bb = c.b;
+				if (isShadow) {
+					br = bg = bb = 0;
+				} else if (under != nullptr) {
+					const uint32_t uPx = under[j * n + i];
+					br = (uPx >> 16) & 0xFF;
+					bg = (uPx >> 8) & 0xFF;
+					bb = uPx & 0xFF;
+				}
+				if (outlined) {
+					const int ou = sx < 0 ? i : sx >= img.loW ? img.w + n + i
+					                                          : n + us[i];
+					const uint32_t outA = outRow[ou];
+					const uint32_t fgA = isShadow ? 0 : a;
+					const uint32_t outW2 = Div255Round((255 - fgA) * outA);
+					const uint32_t bgW = Div255Round((255 - fgA) * (255 - outA));
+					r = Div255Round(r * fgA + oc.r * outW2 + br * bgW);
+					g = Div255Round(g * fgA + oc.g * outW2 + bg * bgW);
+					b = Div255Round(b * fgA + oc.b * outW2 + bb * bgW);
+				} else {
+					const uint32_t ia = 255 - a;
+					r = Div255(r * a + br * ia);
+					g = Div255(g * a + bg * ia);
+					b = Div255(b * a + bb * ia);
+				}
+			}
+			out[i] = 0xFF000000U | (r << 16) | (g << 8) | b;
+		}
+	}
+	return true;
+}
+
+bool ShouldDynamicLight(const HdImage &img, const PixelProvenance &p, int x, int y, uint8_t index)
+{
+	if (!DynamicLightingActive || !img.world) return false;
+	if (x < Src.viewX0 || x >= Src.viewX1 || y < Src.viewY0 || y >= Src.viewY1) return false;
+	if (IsCycled(p.source, index)) return false;
+	if (p.shade == ShadePixel) return false;
+	if (p.shade == ShadeLocal && Src.chromaticLocal->count(p.serial) != 0) return false;
+	return true;
+}
+
 /** The ``count`` pixels at ``block`` blended half with ``c``, ``times`` times over (a see-through box, Tint; per channel as BlendColors). */
 void TintBlock(uint32_t *block, int count, SDL_Color c, int times)
 {
@@ -3780,9 +5270,10 @@ void TintBlock(uint32_t *block, int count, SDL_Color c, int times)
 	}
 }
 
-void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frameStride)
+void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frameStride, std::atomic<int> *nextRow = nullptr, int chunk = 0)
 {
 	const int w = pal->w;
+	const int h = pal->h;
 	const int n = Scale;
 	const int outW = frameStride;
 	const SDL_Color *live = pal->format->palette->colors;
@@ -3803,6 +5294,14 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 		const bool stable = grade != scratchGrade;
 		const uint8_t *lut = stable && grade != nullptr && im.idx.empty() ? channelLuts.For(grade, floorFactor) : nullptr;
 		return SampleBlock(im, pp, px, py, cc, grade, d, stride, und, floorFactor, lv, oc, stable ? pc : nullptr, lut);
+	};
+	const auto sampleOne = [&](const HdImage &im, const PixelProvenance &pr, const PixelProvenance *planePtr, const uint8_t *idxPtr,
+	                           int x, int y, uint8_t idxByte, SDL_Color col, Grade &sc, GradeCache &gc, uint32_t *outPtr, int stride,
+	                           const uint32_t *underPtr, FloorCache &fc, OutlineCache &oc, GradedPaletteCache &pc) -> bool {
+		if (ShouldDynamicLight(im, pr, x, y, idxByte))
+			return SampleBlockDynamicLit(im, pr, x, y, col, outPtr, stride, underPtr, FloorFactorOf(pr, fc), live, &oc);
+		return Sample(im, pr, x, y, col, GradeOf(pr, planePtr, idxPtr, pal->pitch, w, pal->h, x, y, live, sc, gc), outPtr, stride, underPtr,
+		    FloorFactorOf(pr, fc), live, &oc, &pc, &sc);
 	};
 	// The HD block of a pixel of the doubled view (x, y) (IsZoomed): its half-size view's picture (ZoomFrame) at twice its size, into ``out``
 	const ZoomCapture *zoom = Src.zoom;
@@ -3849,89 +5348,101 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 		}
 		const uint32_t *under2Ptr = nullptr;
 		uint32_t under2[64];
-		if (bp.free != 0 && haveBehind2 && !BlockAllOpaque(*behindImg, bp, x, y, n)) {
+		if (bp.free != 0 && haveBehind2 && ((DynamicLightingActive && behindImg->hasShadow2 && (y - bp.top) > behindImg->loH - 14) || !BlockAllOpaque(*behindImg, bp, x, y, n))) {
 			const uint8_t b2 = Src.behind2Idx[at];
 			const SDL_Color b2c = live[b2];
 			const PixelProvenance &bp2 = Src.behind2[at];
 			const HdImage *b2Img = bp2.image != 0 && bp2.written == b2 && !Src.Stale(bp2, x, y) ? &Images[bp2.image] : nullptr;
 			if (b2Img == nullptr || b2Img->w == 0
-			    || !Sample(*b2Img, bp2, x, y, b2c, GradeOf(bp2, Src.behind2, Src.behind2Idx, pal->pitch, w, pal->h, x, y, live, behind2Scratch, behind2Cache), under2, n, nullptr, FloorFactorOf(bp2, behind2FloorCache), live, &behind2OutlineCache, &behind2PalCache, &behind2Scratch))
+			    || !sampleOne(*b2Img, bp2, Src.behind2, Src.behind2Idx, x, y, b2, b2c, behind2Scratch, behind2Cache, under2, n, nullptr, behind2FloorCache, behind2OutlineCache, behind2PalCache))
 				FillBlock(under2, n, n, 0xFF000000U | (b2c.r << 16) | (b2c.g << 8) | b2c.b);
 			under2Ptr = under2;
 		}
-		if (!Sample(*behindImg, bp, x, y, bc, GradeOf(bp, Src.behind, Src.behindIdx, pal->pitch, w, pal->h, x, y, live, behindScratch, behindCache), under, n, under2Ptr, FloorFactorOf(bp, behindFloorCache), live, &behindOutlineCache, &behindPalCache, &behindScratch))
+		if (!sampleOne(*behindImg, bp, Src.behind, Src.behindIdx, x, y, behind, bc, behindScratch, behindCache, under, n, under2Ptr, behindFloorCache, behindOutlineCache, behindPalCache))
 			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
 	};
-	for (int y = y0; y < y1; ++y) {
-		for (int x = 0; x < w; ++x) {
-			const size_t at = static_cast<size_t>(y) * pal->pitch + x;
-			const uint8_t index = pixels[at];
-			const SDL_Color c = live[index];
-			const uint32_t flat = 0xFF000000U | (c.r << 16) | (c.g << 8) | c.b;
-			uint32_t *dst = &frameBuf[static_cast<size_t>(y) * n * outW + static_cast<size_t>(x) * n];
-			const PixelProvenance *p = havePlane ? &Src.plane[at] : nullptr; // (PrepareRows cleared the pixels drawn before the view was drawn anew)
-			const HdImage *img = p != nullptr && p->image != 0 && p->written == index ? &Images[p->image] : nullptr;
-			if (img == nullptr && p != nullptr && zoomed(*p, index, x, y)) {
-				zoomBlock(x, y, dst, outW);
-				continue;
-			}
-			if (img == nullptr && p != nullptr && haveBehind && IsTint(*p, index) && !Src.Stale(*p, x, y)) {
-				// A see-through box (Tint): the HD block of what was behind it, blended half with the box's colour as often as the box went over it
-				uint32_t under[64];
-				behindBlock(at, x, y, under);
-				TintBlock(under, n * n, live[p->source], p->light);
-				for (int j = 0; j < n; ++j)
-					std::copy_n(&under[j * n], n, dst + static_cast<size_t>(j) * outW);
-				continue;
-			}
-			if (img == nullptr || img->w == 0) {
-				FillBlock(dst, outW, n, flat);
-				continue;
-			}
-			if (p->blend != 0 && Src.Blended(*p, at)) {
-				// See-through: the art, graded by the index it was lit to, half over what was behind it (paletteTransparencyLookup's rule, in
-				// true colour); where the art has no pixel, the pixel's own colour, as the game blended it
-				uint32_t under[64];
-				behindBlock(at, x, y, under);
-				const SDL_Color lc = live[Src.blendLit[at]];
-				if (!Sample(*img, *p, x, y, lc, GradeOf(*p, Src.plane, pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch)) {
+	auto runRange = [&](int ry0, int ry1) {
+		for (int y = ry0; y < ry1; ++y) {
+			for (int x = 0; x < w; ++x) {
+				const size_t at = static_cast<size_t>(y) * pal->pitch + x;
+				const uint8_t index = pixels[at];
+				const SDL_Color c = live[index];
+				const uint32_t flat = 0xFF000000U | (c.r << 16) | (c.g << 8) | c.b;
+				uint32_t *dst = &frameBuf[static_cast<size_t>(y) * n * outW + static_cast<size_t>(x) * n];
+				const PixelProvenance *p = havePlane ? &Src.plane[at] : nullptr; // (PrepareRows cleared the pixels drawn before the view was drawn anew)
+				const HdImage *img = p != nullptr && p->image != 0 && p->written == index ? &Images[p->image] : nullptr;
+				if (img == nullptr && p != nullptr && zoomed(*p, index, x, y)) {
+					zoomBlock(x, y, dst, outW);
+					continue;
+				}
+				if (img == nullptr && p != nullptr && haveBehind && IsTint(*p, index) && !Src.Stale(*p, x, y)) {
+					// A see-through box (Tint): the HD block of what was behind it, blended half with the box's colour as often as the box went over it
+					uint32_t under[64];
+					behindBlock(at, x, y, under);
+					TintBlock(under, n * n, live[p->source], p->light);
+					for (int j = 0; j < n; ++j)
+						std::copy_n(&under[j * n], n, dst + static_cast<size_t>(j) * outW);
+					continue;
+				}
+				if (img == nullptr || img->w == 0) {
 					FillBlock(dst, outW, n, flat);
 					continue;
 				}
-				uint32_t alpha = 0; // (BlendAlphaScope: the art's own share, a fading roof; else half)
-				if (Src.blendAlphas != nullptr && !Src.blendAlphas->empty()) {
-					if (const auto found = Src.blendAlphas->find(p->serial); found != Src.blendAlphas->end()) alpha = found->second;
-				}
-				for (int j = 0; j < n; ++j) {
-					uint32_t *row = dst + static_cast<size_t>(j) * outW;
-					for (int i = 0; i < n; ++i) {
-						const uint32_t a = row[i], b = under[j * n + i];
-						if (alpha != 0) {
-							const auto mix = [&](int shift) { return ((((a >> shift) & 0xFF) * alpha + ((b >> shift) & 0xFF) * (255 - alpha) + 127) / 255) << shift; };
-							row[i] = 0xFF000000U | mix(16) | mix(8) | mix(0);
-							continue;
-						}
-						row[i] = 0xFF000000U | ((a & b & 0xFFFFFFU) + (((a ^ b) & 0xFEFEFEU) >> 1)); // per channel (a + b) / 2, as BlendColors
+				if (p->blend != 0 && Src.Blended(*p, at)) {
+					// See-through: the art, graded by the index it was lit to, half over what was behind it (paletteTransparencyLookup's rule, in
+					// true colour); where the art has no pixel, the pixel's own colour, as the game blended it
+					uint32_t under[64];
+					behindBlock(at, x, y, under);
+					const SDL_Color lc = live[Src.blendLit[at]];
+					if (!sampleOne(*img, *p, Src.plane, pixels, x, y, Src.blendLit[at], lc, scratch, cache, dst, outW, under, floorCache, outlineCache, palCache)) {
+						FillBlock(dst, outW, n, flat);
+						continue;
 					}
+					uint32_t alpha = 0; // (BlendAlphaScope: the art's own share, a fading roof; else half)
+					if (Src.blendAlphas != nullptr && !Src.blendAlphas->empty()) {
+						if (const auto found = Src.blendAlphas->find(p->serial); found != Src.blendAlphas->end()) alpha = found->second;
+					}
+					for (int j = 0; j < n; ++j) {
+						uint32_t *row = dst + static_cast<size_t>(j) * outW;
+						for (int i = 0; i < n; ++i) {
+							const uint32_t a = row[i], b = under[j * n + i];
+							if (alpha != 0) {
+								const auto mix = [&](int shift) { return ((((a >> shift) & 0xFF) * alpha + ((b >> shift) & 0xFF) * (255 - alpha) + 127) / 255) << shift; };
+								row[i] = 0xFF000000U | mix(16) | mix(8) | mix(0);
+								continue;
+							}
+							row[i] = 0xFF000000U | ((a & b & 0xFFFFFFU) + (((a ^ b) & 0xFEFEFEU) >> 1)); // per channel (a + b) / 2, as BlendColors
+						}
+					}
+					continue;
 				}
-				continue;
-			}
-			if (p->free != 0 && haveBehind) {
-				// Free silhouette: only sample behindBlock when the foreground block has any non-opaque pixel
-				if (BlockAllOpaque(*img, *p, x, y, n)) {
-					if (!Sample(*img, *p, x, y, c, GradeOf(*p, Src.plane, pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
+				if (p->free != 0 && haveBehind) {
+					// Free silhouette: only sample behindBlock when the foreground block has any non-opaque pixel (or shadow2 suppression in bottom 14 rows)
+					const bool needBehind = (DynamicLightingActive && img->hasShadow2 && (y - p->top) > img->loH - 14) || !BlockAllOpaque(*img, *p, x, y, n);
+					if (!needBehind) {
+						if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, nullptr, floorCache, outlineCache, palCache))
+							FillBlock(dst, outW, n, flat);
+						continue;
+					}
+					uint32_t under[64];
+					behindBlock(at, x, y, under);
+					if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, under, floorCache, outlineCache, palCache))
 						FillBlock(dst, outW, n, flat);
 					continue;
 				}
-				uint32_t under[64];
-				behindBlock(at, x, y, under);
-				if (!Sample(*img, *p, x, y, c, GradeOf(*p, Src.plane, pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, under, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
+				if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, nullptr, floorCache, outlineCache, palCache))
 					FillBlock(dst, outW, n, flat);
-				continue;
 			}
-			if (!Sample(*img, *p, x, y, c, GradeOf(*p, Src.plane, pixels, pal->pitch, w, pal->h, x, y, live, scratch, cache), dst, outW, nullptr, FloorFactorOf(*p, floorCache), live, &outlineCache, &palCache, &scratch))
-				FillBlock(dst, outW, n, flat);
 		}
+	};
+	if (nextRow != nullptr && chunk > 0) {
+		for (;;) {
+			const int cy0 = nextRow->fetch_add(chunk, std::memory_order_relaxed);
+			if (cy0 >= h) break;
+			runRange(cy0, std::min(h, cy0 + chunk));
+		}
+	} else {
+		runRange(y0, y1);
 	}
 }
 
@@ -4414,12 +5925,14 @@ void SnapshotRows(SDL_Surface *live, int y0, int y1);
 int ComposeThreads = 0;
 
 struct ComposePool {
+	static constexpr int DynamicChunkRows = 16;
 	int numThreads = 1;
 	std::vector<std::thread> workers;
 	std::vector<BandSums> sums;
 	std::mutex mtx;
 	std::condition_variable cvStart;
 	std::condition_variable cvDone;
+	std::atomic<int> nextRow { 0 };
 	uint64_t gen = 0;
 	int phase = 0;
 	int remaining = 0;
@@ -4459,6 +5972,18 @@ struct ComposePool {
 			ComposePackIcons(pal, buf, stride, y0, y1);
 	}
 
+	void RunWork(int t, int myPhase, SDL_Surface *pal, uint32_t *buf, int stride, int rows, bool grading)
+	{
+		if (myPhase == 2) {
+			// Dynamic 16-row work-stealing eliminates thread tail imbalance between pitch-black/HUD rows and lit dungeon center rows
+			ComposeRows(pal, 0, pal->h, buf, stride, &nextRow, DynamicChunkRows);
+			return;
+		}
+		const int y0 = t * rows;
+		const int y1 = std::min(pal->h, y0 + rows);
+		if (y0 < y1) RunBand(myPhase, pal, buf, stride, y0, y1, grading ? &sums[t] : nullptr);
+	}
+
 	void WorkerLoop(int t)
 	{
 		uint64_t myGen = 0;
@@ -4480,9 +6005,7 @@ struct ComposePool {
 				rows = curRows;
 				grading = curGrading;
 			}
-			const int y0 = t * rows;
-			const int y1 = std::min(pal->h, y0 + rows);
-			if (y0 < y1) RunBand(myPhase, pal, buf, stride, y0, y1, grading ? &sums[t] : nullptr);
+			RunWork(t, myPhase, pal, buf, stride, rows, grading);
 			{
 				std::lock_guard<std::mutex> lk(mtx);
 				if (--remaining == 0) cvDone.notify_one();
@@ -4491,11 +6014,13 @@ struct ComposePool {
 	}
 
 	/**
-	 * Runs the phase ``p`` over ``pal``'s rows in bands of ``rows``, the first on the calling thread: 1 PrepareRows, 2 ComposeRows, 3
-	 * ComposeOverlays, 4 SnapshotRows, 5 ComposePackIcons. One caller at a time (the main thread, or the pipeline's thread while the main thread draws).
+	 * Runs the phase ``p`` over ``pal``'s rows (static bands of ``rows`` or dynamic 16-row chunks for ComposeRows), the first on the calling thread:
+	 * 1 PrepareRows, 2 ComposeRows, 3 ComposeOverlays, 4 SnapshotRows, 5 ComposePackIcons.
+	 * One caller at a time (the main thread, or the pipeline's thread while the main thread draws).
 	 */
 	void Dispatch(int p, SDL_Surface *pal, uint32_t *buf, int stride, int rows, bool grading)
 	{
+		if (p == 2) nextRow.store(0, std::memory_order_relaxed);
 		if (numThreads > 1) {
 			{
 				std::lock_guard<std::mutex> lk(mtx);
@@ -4510,8 +6035,7 @@ struct ComposePool {
 			}
 			cvStart.notify_all();
 		}
-		const int y1 = std::min(pal->h, rows);
-		if (0 < y1) RunBand(p, pal, buf, stride, 0, y1, grading ? &sums[0] : nullptr);
+		RunWork(0, p, pal, buf, stride, rows, grading);
 		if (numThreads > 1) {
 			std::unique_lock<std::mutex> lk(mtx);
 			cvDone.wait(lk, [&]() { return remaining == 0; });
@@ -4627,6 +6151,7 @@ void ComposePass(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 		const PhaseTimer timer(perf::Merge);
 		if (grading) PrepareGrades(pool.sums, pal->format->palette->colors);
 	}
+	PrepareDynamicLighting(pal);
 	{
 		const PhaseTimer timer(perf::Rows);
 		pool.Dispatch(2, pal, frameBuf, frameStride, rows, grading);
@@ -4720,6 +6245,7 @@ struct Snapshot {
 	std::unordered_map<uint32_t, uint8_t> blendAlphas;
 	std::unordered_map<uint32_t, DrawOutlineInfo> drawOutlines;
 	std::unordered_set<uint32_t> chromaticLocal;
+	DynamicLightSnapshot dynLight;
 	ComposeSource src;
 	SDL_Texture *texture = nullptr; ///< the texture it is composed into (locked) or uploaded to (from Frame, when dumped)
 	bool locked = false;
@@ -4884,10 +6410,29 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	snap.blendAlphas = BlendAlphas;
 	snap.drawOutlines = DrawOutlines;
 	snap.chromaticLocal = ChromaticLocalDraws;
+	snap.dynLight.camTx = LiveDynLight.camTx;
+	snap.dynLight.camTy = LiveDynLight.camTy;
+	snap.dynLight.camCx = LiveDynLight.camCx;
+	snap.dynLight.camCy = LiveDynLight.camCy;
+	snap.dynLight.viewTransformValid = LiveDynLight.viewTransformValid;
+	snap.dynLight.viewIsTown = LiveDynLight.viewIsTown;
+	snap.dynLight.viewFrameTick = LiveDynLight.viewFrameTick;
+	snap.dynLight.lights = LiveDynLight.lights;
+	snap.dynLight.casters = LiveDynLight.casters;
+	snap.dynLight.dungeonLightGrid = LiveDynLight.dungeonLightGrid;
+	snap.dynLight.dungeonLightW = LiveDynLight.dungeonLightW;
+	snap.dynLight.dungeonLightH = LiveDynLight.dungeonLightH;
+	if (snap.dynLight.occlusionGeneration != LiveDynLight.occlusionGeneration || snap.dynLight.occlusionW != LiveDynLight.occlusionW || snap.dynLight.occlusionH != LiveDynLight.occlusionH) {
+		snap.dynLight.occlusionGrid = LiveDynLight.occlusionGrid;
+		snap.dynLight.occlusionW = LiveDynLight.occlusionW;
+		snap.dynLight.occlusionH = LiveDynLight.occlusionH;
+		snap.dynLight.occlusionGeneration = LiveDynLight.occlusionGeneration;
+	}
 	if (snap.zoom.gen != ZoomLive.gen) CopyZoom(snap.zoom, ZoomLive);
 	ComposeSource &s = snap.src;
 	s = live0;
 	s.zoom = &snap.zoom;
+	s.dynLight = &snap.dynLight;
 	s.plane = snap.havePlane ? snap.plane.data() : nullptr;
 	s.behind = snap.haveBehind ? snap.behind.data() : nullptr;
 	s.behindIdx = snap.haveBehind ? snap.behindIdx.data() : nullptr;
@@ -5335,6 +6880,8 @@ void Init()
 				}
 				if (!slot.keys.empty()) LookTables[family].push_back(std::move(slot));
 			}
+		} else if (!kind.empty() && kind[0] != '#') {
+			LogWarn("HD: ignoring unknown hd.txt directive '{}'", kind);
 		}
 	}
 	Scale = std::clamp(Scale, 1, 8);
@@ -6911,7 +8458,7 @@ void MarkOffThread(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t l
 	PixelProvenance *p = d.plane + off;
 	for (unsigned i = 0; i < n; ++i) {
 		const uint8_t lit = lights != nullptr ? static_cast<uint8_t>(lights[i] & 15) : light;
-		p[i] = { d.image, d.left, d.top, src != nullptr ? src[i] : color, dst[i], 0, 0, d.shade, lit, 0, 0, d.serial };
+		p[i] = { d.image, d.left, d.top, src != nullptr ? src[i] : color, dst[i], 0, 0, d.shade, lit, 0, 0, 0, d.serial };
 	}
 }
 
@@ -6955,6 +8502,7 @@ void ForgetView(const Surface &out)
 	BlendAlphas.clear();
 	DrawOutlines.clear();
 	ChromaticLocalDraws.clear();
+	LiveDynLight.casters.clear();
 	++ViewClock;
 }
 
@@ -7198,7 +8746,14 @@ SpriteScope::SpriteScope(const Surface &out, Point position, ClxSprite clx, cons
 	const int top = out.region.y + position.y - clx.height() + 1;
 	// Art with a box of its own covers that rectangle instead of the sprite's: its top-left is what the pixels record
 	const bool boxed = image != 0 && Images[image].boxed;
-	Begin(out, image, left + (boxed ? Images[image].boxDx : 0), top + (boxed ? Images[image].boxDy : 0), true);
+	const int drawLeft = left + (boxed ? Images[image].boxDx : 0);
+	const int drawTop = top + (boxed ? Images[image].boxDy : 0);
+	Begin(out, image, drawLeft, drawTop, true);
+	if (ActiveCasterScope.active && image != 0 && out.surface == Target && TrackPlane == Plane.data() && TrackImage == image) {
+		LiveDynLight.casters.push_back({ image, ActiveCasterScope.footWx, ActiveCasterScope.footWy,
+		    ActiveCasterScope.footSx, ActiveCasterScope.footSy, static_cast<int16_t>(drawLeft), static_cast<int16_t>(drawTop),
+		    Images[image].hasShadow2 });
+	}
 	{
 		// Through a TRN that isn't a light table, the art is recoloured (unless its own art shows the TRN already): graded locally, as are
 		// draws whose pixels don't share one light
@@ -7677,7 +9232,7 @@ void DrawProp(const Surface &out, const Prop &prop, Point pillarTopLeft, const u
 				BehindIdx[at] = index;
 				// free == 2: foliage drawn later goes under it, and it stays out of its light level's grade (which it takes)
 				Plane[at] = { image, static_cast<int16_t>(left), static_cast<int16_t>(top), source, written, 2, 0, shade,
-					static_cast<uint8_t>(std::min(level, 15)), static_cast<uint8_t>(blend != nullptr ? 1 : 0), 0, serial };
+					static_cast<uint8_t>(std::min(level, 15)), static_cast<uint8_t>(blend != nullptr ? 1 : 0), 0, 0, serial };
 				if (blend != nullptr) BlendLit[at] = lit;
 			}
 			pixels[at] = written;
@@ -7755,7 +9310,7 @@ FloorOnlyScope::~FloorOnlyScope()
 			const uint8_t source = art->propSource[static_cast<size_t>(sy) * art->loW + sx];
 			if (source == 0) continue;
 			pixels[at] = tbl_[source];
-			Plane[at] = { image_, left_, top_, source, tbl_[source], 0, 0, shade, light, 0, 0, serial_ };
+			Plane[at] = { image_, left_, top_, source, tbl_[source], 0, 0, shade, light, 0, 0, 1, serial_ };
 		}
 	}
 	for (int j = 0; j < 32; ++j) {
@@ -7769,6 +9324,162 @@ FloorOnlyScope::~FloorOnlyScope()
 			if (tracked) Plane[at] = prov_[j * 64 + i];
 		}
 	}
+}
+
+void SetViewTransform(Point firstTile, Displacement offset, bool isTown, uint32_t frameTick)
+{
+	LiveDynLight.camTx = static_cast<float>(firstTile.x) + 0.5f;
+	LiveDynLight.camTy = static_cast<float>(firstTile.y) + 0.5f;
+	LiveDynLight.camCx = static_cast<float>(offset.deltaX) + 32.0f;
+	LiveDynLight.camCy = static_cast<float>(offset.deltaY) - 16.0f;
+	LiveDynLight.viewTransformValid = true;
+	LiveDynLight.viewIsTown = isTown;
+	LiveDynLight.viewFrameTick = frameTick;
+}
+
+void SetOcclusionGrid(const uint8_t *solidGrid, int width, int height)
+{
+	if (solidGrid == nullptr || width <= 0 || height <= 0) {
+		if (!LiveDynLight.occlusionGrid.empty()) {
+			LiveDynLight.occlusionGrid.clear();
+			LiveDynLight.occlusionW = LiveDynLight.occlusionH = 0;
+			++LiveDynLight.occlusionGeneration;
+		}
+		return;
+	}
+	const size_t n = static_cast<size_t>(width) * height;
+	if (LiveDynLight.occlusionW != width || LiveDynLight.occlusionH != height || LiveDynLight.occlusionGrid.size() != n
+	    || std::memcmp(LiveDynLight.occlusionGrid.data(), solidGrid, n) != 0) {
+		LiveDynLight.occlusionGrid.assign(solidGrid, solidGrid + n);
+		LiveDynLight.occlusionW = width;
+		LiveDynLight.occlusionH = height;
+		++LiveDynLight.occlusionGeneration;
+	}
+}
+
+void SetDungeonLightGrid(const uint8_t *dLightGrid, int width, int height)
+{
+	if (dLightGrid == nullptr || width <= 0 || height <= 0) {
+		LiveDynLight.dungeonLightGrid.clear();
+		LiveDynLight.dungeonLightW = LiveDynLight.dungeonLightH = 0;
+		return;
+	}
+	const size_t n = static_cast<size_t>(width) * height;
+	LiveDynLight.dungeonLightGrid.assign(dLightGrid, dLightGrid + n);
+	LiveDynLight.dungeonLightW = width;
+	LiveDynLight.dungeonLightH = height;
+}
+
+void SetDynamicLights(const DynamicLight *lights, size_t count)
+{
+	LiveDynLight.lights.clear();
+	if (lights != nullptr && count > 0) LiveDynLight.lights.assign(lights, lights + count);
+}
+
+ShadowCasterScope::ShadowCasterScope(float footWx, float footWy, int footSx, int footSy)
+{
+	if (!Active || LiveDynLight.viewIsTown) return;
+	active_ = true;
+	ActiveCasterScope = { true, footWx, footWy, static_cast<int16_t>(footSx), static_cast<int16_t>(footSy) };
+}
+
+ShadowCasterScope::~ShadowCasterScope()
+{
+	if (active_) ActiveCasterScope.active = false;
+}
+
+DecodedNormal DecodeNormalRoughness(uint8_t r, uint8_t g, uint8_t b)
+{
+	return DecodeNormalFast(r, g, b, GetColorLuts());
+}
+
+float TraceWallVisibilityDDA(const uint8_t *solidGrid, int width, int height, float x0, float y0, float x1, float y1)
+{
+	return TraceWallVisibilityDDAImpl(solidGrid, width, height, x0, y0, x1, y1);
+}
+
+void ProjectShadowPoint(float fx, float fy, float lx, float ly, float lz, float h, float &dsx, float &dsy)
+{
+	ProjectShadowPointImpl(fx, fy, lx, ly, lz, h, dsx, dsy);
+}
+
+uint32_t ShadeNormalPixel(uint8_t albedoR, uint8_t albedoG, uint8_t albedoB, const DecodedNormal &nrm,
+    float px, float py, float pz, float dLightVal, const DynamicLight *lights, const float *visibilities, size_t lightCount)
+{
+	if (dLightVal >= 14.95f) return 0xFF000000U;
+	const ColorSpaceLuts &luts = GetColorLuts();
+	const float ar = luts.srgbToLin[albedoR];
+	const float ag = luts.srgbToLin[albedoG];
+	const float ab = luts.srgbToLin[albedoB];
+
+	const float darkFrac = std::clamp(1.0f - dLightVal * (1.0f / 15.0f), 0.0f, 1.0f);
+	const float eDark = darkFrac * std::sqrt(darkFrac);
+	const float fogMask = std::clamp((15.0f - dLightVal) * 0.45f, 0.0f, 1.0f);
+
+	float cr = ar * 0.14f * eDark;
+	float cg = ag * 0.15f * eDark;
+	float cb = ab * 0.18f * eDark;
+
+	constexpr float Vx = 0.6123724f;
+	constexpr float Vy = 0.6123724f;
+	constexpr float Vz = 0.5000000f;
+
+	const float s = 1.0f - nrm.roughness;
+	const float s2 = s * s;
+	const float specPow = 6.0f + 90.0f * s2;
+	const float kSpec = 0.85f * s2;
+	const float metalMix = s * std::sqrt(s);
+	const float f0r = 0.04f + (ar - 0.04f) * metalMix;
+	const float f0g = 0.04f + (ag - 0.04f) * metalMix;
+	const float f0b = 0.04f + (ab - 0.04f) * metalMix;
+	const float wWrap = 0.12f * nrm.roughness;
+	const float invWrap = 1.0f / (1.0f + wWrap);
+
+	for (size_t i = 0; i < lightCount; ++i) {
+		const DynamicLight &L = lights[i];
+		const float vis = visibilities != nullptr ? visibilities[i] : 1.0f;
+		if (vis <= 0.002f) continue;
+		const float dx = L.wx - px;
+		const float dy = L.wy - py;
+		const float dz = L.wz - pz;
+		const float d2 = dx * dx + dy * dy + dz * dz;
+		const float r2 = L.radius * L.radius;
+		if (d2 >= r2) continue;
+		const float u = 1.0f - d2 / r2;
+		const float atten = (u * u) / (1.0f + 0.35f * d2);
+		const float invD = 1.0f / std::max(std::sqrt(d2), 0.001f);
+		const float lx = dx * invD;
+		const float ly = dy * invD;
+		const float lz = dz * invD;
+		const float ndotlRaw = nrm.nx * lx + nrm.ny * ly + nrm.nz * lz;
+		const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f);
+		float spec = 0.0f;
+		if (ndotlRaw > 0.0f && kSpec > 0.005f) {
+			const float hx = lx + Vx;
+			const float hy = ly + Vy;
+			const float hz = lz + Vz;
+			const float hLen = std::sqrt(hx * hx + hy * hy + hz * hz);
+			if (hLen > 1e-4f) {
+				const float ndoth = std::max(0.0f, (nrm.nx * hx + nrm.ny * hy + nrm.nz * hz) / hLen);
+				if (ndoth > 0.05f) {
+					const float tSmooth = std::clamp(ndotlRaw * (1.0f / 0.15f), 0.0f, 1.0f);
+					const float smooth = tSmooth * tSmooth * (3.0f - 2.0f * tSmooth);
+					spec = kSpec * FastSpecPow(ndoth, specPow) * smooth;
+				}
+			}
+		}
+		const float weight = L.intensity * atten * vis * fogMask;
+		cr += (ar * ndotlDiff + f0r * spec) * L.r * weight;
+		cg += (ag * ndotlDiff + f0g * spec) * L.g * weight;
+		cb += (ab * ndotlDiff + f0b * spec) * L.b * weight;
+	}
+
+	const float peak = std::max({ cr, cg, cb });
+	const float tm = 1.0f / (1.0f + 0.28f * peak);
+	const uint32_t outR = luts.linToSrgb[std::clamp(static_cast<int>(cr * tm * 4095.0f + 0.5f), 0, 4095)];
+	const uint32_t outG = luts.linToSrgb[std::clamp(static_cast<int>(cg * tm * 4095.0f + 0.5f), 0, 4095)];
+	const uint32_t outB = luts.linToSrgb[std::clamp(static_cast<int>(cb * tm * 4095.0f + 0.5f), 0, 4095)];
+	return 0xFF000000U | (outR << 16) | (outG << 8) | outB;
 }
 
 void RequestDump(std::string_view name)
@@ -8017,6 +9728,7 @@ uint8_t TrackUnder = 0;
 uint8_t TrackShade = 0;
 bool TrackBlend = false;
 uint8_t TrackOutline = 0;
+uint8_t TrackFloor = 0;
 
 uint8_t LightLevelOf(const uint8_t * /*table*/) { return 0; }
 void KeepBehind(const uint8_t * /*dst*/, unsigned /*n*/) { }
@@ -8139,6 +9851,20 @@ FloorOnlyScope::FloorOnlyScope(const Surface &out, Point /*bottomLeft*/, const u
 }
 FloorOnlyScope::~FloorOnlyScope() = default;
 bool InFloorDiamond(int /*x*/, int /*k*/) { return false; }
+void SetViewTransform(Point /*firstTile*/, Displacement /*offset*/, bool /*isTown*/, uint32_t /*frameTick*/) { }
+void SetOcclusionGrid(const uint8_t * /*solidGrid*/, int /*width*/, int /*height*/) { }
+void SetDungeonLightGrid(const uint8_t * /*dLightGrid*/, int /*width*/, int /*height*/) { }
+void SetDynamicLights(const DynamicLight * /*lights*/, size_t /*count*/) { }
+ShadowCasterScope::ShadowCasterScope(float /*footWx*/, float /*footWy*/, int /*footSx*/, int /*footSy*/) { }
+ShadowCasterScope::~ShadowCasterScope() = default;
+DecodedNormal DecodeNormalRoughness(uint8_t /*r*/, uint8_t /*g*/, uint8_t /*b*/) { return {}; }
+float TraceWallVisibilityDDA(const uint8_t * /*solidGrid*/, int /*width*/, int /*height*/, float /*x0*/, float /*y0*/, float /*x1*/, float /*y1*/) { return 1.0f; }
+void ProjectShadowPoint(float /*fx*/, float /*fy*/, float /*lx*/, float /*ly*/, float /*lz*/, float /*h*/, float &dsx, float &dsy) { dsx = dsy = 0.0f; }
+uint32_t ShadeNormalPixel(uint8_t /*albedoR*/, uint8_t /*albedoG*/, uint8_t /*albedoB*/, const DecodedNormal & /*nrm*/,
+    float /*px*/, float /*py*/, float /*pz*/, float /*dLightVal*/, const DynamicLight * /*lights*/, const float * /*visibilities*/, size_t /*lightCount*/)
+{
+	return 0xFF000000U;
+}
 bool DrawPackIcon(const Surface & /*out*/, std::string_view /*packPath*/, Rectangle /*dest*/) { return false; }
 bool DrawPackImage(const Surface & /*out*/, std::string_view /*packPath*/, Rectangle /*dest*/, const PackImageOptions & /*options*/) { return false; }
 bool HasPackImage(std::string_view /*packPath*/) { return false; }

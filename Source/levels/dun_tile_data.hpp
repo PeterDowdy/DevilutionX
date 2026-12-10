@@ -108,7 +108,7 @@ extern uint8_t dPreLight[MAXDUNX][MAXDUNY];
 /** Holds various information about dungeon tiles, @see DungeonFlag */
 extern DungeonFlag dFlags[MAXDUNX][MAXDUNY];
 /** Contains the player numbers (players array indices) of the map. negative id indicates player moving. */
-extern int8_t dPlayer[MAXDUNX][MAXDUNY];
+extern DVL_API_FOR_TEST int8_t dPlayer[MAXDUNX][MAXDUNY];
 /**
  * Contains the NPC numbers of the map. The NPC number represents a
  * towner number (towners array index) in Tristram and a monster number
@@ -206,6 +206,7 @@ constexpr bool IsTileLit(Point position)
 	return HasAnyOf(SOLData[dPiece[coords.x][coords.y]], property);
 }
 
+void ApplyLevelSOLDataFixes(dungeon_type type);
 std::expected<void, std::string> LoadLevelSOLData();
 void SetDungeonMicros(std::unique_ptr<std::byte[]> &dungeonCels, uint_fast8_t &microTileLen);
 

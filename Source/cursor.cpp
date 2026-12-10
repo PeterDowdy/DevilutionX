@@ -560,8 +560,12 @@ void CheckRportal()
 		if (missile._mitype == MissileID::RedPortal) {
 			if (EntranceBoundaryContains(missile.position.tile, cursPosition)) {
 				trigflag = true;
-				InfoString = _("Portal to");
-				AddInfoBoxString(!setlevel ? _("The Unholy Altar") : _("level 15"));
+				if (!setlevel && currlevel == 13) {
+					InfoString = _("Up to town");
+				} else {
+					InfoString = _("Portal to");
+					AddInfoBoxString(!setlevel ? _("The Unholy Altar") : _("level 15"));
+				}
 				cursPosition = missile.position.tile;
 			}
 		}

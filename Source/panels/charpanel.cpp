@@ -83,6 +83,8 @@ UiFlags GetMaxManaColor()
 
 UiFlags GetMaxHealthColor()
 {
+	if (InspectPlayer->blackDeathDrain > 0)
+		return UiFlags::ColorRed;
 	return InspectPlayer->_pMaxHP > InspectPlayer->_pMaxHPBase ? UiFlags::ColorBlue : UiFlags::ColorWhite;
 }
 

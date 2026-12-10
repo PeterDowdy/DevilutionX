@@ -277,6 +277,7 @@ struct PixelProvenance {
 	                     ///< for a see-through box's pixel (Tint): how many times the box went over it
 	uint8_t blend : 1;   ///< drawn half over what was behind it (see "See-through" at the top of this file; MarkBlend)
 	uint8_t outline : 1; ///< drawn with an HD-alpha outline around the art (text outlines; OutlineScope)
+	uint8_t floor : 1;   ///< drawn during the floor pass (FloorPassScope): eligible to receive Tier 1 ground shadows
 	uint32_t serial;     ///< which draw wrote the pixel
 };
 
@@ -308,6 +309,8 @@ extern uint8_t TrackShade;
 extern bool TrackBlend;
 /** Set while an outlined font glyph draws with HD art (OutlineScope): its outline is generated from the HD glyph's alpha channel. */
 extern uint8_t TrackOutline;
+/** Set while DrawFloor draws ground floor tiles (FloorPassScope): tags pixels as ground-plane for Tier 1 shadows. */
+extern uint8_t TrackFloor;
 /** PixelProvenance::shade of a draw graded by light level: it alone needs each pixel's light level (MarkLights, LightLevelOf). */
 constexpr uint8_t ShadeByLevel = 3;
 
@@ -332,14 +335,14 @@ inline void Mark(const uint8_t *dst, const uint8_t *src, unsigned n, uint8_t lig
 	PixelProvenance *p = plane + off;
 	const uint32_t img = TrackImage;
 	const int16_t left = TrackLeft, top = TrackTop;
-	const uint8_t free = TrackFree, under = TrackUnder, shade = TrackShade, outline = TrackOutline;
+	const uint8_t free = TrackFree, under = TrackUnder, shade = TrackShade, outline = TrackOutline, floor = TrackFloor;
 	const uint32_t serial = TrackSerial;
 	for (unsigned i = 0; i < n; ++i) {
 		if (under != 0 && p[i].free == 2) {
 			const_cast<uint8_t *>(dst)[i] = p[i].written; // foliage goes under a free sprite's extension
 			continue;
 		}
-		p[i] = { img, left, top, src[i], dst[i], free, under, shade, light, 0, outline, serial };
+		p[i] = { img, left, top, src[i], dst[i], free, under, shade, light, 0, outline, floor, serial };
 	}
 }
 
@@ -355,14 +358,14 @@ inline void MarkLights(const uint8_t *dst, const uint8_t *src, unsigned n, const
 	PixelProvenance *p = plane + off;
 	const uint32_t img = TrackImage;
 	const int16_t left = TrackLeft, top = TrackTop;
-	const uint8_t free = TrackFree, under = TrackUnder, shade = TrackShade, outline = TrackOutline;
+	const uint8_t free = TrackFree, under = TrackUnder, shade = TrackShade, outline = TrackOutline, floor = TrackFloor;
 	const uint32_t serial = TrackSerial;
 	for (unsigned i = 0; i < n; ++i) {
 		if (under != 0 && p[i].free == 2) {
 			const_cast<uint8_t *>(dst)[i] = p[i].written;
 			continue;
 		}
-		p[i] = { img, left, top, src[i], dst[i], free, under, shade, static_cast<uint8_t>(lights[i] & 15), 0, outline, serial };
+		p[i] = { img, left, top, src[i], dst[i], free, under, shade, static_cast<uint8_t>(lights[i] & 15), 0, outline, floor, serial };
 	}
 }
 
@@ -381,14 +384,14 @@ inline void MarkFill(const uint8_t *dst, uint8_t color, unsigned n)
 	PixelProvenance *p = plane + off;
 	const uint32_t img = TrackImage;
 	const int16_t left = TrackLeft, top = TrackTop;
-	const uint8_t free = TrackFree, under = TrackUnder, shade = TrackShade, outline = TrackOutline;
+	const uint8_t free = TrackFree, under = TrackUnder, shade = TrackShade, outline = TrackOutline, floor = TrackFloor;
 	const uint32_t serial = TrackSerial;
 	for (unsigned i = 0; i < n; ++i) {
 		if (under != 0 && p[i].free == 2) {
 			const_cast<uint8_t *>(dst)[i] = p[i].written; // foliage goes under a free sprite's extension
 			continue;
 		}
-		p[i] = { img, left, top, color, dst[i], free, under, shade, 0, 0, outline, serial };
+		p[i] = { img, left, top, color, dst[i], free, under, shade, 0, 0, outline, floor, serial };
 	}
 }
 
@@ -900,6 +903,83 @@ public:
 	FoliageScope(const FoliageScope &) = delete;
 	FoliageScope &operator=(const FoliageScope &) = delete;
 };
+
+/** While it lives, draws are tagged as floor-pass ground pixels (eligible to receive Tier 1 projected shadows). */
+class FloorPassScope {
+public:
+	FloorPassScope() { TrackFloor = 1; }
+	~FloorPassScope() { TrackFloor = 0; }
+	FloorPassScope(const FloorPassScope &) = delete;
+	FloorPassScope &operator=(const FloorPassScope &) = delete;
+};
+
+/** Flags for DynamicLight::flags. */
+constexpr uint8_t LightFlagWallShadow = 1 << 0;   ///< Tier 2 2D DDA wall/pillar occlusion & shadows
+constexpr uint8_t LightFlagSpriteShadow = 1 << 1; ///< Tier 1 projected 2D sprite ground shadows
+constexpr uint8_t LightFlagFlicker = 1 << 2;      ///< Subtle organic flicker
+constexpr uint8_t LightFlagStatic = 1 << 3;       ///< Static world light (caches Tier 2 DDA visibility across frames)
+
+/** One dynamic colored light source in Diablo world tile coordinates (tx, ty, z). */
+struct DynamicLight {
+	float wx = 0.0f;     ///< World X in tile units (sub-tile accurate)
+	float wy = 0.0f;     ///< World Y in tile units (sub-tile accurate)
+	float wz = 1.0f;     ///< Height in tile units (+Z up)
+	float radius = 5.0f; ///< Falloff radius in tile units
+	float r = 1.0f;      ///< Linear RGB tint
+	float g = 1.0f;
+	float b = 1.0f;
+	float intensity = 1.0f; ///< Peak brightness multiplier
+	uint8_t flags = LightFlagWallShadow | LightFlagSpriteShadow;
+	uint32_t id = 0; ///< Stable key for Tier 2 static caching and deterministic flicker
+};
+
+/** Records the current frame's isometric camera mapping (DrawGame): ``firstTile`` at screen ``offset``, ``isTown`` disables dungeon shading. */
+void SetViewTransform(Point firstTile, Displacement offset, bool isTown, uint32_t frameTick);
+
+/** Uploads the dungeon's light-blocking tile grid (width x height, non-zero = blocks light) for Tier 2 2D DDA occlusion. */
+void SetOcclusionGrid(const uint8_t *solidGrid, int width, int height);
+
+/** Uploads the dungeon's dLight visibility grid (width x height, 0 = bright .. 15 = pitch black) for smooth bilinear fog-of-war envelope. */
+void SetDungeonLightGrid(const uint8_t *dLightGrid, int width, int height);
+
+/** Uploads the active dynamic colored lights for the current frame. */
+void SetDynamicLights(const DynamicLight *lights, size_t count);
+
+/**
+ * While it lives, the next tracked HD sprite draw records itself as a Tier 1 projected ground-shadow caster
+ * anchored at world tile position (``footWx``, ``footWy``) and 1x screen pixel (``footSx``, ``footSy``).
+ */
+class ShadowCasterScope {
+public:
+	ShadowCasterScope(float footWx, float footWy, int footSx, int footSy);
+	~ShadowCasterScope();
+	ShadowCasterScope(const ShadowCasterScope &) = delete;
+	ShadowCasterScope &operator=(const ShadowCasterScope &) = delete;
+
+private:
+	bool active_ = false;
+};
+
+/** Decoded world-space surface normal (Nx, Ny, Nz) and roughness in [0, 1]. */
+struct DecodedNormal {
+	float nx = 0.0f;
+	float ny = 0.0f;
+	float nz = 1.0f;
+	float roughness = 0.88f;
+};
+
+/** Decodes packed linear RGBA normal+roughness bytes (R=enc(Nx), G=enc(Ny), B=roughness) with hemisphere Nz reconstruction. */
+DecodedNormal DecodeNormalRoughness(uint8_t r, uint8_t g, uint8_t b);
+
+/** 2D Amanatides-Woo DDA visibility test between (x0, y0) and (x1, y1) through ``solidGrid`` (width x height); returns 1.0f if clear, 0.0f if blocked. */
+float TraceWallVisibilityDDA(const uint8_t *solidGrid, int width, int height, float x0, float y0, float x1, float y1);
+
+/** Computes 2D ground-plane shadow projection offset (dsx, dsy) in 1x pixels for a sprite pixel at height ``h`` tiles above foot (fx, fy). */
+void ProjectShadowPoint(float fx, float fy, float lx, float ly, float lz, float h, float &dsx, float &dsy);
+
+/** Evaluates normal-mapped ambient + wrapped Lambert diffuse + metallic Blinn-Phong specular + Reinhard tone map for one pixel (returns 0xFFRRGGBB). */
+uint32_t ShadeNormalPixel(uint8_t albedoR, uint8_t albedoG, uint8_t albedoB, const DecodedNormal &nrm,
+    float px, float py, float pz, float dLightVal, const DynamicLight *lights, const float *visibilities, size_t lightCount);
 
 /**
  * Draws an RGBA PNG from the active HD pack (loose file or .hdpk archive) into ``dest`` (in ``out``'s coordinates),
