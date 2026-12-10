@@ -29,6 +29,11 @@
  *     palette, and Hell's blood walls, which its light tables light apart from the ramps and rotate) are graded pixel by pixel, in any
  *     draw, and left out of every sum above: their (reference, live) pairs follow the animation, not the light, and pulled the grade of
  *     the rest of their draw or light level off (a Hell pillar's pixels drawn red and dark);
+ *   - art with a cycle map ("cycle/<file>") animates in its own shapes: each HD pixel the map gives an index is graded by the colour the game
+ *     would draw that index in there (live[light table of the pixel's light level][index]), whatever the 1997 pixel under it is: its art is
+ *     drawn as it looks at the brightest animated colour, and is scaled by that live colour's r + g + b over the brightest animated reference
+ *     colour's (its hues kept). It is never lit by the dynamic lights (lava glows); the art's other pixels take the grade of their draw or light
+ *     level even over an animated 1997 pixel. New lava need not follow the 1997 lava's pixels to pulse;
  *   - a sum lit to black grades to black (the per-pixel grade read a factor of 0 as "add the offset", so art lit to black kept most of
  *     its colour).
  *
@@ -132,6 +137,8 @@
  *                                             (ui_art/heros: Hellfire adds the monk as frame 3, Diablo's new hero): Hellfire's
  *                                             art only, it never falls back to the plain path's (Diablo's) art.
  *   tile/<tileset>/<pillar>.png               a level pillar (.min entry): 64 x 32*rows original pixels
+ *   cycle/tile/<tileset>/<pillar>.png         (or cycle/prop/...) the pillar's (prop's) cycle map, its art's size: per HD pixel the palette
+ *                                             index the art cycles as there (red channel; 0 or clear: none), see "Shading"
  *   palettes/<mpq path>.pal                   768-byte RGB reference palettes
  *   fx/<mpq path without ext>/<group>.<frame>.png   an effect layer for that sprite frame (a spell cast's glow), see below
  *
