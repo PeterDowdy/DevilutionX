@@ -443,7 +443,7 @@ TEST_F(CustomTownSaves, RisingSunLightsItsInsideAndTristramStaysFullyLit)
 	ASSERT_TRUE(inside.ambientLight.has_value());
 	EXPECT_GE(*inside.ambientLight, 6) << "the tavern is dark";
 	EXPECT_TRUE(inside.tint.has_value()) << "firelight";
-	EXPECT_EQ(tristram.lights.size(), 14U) << "the fire, ten candle pairs, the bar lantern, the sconce, the daylight at the door";
+	EXPECT_EQ(tristram.lights.size(), 6U) << "the fire, a candle pair on each table, the bar lantern, the sconce, the daylight at the door";
 	int fires = 0;
 	for (const TownLight &light : tristram.lights) {
 		EXPECT_TRUE(inside.Contains(light.position)) << light.position;
@@ -451,7 +451,7 @@ TEST_F(CustomTownSaves, RisingSunLightsItsInsideAndTristramStaysFullyLit)
 	}
 	EXPECT_EQ(fires, 1);
 	ASSERT_EQ(tristram.decorations.size(), 1U);
-	EXPECT_EQ(tristram.decorations[0].position, Point(54, 50)) << "the flames, on the fire's square";
+	EXPECT_EQ(tristram.decorations[0].position, Point(54, 57)) << "the flames, on the fire's square";
 	EXPECT_EQ(tristram.decorations[0].spritePath, "levels\\risingsun\\firetown") << "the flames in town.pal's colours";
 	EXPECT_EQ(tristram.decorations[0].width, 96);
 	EXPECT_EQ(tristram.decorations[0].offset, Displacement(-32, 0));
@@ -817,7 +817,7 @@ TEST(RisingSunMod, OgdenLeanSpriteIsAWholeCel)
 
 /**
  * The example mod as the game runs it, in Tristram: its added pieces load after Tristram's own, the building stands where init.lua says,
- * its inside is walkable as built (the tables, the aisle, the bar, the ladder), the old inn's squares are open ground, the trophies keep
+ * its inside is walkable as built (the tables, the aisle, the bar, the ladder), the old inns' squares are open ground, the trophies keep
  * their squares' solidity, the roof covers every inside square, and the inside is lit while Tristram stays fully lit.
  */
 TEST_F(CustomTownSaves, RisingSunStandsInTristram)
@@ -837,32 +837,45 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 	ASSERT_TRUE(HasTownInteriors());
 
 	const auto solid = [](Point p) { return TileHasAny(p, TileProperties::Solid); };
-	const Point door { 53, 65 }, street { 53, 66 }, ogden { 49, 58 }, ladder { 48, 60 };
+	const Point door { 53, 65 }, street { 53, 66 }, ogden { 49, 63 }, ladder { 48, 65 };
 	// the inside: its squares are the added pieces, each with a closed building piece over it
 	for (int x = 51; x <= 56; x++) {
-		for (int y = 50; y <= 65; y++) {
+		for (int y = 57; y <= 65; y++) {
 			EXPECT_GE(dPiece[x][y], 1258) << Point(x, y);
 			EXPECT_TRUE(TownRoofPieceAt({ x, y }).has_value()) << Point(x, y);
 		}
 	}
-	// two long tables with a two-square aisle, the fireplace row solid, the bar and the keg
-	for (int y = 52; y <= 61; y++) {
+	// two tables of four (two squares long, a bench on each side: eight seats) with a two-square aisle, the fireplace row solid, the bar
+	// and the keg
+	for (int y = 59; y <= 60; y++) {
 		EXPECT_TRUE(solid({ 52, y })) << y;
 		EXPECT_TRUE(solid({ 55, y })) << y;
 		EXPECT_FALSE(solid({ 53, y })) << y;
 		EXPECT_FALSE(solid({ 54, y })) << y;
 	}
+	for (int y = 57; y <= 65; y++) {
+		if (y < 59 || y > 60) {
+			EXPECT_FALSE(solid({ 52, y })) << y;
+			EXPECT_FALSE(solid({ 55, y })) << y;
+		}
+	}
 	for (int x = 51; x <= 56; x++)
-		EXPECT_TRUE(solid({ x, 50 })) << "the fireplace row " << x;
-	EXPECT_TRUE(solid({ 48, 59 }));
-	EXPECT_TRUE(solid({ 49, 59 }));
-	EXPECT_TRUE(solid({ 48, 58 }));
+		EXPECT_TRUE(solid({ x, 57 })) << "the fireplace row " << x;
+	EXPECT_TRUE(solid({ 48, 64 }));
+	EXPECT_TRUE(solid({ 49, 64 }));
+	EXPECT_TRUE(solid({ 48, 63 }));
 	EXPECT_FALSE(solid(door));
 	EXPECT_FALSE(solid(street));
 	EXPECT_FALSE(solid(ladder));
-	// the 1997 inn is gone: its solid squares outside the new building are open ground now (the tree at 47, 52 stays)
-	for (const Point p : { Point { 46, 56 }, Point { 47, 60 }, Point { 50, 55 }, Point { 49, 63 }, Point { 52, 63 }, Point { 57, 62 } })
+	// the 1997 inn is gone: its solid squares outside the new building are open ground now (the tree at 47, 52 stays); so is the ground
+	// the 16-long hall and its wing stood on until 12-10 (its fireplace row, its tables, its bar)
+	for (const Point p : { Point { 46, 56 }, Point { 47, 60 }, Point { 50, 55 }, Point { 52, 63 }, Point { 57, 62 } })
 		EXPECT_FALSE(solid(p)) << p;
+	for (const Point p : { Point { 51, 50 }, Point { 54, 50 }, Point { 52, 52 }, Point { 55, 55 }, Point { 48, 58 }, Point { 49, 59 } }) {
+		EXPECT_FALSE(solid(p)) << p;
+		EXPECT_LT(TownInteriorAt(p), 0) << p;
+		EXPECT_FALSE(TownRoofPieceAt(p).has_value()) << p;
+	}
 	EXPECT_TRUE(solid({ 47, 52 })) << "the tree that stays";
 
 	// everything inside is reached from the street through the door alone
@@ -915,7 +928,7 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 			continue;
 		foundOgden = true;
 		EXPECT_EQ(towner.position, ogden);
-		EXPECT_EQ(towner.drawAfter, Point(49, 59));
+		EXPECT_EQ(towner.drawAfter, Point(49, 64));
 	}
 	EXPECT_TRUE(foundOgden);
 	// he is drawn with the bar's end only while his square names him (dMonster): one cleared (a showcase's "town" clears every monster
@@ -937,7 +950,7 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 	EXPECT_EQ(dLight[50][56], 0) << "the old inn's yard";
 	EXPECT_EQ(dLight[57][60], 0) << "just outside the east wall";
 	EXPECT_GT(dLight[51][64], 0) << "inside, away from the fire";
-	EXPECT_LT(dLight[54][51], dLight[51][64]) << "by the fire";
+	EXPECT_LT(dLight[54][58], dLight[51][64]) << "by the fire";
 	EXPECT_EQ(LightTables[0][100], 100);
 
 	// the trophy wall: each filled piece blocks what its slot does
@@ -949,20 +962,20 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 		EXPECT_EQ(TownInteriorAt(qp.position), 0);
 	}
 
-	// the automap: the hall's outline (cells 21..24 x 21..28: squares x = 2 c + 8, y = 2 r + 8) where the old inn's was
-	EXPECT_EQ(dungeon[21][21], 5) << "the hall's back-left corner";
+	// the automap: the hall's outline (cells 21..24 x 24..28: squares x = 2 c + 8, y = 2 r + 8) where the old inn's was
+	EXPECT_EQ(dungeon[21][24], 5) << "the hall's back-left corner";
 	EXPECT_EQ(dungeon[24][28], 12) << "the front-right corner";
-	EXPECT_EQ(dungeon[22][24], 8) << "inside";
+	EXPECT_EQ(dungeon[22][26], 8) << "inside";
 	EXPECT_EQ(dungeon[19][23], 7) << "the old inn's corner is open ground";
 
 	// a game saved on a square the tavern made solid (a table: open ground in the 1997 Tristram) loads on the nearest free square
-	MyPlayer->position.tile = MyPlayer->position.future = MyPlayer->position.old = { 52, 56 };
+	MyPlayer->position.tile = MyPlayer->position.future = MyPlayer->position.old = { 52, 59 };
 	ASSERT_TRUE(solid(MyPlayer->position.tile));
 	SaveGame();
 	ASSERT_TRUE(LoadGame(true).has_value());
 	EXPECT_EQ(GetCurrentTownId(), TristramTownId);
 	EXPECT_FALSE(solid(MyPlayer->position.tile)) << MyPlayer->position.tile;
-	EXPECT_LE(Point(MyPlayer->position.tile).WalkingDistance(Point { 52, 56 }), 2);
+	EXPECT_LE(Point(MyPlayer->position.tile).WalkingDistance(Point { 52, 59 }), 2);
 
 	// a game saved in one of the mod's retired towns (1: the separate room, 2: the loft) loads in Tristram, at the tavern's door
 	for (const uint8_t retired : { uint8_t { 1 }, uint8_t { 2 } }) {
@@ -993,7 +1006,7 @@ TEST(RisingSunMod, OgdenLeansAtHisBarInTristram)
 	SafeCallResult(GetLuaState().safe_script(src, CreateLuaSandbox()), /*optional=*/false);
 	InitializeTristram(); // as every game does
 
-	// Tristram: Ogden behind his bar (49, 58), leaning (towners\twnf\twnflean, drawn with the bar's end square 49, 59); the others as before
+	// Tristram: Ogden behind his bar (49, 63), leaning (towners\twnf\twnflean, drawn with the bar's end square 49, 64); the others as before
 	const std::vector<TownerDataEntry> tristram = PlaceTownerEntries(ResolveTownerEntries(&GetTownRegistry().GetTown(TristramTownId)), TristramTownId);
 	ASSERT_EQ(tristram.size(), tristramBefore.size()) << "nobody added or taken away";
 	int ogdens = 0;
@@ -1006,14 +1019,14 @@ TEST(RisingSunMod, OgdenLeansAtHisBarInTristram)
 			continue;
 		}
 		ogdens++;
-		EXPECT_EQ(e.position, Point(49, 58));
+		EXPECT_EQ(e.position, Point(49, 63));
 		EXPECT_EQ(e.animPath, "towners\\twnf\\twnflean");
 		EXPECT_EQ(e.animFrames, 16);
 		EXPECT_EQ(e.animDelay, 3);
 		ASSERT_EQ(e.animOrder.size(), 32U);
 		for (const uint8_t f : e.animOrder)
 			EXPECT_LT(f, 16);
-		EXPECT_EQ(e.drawAfter, std::optional<Point>(Point(49, 59)));
+		EXPECT_EQ(e.drawAfter, std::optional<Point>(Point(49, 64)));
 	}
 	EXPECT_EQ(ogdens, 1);
 

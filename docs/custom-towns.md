@@ -6,8 +6,8 @@ triggers, same saves).
 
 The game's own example is the Rising Sun (`assets/lua/devilutionx/risingsun.lua`, part of the game, always on): Ogden's tavern built into
 Tristram as an interior (see "A building inside a town"
-below): a long, candle-lit hall from the street door to a large fireplace, with two long low tables down it and a 2-square aisle
-between them, and a small wing with Ogden's short bar (Ogden leans on its end) and a ladder (only drawn for now: the loft above is not
+below): a small, candle-lit hall from the street door to a large fireplace, with two tables of four by the fire (a 2-square aisle
+between them; eight seats), and a small wing with Ogden's short bar (Ogden leans on its end) and a ladder (only drawn for now: the loft above is not
 built). A trophy wall on the hall's west wall shows a boss's trophy once its quest is done (`questPieces`: the Butcher's Cleaver, King
 Leoric's sword and crown, the Warlord of Blood's blade, Lazarus' staff, Diablo's horn). Its roof fades away for a player whose hero
 walks in. It uses this page's API as a mod would and registers no town of its own; the rest of this page describes towns of their own
@@ -15,7 +15,7 @@ all the same. It is not a mod: it is run on every (re)load of the mods, before t
 off (tests alone switch it off, `BuiltInTownAdditions`, for Tristram as built in 1997).
 
 A town, or a building's inside, can be dark and lit by the engine, as a dungeon level is (see "Light" below): the example's hall has
-an ambient light of 12, a flickering fire, ten pairs of candles on the tables, a lantern on the bar and a sconce, an animated fire in
+an ambient light of 12, a flickering fire, a pair of candles on each table, a lantern on the bar and a sconce, an animated fire in
 the hearth, and the heroes carry their own light in. Tristram (and any town without `ambient`) is drawn fully lit, exactly as before;
 Tristram (and any town without `ambient`) is drawn fully lit, exactly as before.
 
@@ -111,7 +111,7 @@ not objects: nothing to click, nothing in the game state. `sprite` is a CL2 file
 game ticks each, 2 by default; 20 ticks a second), `width` its frames' width, `offsetX`/`offsetY` from the bottom-left of the square's
 pillar to the frame's bottom-left; `lit = true` draws it through the square's light, else fully lit (a flame is the light). Its HD art
 is `sprite/<path>/0.<frame>.png` (e.g. `sprite/levels/risingsun/firetown/0.0.png`) with an `image ... town.pal` line, as any sprite's.
-The example's fire is 12 frames of 96 x 112 anchored on square 54, 50 (`work/tavern3d/build_tavern.py --fire-frames 12` renders the
+The example's fire is 12 frames of 96 x 112 anchored on square 54, 57 (`work/tavern3d/build_tavern.py --fire-frames 12` renders the
 flame cards alone, the room as a holdout; `fire_sprite.py` makes `firetown.cl2`, in town.pal's colours, and the HD frames).
 
 ## A building inside a town (interiors)
@@ -147,9 +147,9 @@ give the floor, walls, tables and bar, their solidity the paths, the NPCs and it
 * **Quest pieces** of an interior (a trophy wall) are applied again when another player's quest state arrives while this one is in town.
 * **Multiplayer.** Every player must run the same mods: the building's squares (and so the paths through them) are part of the map.
 
-The example builds the tavern in Tristram, its door facing the town square at 53, 65 (hall 51..56 x 50..65, the bar wing
-48..50 x 58..61), Ogden leaning on his bar at 49, 58 (drawn with 49, 59), the fire, candles, lantern and sconce, the trophy wall, the
-ladder at 48, 60 (only drawn). Its tiles are made by `work/tavern3d/tristram_tileset.py` in the remaster repo (the v2 room's renders
+The example builds the tavern in Tristram, its door facing the town square at 53, 65 (hall 51..56 x 57..65, the bar wing
+48..50 x 63..65), Ogden leaning on his bar at 49, 63 (drawn with 49, 64), the fire, candles, lantern and sconce, the trophy wall, the
+ladder at 48, 65 (only drawn). Its tiles are made by `work/tavern3d/tristram_tileset.py` in the remaster repo (the v2 room's renders
 moved by +18, +24 and quantised to town.pal, the closed building from the 3D town). Saves from earlier versions of the example that
 stand in its retired towns (1, the tavern as a map of its own; 2, a loft) load in Tristram at the tavern's door: a save in a town no
 mod registers any more loads at Tristram's town-switch arrival from that town (`towns.addEntry(0, { type = "townswitch", fromTown, ... })`).
