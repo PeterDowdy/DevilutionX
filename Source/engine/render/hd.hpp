@@ -633,10 +633,10 @@ std::string HeldArt(const void *who);
 
 /** The layer folder the pack loaded (render.json read): its keys and the sprite files (kits) they have layers for. */
 struct HeldUse {
-	uint32_t frames = 0;    ///< frames of the hero holding composed art now (all heroes)
-	uint32_t layers = 0;    ///< keys of the layer folder ("layers <dir>"): items, and the sets' generic "_weapon" / "_shield"
-	uint32_t layerKits = 0; ///< their sprite files
-	uint32_t composed = 0;  ///< hero frames composed of a body and layers so far (loaded again after being let go of included)
+	uint32_t frames = 0;          ///< frames of the hero holding composed art now (all heroes)
+	uint32_t layers = 0;          ///< keys of the layer folder ("layers <dir>"): items, and the sets' generic "_weapon" / "_shield"
+	uint32_t layerKits = 0;       ///< their sprite files
+	uint32_t composed = 0;        ///< hero frames composed of a body and layers so far (loaded again after being let go of included)
 	uint32_t composedIndexed = 0; ///< of them, kept as 8-bit indices
 };
 HeldUse Held();

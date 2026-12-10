@@ -271,7 +271,7 @@ uint32_t LastBudgetScan = 0;
 std::atomic<size_t> ResidentBytes { 0 };
 std::atomic<size_t> PeakBytes { 0 };
 std::atomic<uint32_t> LoadCount { 0 };
-std::atomic<uint32_t> ComposedLoads { 0 }; ///< hero frames composed of a body and item layers (ComposeLayers; main thread)
+std::atomic<uint32_t> ComposedLoads { 0 };   ///< hero frames composed of a body and item layers (ComposeLayers; main thread)
 std::atomic<uint32_t> ComposedIndexed { 0 }; ///< of them, kept as 8-bit indices (256 colours or fewer)
 std::atomic<uint32_t> UnloadCount { 0 };
 std::string MemLog;   ///< DEVILUTIONX_HD_MEMLOG
