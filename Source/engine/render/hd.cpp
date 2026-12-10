@@ -100,7 +100,7 @@ struct HdImage {
 	bool isProp = false;               ///< a 3D prop ("prop/...")
 	bool hasShadow2 = false;           ///< PNG tEXt "hdextras" contains "shadow2" (baked ground ellipse beneath feet)
 	std::vector<uint8_t> normalRgb;    ///< optional companion normal+roughness map (storedRows*w*3 RGB: R=enc(Nx), G=enc(Ny), B=roughness; 0,0,0 = mask 0)
-	std::vector<uint8_t> composedNormal; ///< a composed frame's normal map as ComposeLayers laid it (w*h RGBA), until LoadNormalMap keeps it as normalRgb
+	std::vector<uint8_t> laidNormal;   ///< a composed frame's normal map as ComposeLayers laid it (w*h RGBA), until LoadNormalMap keeps it as normalRgb
 	std::vector<uint8_t> cycle;        ///< optional companion cycle map (storedRows*w: per HD pixel the palette index it cycles as, 0 none; LoadCycleMap)
 	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> artSource;    ///< per original pixel: nearest reference-palette index of the HD art's block (for colour cycling)
@@ -1377,13 +1377,13 @@ void KeepNormalMap(const std::vector<uint8_t> &rgba, HdImage &img)
 
 /**
  * Loads an optional companion normal+roughness PNG from ``normal/<file>`` into compact 3-byte/px ``img.normalRgb``. A composed frame has no
- * file of its own: its normal map is the one ComposeLayers laid from its pieces' (``img.composedNormal``).
+ * file of its own: its normal map is the one ComposeLayers laid from its pieces' (``img.laidNormal``).
  */
 void LoadNormalMap(const std::string &file, HdImage &img)
 {
 	img.normalRgb.clear();
 	std::vector<uint8_t> composed;
-	composed.swap(img.composedNormal);
+	composed.swap(img.laidNormal);
 	if (img.w <= 0 || img.h <= 0 || img.storedRows <= 0) return;
 	if (!composed.empty()) {
 		if (composed.size() == static_cast<size_t>(img.w) * img.h * 4) KeepNormalMap(composed, img);
@@ -1809,7 +1809,7 @@ uint32_t Pick(uint32_t dst, uint32_t src)
  * (cut away where the body is in front of the item), so laying them over it is exact; their order only matters where they overlap each other.
  * They are laid without blending (Pick), so the frame has only their colours.
  * Their normal maps (``normal/<piece>``, each the size of its piece) are laid the same way: each pixel's normal is that of the piece whose
- * colour won the pixel, none where that piece has no normal map (``img.composedNormal``; LoadNormalMap keeps it).
+ * colour won the pixel, none where that piece has no normal map (``img.laidNormal``; LoadNormalMap keeps it).
  */
 bool ComposeLayers(const std::string &file, HdImage &img)
 {
@@ -1909,7 +1909,7 @@ bool ComposeLayers(const std::string &file, HdImage &img)
 	img.h = h;
 	StorePixels(argb, false, img);
 	SDL_FreeSurface(argb);
-	img.composedNormal = std::move(normal);
+	img.laidNormal = std::move(normal);
 	img.boxed = x0 != 0 || y0 != 0 || x1 != spriteW || y1 != spriteH;
 	img.boxDx = img.boxed ? x0 : 0;
 	img.boxDy = img.boxed ? y0 : 0;
