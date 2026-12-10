@@ -100,6 +100,7 @@ struct HdImage {
 	bool isProp = false;               ///< a 3D prop ("prop/...")
 	bool hasShadow2 = false;           ///< PNG tEXt "hdextras" contains "shadow2" (baked ground ellipse beneath feet)
 	std::vector<uint8_t> normalRgb;    ///< optional companion normal+roughness map (storedRows*w*3 RGB: R=enc(Nx), G=enc(Ny), B=roughness; 0,0,0 = mask 0)
+	std::vector<uint8_t> laidNormal;   ///< a composed frame's normal map as ComposeLayers laid it (w*h RGBA), until LoadNormalMap keeps it as normalRgb
 	std::vector<uint8_t> cycle;        ///< optional companion cycle map (storedRows*w: per HD pixel the palette index it cycles as, 0 none; LoadCycleMap)
 	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> artSource;    ///< per original pixel: nearest reference-palette index of the HD art's block (for colour cycling)
@@ -1320,16 +1321,9 @@ struct LoadTimer {
 	}
 };
 
-/** Loads an optional companion normal+roughness PNG from ``normal/<file>`` into compact 3-byte/px ``img.normalRgb``. */
-void LoadNormalMap(const std::string &file, HdImage &img)
+/** The companion normal+roughness PNG of the pack image ``file`` (``normal/<file>``) as RGBA bytes, w x h; false without one. */
+bool ReadNormalRgba(const std::string &file, std::vector<uint8_t> &rgba, int &w, int &h)
 {
-	img.normalRgb.clear();
-	if (img.w <= 0 || img.h <= 0 || img.storedRows <= 0) return;
-	if (file.compare(0, 3, "fx/") == 0) return;
-	const bool eligible = file.compare(0, 5, "tile/") == 0 || file.compare(0, 5, "prop/") == 0
-	    || file.compare(0, 7, "sprite/") == 0 || file.compare(0, 5, "held/") == 0 || file.compare(0, 6, "pairs/") == 0;
-	if (!eligible) return;
-
 	SDL_Surface *loaded = nullptr;
 	const std::string normalFile = "normal/" + file;
 	if (LooseFiles) {
@@ -1344,35 +1338,69 @@ void LoadNormalMap(const std::string &file, HdImage &img)
 			if (entry.codec != Archive::Img8) loaded = LoadPng(normalFile, &bytes);
 		}
 	}
-	if (loaded == nullptr) return;
-	SDL_Surface *rgba = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_RGBA32, 0);
+	if (loaded == nullptr) return false;
+	SDL_Surface *conv = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_RGBA32, 0);
 	SDL_FreeSurface(loaded);
-	if (rgba == nullptr) return;
-	if (rgba->w == img.w && rgba->h == img.h) {
-		img.normalRgb.resize(static_cast<size_t>(img.w) * img.storedRows * 3);
-		const auto *src = static_cast<const uint8_t *>(rgba->pixels);
-		for (int r = 0; r < img.storedRows; ++r) {
-			const uint8_t *sRow = src + static_cast<size_t>(img.storedTop + r) * rgba->pitch;
-			uint8_t *dRow = &img.normalRgb[static_cast<size_t>(r) * img.w * 3];
-			for (int x = 0; x < img.w; ++x) {
-				const uint8_t a = sRow[x * 4 + 3];
-				if (a == 0) {
-					dRow[x * 3] = 0;
-					dRow[x * 3 + 1] = 0;
-					dRow[x * 3 + 2] = 0;
-				} else {
-					const uint8_t nx = sRow[x * 4];
-					const uint8_t ny = sRow[x * 4 + 1];
-					dRow[x * 3] = (nx == 0 && ny == 0) ? 1 : nx;
-					dRow[x * 3 + 1] = ny;
-					dRow[x * 3 + 2] = sRow[x * 4 + 2];
-				}
+	if (conv == nullptr) return false;
+	w = conv->w;
+	h = conv->h;
+	rgba.resize(static_cast<size_t>(w) * h * 4);
+	for (int y = 0; y < h; ++y)
+		std::memcpy(&rgba[static_cast<size_t>(y) * w * 4], static_cast<const uint8_t *>(conv->pixels) + static_cast<size_t>(y) * conv->pitch, static_cast<size_t>(w) * 4);
+	SDL_FreeSurface(conv);
+	return true;
+}
+
+/** Keeps the stored rows of the normal map ``rgba`` (the art's size, RGBA) as the art's compact 3-byte/px ``img.normalRgb``. */
+void KeepNormalMap(const std::vector<uint8_t> &rgba, HdImage &img)
+{
+	img.normalRgb.resize(static_cast<size_t>(img.w) * img.storedRows * 3);
+	for (int r = 0; r < img.storedRows; ++r) {
+		const uint8_t *sRow = &rgba[static_cast<size_t>(img.storedTop + r) * img.w * 4];
+		uint8_t *dRow = &img.normalRgb[static_cast<size_t>(r) * img.w * 3];
+		for (int x = 0; x < img.w; ++x) {
+			const uint8_t a = sRow[x * 4 + 3];
+			if (a == 0) {
+				dRow[x * 3] = 0;
+				dRow[x * 3 + 1] = 0;
+				dRow[x * 3 + 2] = 0;
+			} else {
+				const uint8_t nx = sRow[x * 4];
+				const uint8_t ny = sRow[x * 4 + 1];
+				dRow[x * 3] = (nx == 0 && ny == 0) ? 1 : nx;
+				dRow[x * 3 + 1] = ny;
+				dRow[x * 3 + 2] = sRow[x * 4 + 2];
 			}
 		}
-	} else {
-		LogWarn("HD: ignoring normal map {} ({}x{} does not match albedo {}x{})", normalFile, rgba->w, rgba->h, img.w, img.h);
 	}
-	SDL_FreeSurface(rgba);
+}
+
+/**
+ * Loads an optional companion normal+roughness PNG from ``normal/<file>`` into compact 3-byte/px ``img.normalRgb``. A composed frame has no
+ * file of its own: its normal map is the one ComposeLayers laid from its pieces' (``img.laidNormal``).
+ */
+void LoadNormalMap(const std::string &file, HdImage &img)
+{
+	img.normalRgb.clear();
+	std::vector<uint8_t> composed;
+	composed.swap(img.laidNormal);
+	if (img.w <= 0 || img.h <= 0 || img.storedRows <= 0) return;
+	if (!composed.empty()) {
+		if (composed.size() == static_cast<size_t>(img.w) * img.h * 4) KeepNormalMap(composed, img);
+		return;
+	}
+	if (file.compare(0, 3, "fx/") == 0) return;
+	const bool eligible = file.compare(0, 5, "tile/") == 0 || file.compare(0, 5, "prop/") == 0
+	    || file.compare(0, 7, "sprite/") == 0 || file.compare(0, 5, "held/") == 0 || file.compare(0, 6, "pairs/") == 0;
+	if (!eligible) return;
+	std::vector<uint8_t> rgba;
+	int w = 0, h = 0;
+	if (!ReadNormalRgba(file, rgba, w, h)) return;
+	if (w == img.w && h == img.h) {
+		KeepNormalMap(rgba, img);
+	} else {
+		LogWarn("HD: ignoring normal map normal/{} ({}x{} does not match albedo {}x{})", file, w, h, img.w, img.h);
+	}
 }
 
 /**
@@ -1759,13 +1787,18 @@ bool DecodeArgb(const std::string &file, std::vector<uint32_t> &px, int &w, int 
  * 8-bit (StorePixels): ``src`` where it is opaque or nothing is under it, else the more opaque of the two (a translucent edge of an item over
  * the body: the body).
  */
+bool PickTakes(uint32_t dst, uint32_t src)
+{
+	if (src == static_cast<uint32_t>(ShadowMarkAlpha) << 24) return (dst >> 24) == 0; // a marked shadow's pixel: under every figure, and a shadow over a shadow stays one
+	const uint32_t sa = src >> 24, da = dst >> 24;
+	if (sa == 0) return false;
+	if (sa == 255 || da == 0) return true;
+	return sa >= da;
+}
+
 uint32_t Pick(uint32_t dst, uint32_t src)
 {
-	if (src == static_cast<uint32_t>(ShadowMarkAlpha) << 24) return (dst >> 24) == 0 ? src : dst; // a marked shadow's pixel: under every figure, and a shadow over a shadow stays one
-	const uint32_t sa = src >> 24, da = dst >> 24;
-	if (sa == 0) return dst;
-	if (sa == 255 || da == 0) return src;
-	return sa >= da ? src : dst;
+	return PickTakes(dst, src) ? src : dst;
 }
 
 /**
@@ -1775,6 +1808,8 @@ uint32_t Pick(uint32_t dst, uint32_t src)
  * covers the union of their boxes (a box of its own where that is not the sprite's rectangle). The layers are made with the body held out
  * (cut away where the body is in front of the item), so laying them over it is exact; their order only matters where they overlap each other.
  * They are laid without blending (Pick), so the frame has only their colours.
+ * Their normal maps (``normal/<piece>``, each the size of its piece) are laid the same way: each pixel's normal is that of the piece whose
+ * colour won the pixel, none where that piece has no normal map (``img.laidNormal``; LoadNormalMap keeps it).
  */
 bool ComposeLayers(const std::string &file, HdImage &img)
 {
@@ -1785,6 +1820,7 @@ bool ComposeLayers(const std::string &file, HdImage &img)
 	if (spriteW <= 0 || spriteH <= 0) return false;
 	struct Piece {
 		std::vector<uint32_t> px;
+		std::vector<uint8_t> normal; ///< its normal map (RGBA, w x h), empty without one
 		int w = 0, h = 0;
 		int dx = 0, dy = 0, bw = 0, bh = 0; ///< the rectangle it covers, in original pixels relative to the sprite's top-left
 		int order = 0;
@@ -1800,6 +1836,11 @@ bool ComposeLayers(const std::string &file, HdImage &img)
 			if (i == 0) return false;
 			p.w = p.h = 0;
 			continue;
+		}
+		int nw = 0, nh = 0;
+		if (ReadNormalRgba(name, p.normal, nw, nh) && (nw != p.w || nh != p.h)) {
+			LogWarn("HD: ignoring normal map normal/{} ({}x{} does not match albedo {}x{})", name, nw, nh, p.w, p.h);
+			p.normal.clear();
 		}
 		HdImage box;
 		box.loW = spriteW;
@@ -1830,6 +1871,8 @@ bool ComposeLayers(const std::string &file, HdImage &img)
 	const int w = static_cast<int>(std::lround((x1 - x0) * fx)), h = static_cast<int>(std::lround((y1 - y0) * fy));
 	if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return false;
 	std::vector<uint32_t> out(static_cast<size_t>(w) * h, 0U);
+	const bool normals = std::any_of(pieces.begin(), pieces.end(), [](const Piece &p) { return !p.normal.empty(); });
+	std::vector<uint8_t> normal(normals ? static_cast<size_t>(w) * h * 4 : 0, 0);
 	std::vector<int> cols(w), rows(h);
 	for (const Piece &p : pieces) {
 		// which of the piece's pixels each output pixel shows (its centre, in original pixels, into the piece's rectangle), -1 outside it
@@ -1847,8 +1890,17 @@ bool ComposeLayers(const std::string &file, HdImage &img)
 			if (rows[y] < 0) continue;
 			const uint32_t *src = &p.px[static_cast<size_t>(rows[y]) * p.w];
 			uint32_t *dst = &out[static_cast<size_t>(y) * w];
-			for (int x = 0; x < w; ++x)
-				if (cols[x] >= 0) dst[x] = Pick(dst[x], src[cols[x]]);
+			const uint8_t *nSrc = p.normal.empty() ? nullptr : &p.normal[static_cast<size_t>(rows[y]) * p.w * 4];
+			uint8_t *nDst = normals ? &normal[static_cast<size_t>(y) * w * 4] : nullptr;
+			for (int x = 0; x < w; ++x) {
+				if (cols[x] < 0 || !PickTakes(dst[x], src[cols[x]])) continue;
+				dst[x] = src[cols[x]];
+				if (nDst == nullptr) continue;
+				if (nSrc != nullptr)
+					std::memcpy(&nDst[x * 4], &nSrc[cols[x] * 4], 4);
+				else
+					std::memset(&nDst[x * 4], 0, 4); // the winning piece has no normal map: none here
+			}
 		}
 	}
 	SDL_Surface *argb = SDL_CreateRGBSurfaceWithFormatFrom(out.data(), w, h, 32, w * 4, SDL_PIXELFORMAT_ARGB8888);
@@ -1857,6 +1909,7 @@ bool ComposeLayers(const std::string &file, HdImage &img)
 	img.h = h;
 	StorePixels(argb, false, img);
 	SDL_FreeSurface(argb);
+	img.laidNormal = std::move(normal);
 	img.boxed = x0 != 0 || y0 != 0 || x1 != spriteW || y1 != spriteH;
 	img.boxDx = img.boxed ? x0 : 0;
 	img.boxDy = img.boxed ? y0 : 0;
@@ -7368,6 +7421,18 @@ uint32_t PaletteGradesMadeForTest()
 	return PaletteGradesMade.load(std::memory_order_relaxed);
 }
 
+std::array<uint8_t, 3> NormalAtForTest(std::string_view file, int x, int y)
+{
+	const std::lock_guard<std::mutex> lock(ImagesMutex);
+	const auto found = ImageIds.find(std::string(file));
+	if (found == ImageIds.end() || found->second == 0 || !Images[found->second].resident) return {};
+	const HdImage &img = Images[found->second];
+	if (x < 0 || x >= img.w) return {};
+	const uint8_t *row = RowNormal(img, y);
+	if (row == nullptr) return {};
+	return { row[x * 3], row[x * 3 + 1], row[x * 3 + 2] };
+}
+
 DecodeUse Decoding()
 {
 	DecodeUse use;
@@ -10288,6 +10353,7 @@ void PreloadHeroArt(HeldPiece /*weapon*/, HeldPiece /*shield*/, const std::vecto
 void DecodeInBackground(bool /*on*/) { }
 void SetCropRowsForTest(bool /*on*/) { }
 uint32_t PaletteGradesMadeForTest() { return 0; }
+std::array<uint8_t, 3> NormalAtForTest(std::string_view /*file*/, int /*x*/, int /*y*/) { return {}; }
 DecodeUse Decoding() { return {}; }
 void PerfEndFrame() { }
 void Flush() { }

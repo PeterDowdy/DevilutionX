@@ -2200,6 +2200,37 @@ TEST(HdTest, LayersOf256ColoursOrFewerComposeIntoAn8BitFrameOfTheirColours)
 	fs::remove_all(pack);
 }
 
+TEST(HdTest, AComposedFrameTakesEachPixelsNormalFromTheLayerThatWonIt)
+{
+	const fs::path pack = LayerPack("layers_normals", "ab");
+	const std::string frame = "plrgfx/warrior/wld/wldab/0.0.png";
+	for (const char *key : { "_weapon", "_shield" })
+		WriteHeldJson(pack / "layers" / key, { { "plrgfx/warrior/wld/wldab", 1 } });
+	const SDL_Color edge = { 10, 250, 10, 160 }; // a translucent edge of the sword over the body (original column 1): the body wins it
+	WriteLayer(pack / "layers/_weapon" / frame, 8, 8, { { { 0, 0, 2, 8 }, GenericSword }, { { 2, 0, 2, 8 }, edge } });
+	WriteLayer(pack / "layers/_shield" / frame, 8, 8, { { { 6, 0, 2, 8 }, GenericShield } });
+	// normal maps (R, G = the normal, B = roughness): the body's and the sword's; the shield has none
+	const SDL_Color bodyNormal = { 100, 150, 200, 255 }, swordNormal = { 30, 60, 90, 255 };
+	WriteLayer(pack / "normal/sprite" / frame, 8, 8, { { { 0, 0, 8, 8 }, bodyNormal } });
+	WriteLayer(pack / "normal/layers/_weapon" / frame, 8, 8, { { { 0, 0, 2, 8 }, swordNormal }, { { 2, 0, 2, 8 }, swordNormal } });
+	std::vector<std::vector<uint8_t>> heroes;
+	using Scope = std::optional<hd::HeldItem>;
+	SDL_Surface *argb = DrawLayeredHeroes(pack, "ab", { [](const void *who) { return Scope { std::in_place, who, hd::HeldPiece { 64 }, hd::HeldPiece { 84 } }; } }, heroes);
+	ASSERT_NE(argb, nullptr);
+	const std::string composed = "layered/_weapon/_shield/" + frame;
+	ASSERT_TRUE(hd::Loaded(composed));
+	const auto expect = [&](int col, std::array<uint8_t, 3> want, const char *what) {
+		const std::array<uint8_t, 3> got = hd::NormalAtForTest(composed, 2 * col, 3);
+		EXPECT_EQ(got, want) << what << " (column " << col << ")";
+	};
+	expect(0, { 30, 60, 90 }, "the sword won the pixel: the sword's normal");
+	expect(1, { 100, 150, 200 }, "the body won the sword's translucent edge: the body's normal");
+	expect(2, { 100, 150, 200 }, "the body alone: the body's normal");
+	expect(3, { 0, 0, 0 }, "the shield won the pixel and has no normal map: none");
+	SDL_FreeSurface(argb);
+	fs::remove_all(pack);
+}
+
 TEST(HdTest, WithoutALayerFolderHeroesDrawAsBefore)
 {
 	const fs::path pack = LayerPack("layers_none", "aw");
