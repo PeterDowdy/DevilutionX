@@ -190,8 +190,9 @@ void ForManifestPrefix(std::string_view prefix, const F &f)
 	for (; it != ManifestOrder.end() && std::string_view((*it)->first).substr(0, prefix.size()) == prefix; ++it)
 		f(**it);
 }
+/** "monsters/<path>[@<trn>][+<unique trn>[~<slug>]]" -> glow ("glow" lines of hd.txt) */
+std::unordered_map<std::string, MonsterGlow> MonsterGlows;
 std::unordered_map<std::string, int> MonsterLights; ///< "monsters/<path>[@<trn>]" -> light radius ("light" lines of hd.txt)
-std::unordered_map<std::string, MonsterGlow> MonsterGlows; ///< "monsters/<path>[@<trn>][+<unique trn>[~<slug>]]" -> glow ("glow" lines)
 std::vector<HdImage> Images(1);                     ///< id 0: none; reserved for the whole manifest when the pack loads, so it never
                                                     ///< reallocates while Compose reads it (the level loader thread adds images)
 /**
