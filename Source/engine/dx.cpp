@@ -127,6 +127,8 @@ void dx_init()
 	hd::SetPackPath(GetOptions().Graphics.hdPack, paths::ConfigPath());
 	hd::Init();
 #ifndef USE_SDL1
+	if (hd::Enabled() && renderer == nullptr)
+		ReinitializeRenderer();
 	SDL_RaiseWindow(ghMainWnd);
 	SDL_ShowWindow(ghMainWnd);
 #endif
@@ -156,7 +158,7 @@ void dx_cleanup()
 #ifndef USE_SDL1
 	texture = nullptr;
 	FreeVirtualGamepadTextures();
-	if (*GetOptions().Graphics.upscale)
+	if (renderer != nullptr)
 		SDL_DestroyRenderer(renderer);
 #endif
 	SDL_DestroyWindow(ghMainWnd);
@@ -194,6 +196,12 @@ void CreateBackBuffer()
 
 void BltFast(SDL_Rect *srcRect, SDL_Rect *dstRect)
 {
+#ifndef USE_SDL1
+	// (with an HD pack RenderPresent composes the frame from the PalSurface itself; without a renderer, which dx_init makes for one, the
+	// output surface is still the window's picture)
+	if (hd::Enabled() && renderer != nullptr)
+		return;
+#endif
 	if (RenderDirectlyToOutputSurface) {
 #ifndef USE_SDL1
 		// A null rect means the caller changed the entire surface.
@@ -325,7 +333,14 @@ void RenderPresent()
 #else
 		if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) <= -1) ErrSdl();
 		if (SDL_RenderClear(renderer) <= -1) ErrSdl();
-		if (!hd::Present(renderer, PalSurface, HdDumpStep())) {
+		if (hd::Enabled()) {
+			if (!hd::Present(renderer, PalSurface, HdDumpStep())) {
+				if (!RenderDirectlyToOutputSurface)
+					Blit(PalSurface, nullptr, nullptr);
+				if (SDL_UpdateTexture(texture.get(), nullptr, surface->pixels, surface->pitch) <= -1) ErrSdl();
+				if (SDL_RenderCopy(renderer, texture.get(), nullptr, nullptr) <= -1) ErrSdl();
+			}
+		} else {
 			if (SDL_UpdateTexture(texture.get(), nullptr, surface->pixels, surface->pitch) <= -1) ErrSdl();
 			if (SDL_RenderCopy(renderer, texture.get(), nullptr, nullptr) <= -1) ErrSdl();
 		}
