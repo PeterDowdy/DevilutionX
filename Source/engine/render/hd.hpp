@@ -940,6 +940,21 @@ struct DynamicLight {
 	uint32_t id = 0; ///< Stable key for Tier 2 static caching and deterministic flicker
 };
 
+/**
+ * The PalSurface row of the floor point a world sprite whose 1997 frame's bottom row is ``bottomRow`` (the y ClxDraw takes) stands on: the
+ * centre of its tile's floor diamond, half a tile (16 rows) above the bottom of the frame, where the frame's art box ("hdbox") may reach.
+ */
+constexpr int SpriteFootRow(int bottomRow)
+{
+	return bottomRow + 1 - 16;
+}
+
+/**
+ * The PalSurface row the dynamic lights stand the HD art drawn at pixel (``x``, ``y``) on, as the frame drawn so far has it: its draw's floor
+ * point (SpriteFootRow; a prop's "foot"). -1 where no world sprite or prop drew the pixel.
+ */
+int LightFootRowAt(int x, int y);
+
 /** Records the current frame's isometric camera mapping (DrawGame): ``firstTile`` at screen ``offset``, ``isTown`` disables dungeon shading. */
 void SetViewTransform(Point firstTile, Displacement offset, bool isTown, uint32_t frameTick);
 
