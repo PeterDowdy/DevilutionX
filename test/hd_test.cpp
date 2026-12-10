@@ -2456,6 +2456,92 @@ TEST(HdTest, ColoursTheLevelAnimatesStayOutOfAPillarsLightLevel)
 	SDL_FreeSurface(frame);
 }
 
+/**
+ * Draws pillar 9 of tileset "c" (FrontArt; art no other test loads) with a cycle map giving its left half (HD x < 64) the animated index Own,
+ * through light tables whose
+ * level 0 draws Own as ``ownAs`` (Hell rotates them to cycle its lava): Other at (4..11, 4), under the mapped half, and Own drawn as OwnLit at
+ * (40..47, 4), under the unmapped half. Returns the HD frame.
+ */
+SDL_Surface *DrawCycleMappedPillar(const std::string &name, uint8_t ownAs)
+{
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = ShadingPalette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		WriteTileArt(pack, "tile/c/9.png", FrontArt, 128, 64, index);
+		fs::create_directories(pack / "cycle/tile/c");
+		SDL_Surface *map = SDL_CreateRGBSurfaceWithFormat(0, 128, 64, 32, SDL_PIXELFORMAT_ARGB8888);
+		SDL_FillRect(map, nullptr, SDL_MapRGBA(map->format, 0, 0, 0, 0));
+		SDL_Rect left { 0, 0, 64, 64 };
+		SDL_FillRect(map, &left, SDL_MapRGBA(map->format, Own, 0, 0, 255));
+		IMG_SavePNG(map, (pack / "cycle/tile/c/9.png").string().c_str());
+		SDL_FreeSurface(map);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	if (!hd::Enabled()) return nullptr;
+	static std::array<uint8_t, 16 * 256> tables;
+	for (size_t i = 0; i < tables.size(); ++i)
+		tables[i] = static_cast<uint8_t>(i % 256);
+	tables[Own] = ownAs;
+	hd::SetLightTables(tables.data(), tables.size());
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 64, 32, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	hd::SetTileset("c");
+	hd::SetCycledColors(1, 31);
+	{
+		const Surface out(pal);
+		const hd::PillarScope pillar(out, { 0, 31 }, 9, 1);
+		const auto draw = [&](int x, int y, uint8_t art, uint8_t written) {
+			uint8_t *dst = static_cast<uint8_t *>(pal->pixels) + y * pal->pitch + x;
+			*dst = written;
+			hd::Mark(dst, &art, 1, 0);
+		};
+		for (int x = 4; x < 12; ++x)
+			draw(x, 4, Other, Other);
+		for (int x = 40; x < 48; ++x)
+			draw(x, 4, Own, OwnLit);
+	}
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	hd::SetCycledColors(1, 0);
+	hd::SetLightTables(nullptr, 0);
+	hd::SetTileset("");
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+	return frame;
+}
+
+TEST(HdTest, ArtWithACycleMapCyclesInItsOwnShapes)
+{
+	// The mapped half cycles as Own through the light table, whatever the 1997 pixel under it (Other, which doesn't cycle); the unmapped half
+	// takes its light level's grade (Other's: as it is), not the animation of the 1997 Own under it
+	SDL_Surface *dim = DrawCycleMappedPillar("cycle_map_dim", OwnLit);
+	ASSERT_NE(dim, nullptr);
+	ExpectColor(At(dim, 8, 9), FrontArt.r / 2, FrontArt.g / 2, FrontArt.b / 2, "mapped, over Other: Own drawn as OwnLit (a half)");
+	ExpectColor(At(dim, 23, 8), FrontArt.r / 2, FrontArt.g / 2, FrontArt.b / 2, "mapped, the last pixel");
+	ExpectColor(At(dim, 80, 9), FrontArt.r, FrontArt.g, FrontArt.b, "unmapped, over Own drawn as OwnLit: its light level's grade");
+	SDL_FreeSurface(dim);
+
+	SDL_Surface *bright = DrawCycleMappedPillar("cycle_map_bright", Own);
+	ASSERT_NE(bright, nullptr);
+	ExpectColor(At(bright, 8, 9), FrontArt.r, FrontArt.g, FrontArt.b, "mapped: the table rotated on, Own drawn as itself");
+	ExpectColor(At(bright, 80, 9), FrontArt.r, FrontArt.g, FrontArt.b, "unmapped: unchanged");
+	SDL_FreeSurface(bright);
+}
+
 // See-through draws (hd.hpp, "See-through"): paletteTransparencyLookup gives the pair the index Blend, a colour of neither
 constexpr uint8_t Blend = 99;
 constexpr SDL_Color BlendColor = { 150, 75, 75, 255 };

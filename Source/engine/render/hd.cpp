@@ -108,6 +108,7 @@ struct HdImage {
 	bool isProp = false;               ///< a 3D prop ("prop/...")
 	bool hasShadow2 = false;           ///< PNG tEXt "hdextras" contains "shadow2" (baked ground ellipse beneath feet)
 	std::vector<uint8_t> normalRgb;    ///< optional companion normal+roughness map (storedRows*w*3 RGB: R=enc(Nx), G=enc(Ny), B=roughness; 0,0,0 = mask 0)
+	std::vector<uint8_t> cycle;        ///< optional companion cycle map (storedRows*w: per HD pixel the palette index it cycles as, 0 none; LoadCycleMap)
 	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> outlineAlpha; ///< HD-alpha outline mask, (w + 2*Scale) x (h + 2*Scale), lazily built on first outlined draw
 	std::vector<uint8_t> outlineReach; ///< per original pixel in [-1, loW] x [-1, loH]: the art (reach) or outlineAlpha is in its block
@@ -612,6 +613,9 @@ struct DynamicLightSnapshot {
 	int dungeonLightH = 0;
 	std::vector<DynamicLight> lights;
 	std::vector<RecordedCaster> casters;
+	/** The game's 16 light tables as the frame was drawn (SetLightTables): Hell cycles its lava by rotating them (CycleBlock). */
+	std::array<uint8_t, 16 * 256> lightTables {};
+	bool haveLightTables = false;
 };
 
 struct ComposeSource {
@@ -1289,6 +1293,69 @@ void LoadNormalMap(const std::string &file, HdImage &img)
 }
 
 /**
+ * Loads an optional companion cycle map from ``cycle/<file>`` (a level's pillars and props only) into ``img.cycle``: per HD pixel, the palette
+ * index whose colour cycling the art follows there, the red channel of a picture the art's size (0, or clear: the pixel doesn't cycle). Left
+ * empty without one, or when it names no index.
+ */
+void LoadCycleMap(const std::string &file, HdImage &img)
+{
+	std::vector<uint8_t>().swap(img.cycle);
+	if (img.w <= 0 || img.h <= 0 || img.storedRows <= 0) return;
+	if (file.compare(0, 5, "tile/") != 0 && file.compare(0, 5, "prop/") != 0) return;
+	const std::string cycleFile = "cycle/" + file;
+	std::vector<uint8_t> values;
+	int w = 0, h = 0;
+	SDL_Surface *loaded = nullptr;
+	if (LooseFiles) {
+		const std::string loosePath = PackDir + "/" + cycleFile;
+		if (FileExists(loosePath)) loaded = LoadPng(loosePath, nullptr);
+	}
+	if (loaded == nullptr) {
+		const Archive *archive = nullptr;
+		Archive::Entry entry;
+		std::vector<uint8_t> bytes;
+		if (!ArchiveEntry(cycleFile, archive, entry) || !archive->Read(entry, bytes)) return;
+		if (entry.codec == Archive::Img8) {
+			Img8Image pic;
+			if (!ParseImg8(bytes, pic)) return;
+			w = static_cast<int>(pic.width);
+			h = static_cast<int>(pic.height);
+			values.resize(static_cast<size_t>(w) * h);
+			for (size_t i = 0; i < values.size(); ++i) {
+				const uint32_t c = pic.indices[i] < pic.colourCount ? pic.Colour(pic.indices[i]) : 0;
+				values[i] = (c >> 24) == 0 ? 0 : static_cast<uint8_t>((c >> 16) & 0xFF);
+			}
+		} else {
+			loaded = LoadPng(cycleFile, &bytes);
+			if (loaded == nullptr) return;
+		}
+	}
+	if (loaded != nullptr) {
+		SDL_Surface *rgba = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_RGBA32, 0);
+		SDL_FreeSurface(loaded);
+		if (rgba == nullptr) return;
+		w = rgba->w;
+		h = rgba->h;
+		values.resize(static_cast<size_t>(w) * h);
+		const auto *src = static_cast<const uint8_t *>(rgba->pixels);
+		for (int y = 0; y < h; ++y) {
+			const uint8_t *row = src + static_cast<size_t>(y) * rgba->pitch;
+			for (int x = 0; x < w; ++x)
+				values[static_cast<size_t>(y) * w + x] = row[x * 4 + 3] == 0 ? 0 : row[x * 4];
+		}
+		SDL_FreeSurface(rgba);
+	}
+	if (w != img.w || h != img.h || values.size() != static_cast<size_t>(w) * h) {
+		LogWarn("HD: ignoring cycle map {} ({}x{} does not match the art's {}x{})", cycleFile, w, h, img.w, img.h);
+		return;
+	}
+	const auto first = values.begin() + static_cast<ptrdiff_t>(img.storedTop) * w;
+	const auto last = first + static_cast<ptrdiff_t>(img.storedRows) * w;
+	if (std::all_of(first, last, [](uint8_t v) { return v == 0; })) return;
+	img.cycle.assign(first, last);
+}
+
+/**
  * Whether the art marks its baked ground shadow: any pixel pure black of alpha ShadowMarkAlpha (the shadow baker's mark; no unmarked art of
  * the world has one) makes those pixels the shadow and every other opaque pixel the figure (OutlineMask). Font glyphs are never marked.
  */
@@ -1427,9 +1494,10 @@ void FinishLoad(const std::string &file, const std::string &palette, bool keepCl
 	img.outlineReach.clear();
 	img.propSource.clear();
 	LoadNormalMap(file, img);
+	LoadCycleMap(file, img);
 	img.extendCache = {};
 	img.bytes = 0;
-	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgb.size() + img.shadowMask.size());
+	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgb.size() + img.cycle.size() + img.shadowMask.size());
 	img.resident = true;
 	++LoadCount;
 }
@@ -1470,6 +1538,7 @@ void InstallPixels(HdImage &dst, HdImage &src)
 	dst.shadowIndex = src.shadowIndex;
 	dst.shadowMask = std::move(src.shadowMask);
 	dst.normalRgb = std::move(src.normalRgb);
+	dst.cycle = std::move(src.cycle);
 	dst.hasRef = src.hasRef;
 	dst.townRef = src.townRef;
 	dst.ref = src.ref;
@@ -1502,6 +1571,7 @@ void Unload(HdImage &img)
 	std::vector<uint8_t>().swap(img.outlineReach);
 	std::vector<uint8_t>().swap(img.propSource);
 	std::vector<uint8_t>().swap(img.normalRgb);
+	std::vector<uint8_t>().swap(img.cycle);
 	std::vector<uint8_t>().swap(img.shadowMask);
 	img.extendCache = {};
 	img.resident = false;
@@ -3431,8 +3501,9 @@ const Grade *GradeOf(const PixelProvenance &p, const PixelProvenance *plane, con
 	if (!img.hasRef) return nullptr;
 	const size_t pos = static_cast<size_t>(y) * pitch + x;
 	const uint8_t index = plane == Src.plane ? Src.ShownIndex(p, pos, idx[pos]) : idx[pos]; // (a blended pixel: graded by its lit index)
-	// a colour the level animates follows the animation, not the light: graded on its own, as no grade of the rest fits it
-	const bool cycled = IsCycled(p.source, index);
+	// a colour the level animates follows the animation, not the light: graded on its own, as no grade of the rest fits it (art with a cycle
+	// map cycles by its own indices, CycleBlock: the rest of it takes the grade of its draw or light level, not the 1997 pixel's animation)
+	const bool cycled = IsCycled(p.source, index) && img.cycle.empty();
 	if (!cycled && p.shade == ShadeDraw) {
 		if (cache.grade != nullptr && cache.serial == p.serial) return cache.grade;
 		const auto found = DrawGrades.find(p.serial);
@@ -5252,10 +5323,59 @@ bool ShouldDynamicLight(const HdImage &img, const PixelProvenance &p, int x, int
 {
 	if (!DynamicLightingActive || !img.world) return false;
 	if (x < Src.viewX0 || x >= Src.viewX1 || y < Src.viewY0 || y >= Src.viewY1) return false;
-	if (IsCycled(p.source, index)) return false;
+	if (IsCycled(p.source, index) && img.cycle.empty()) return false; // (art with a cycle map: its cycling pixels are left out by CycleBlock)
 	if (p.shade == ShadePixel) return false;
 	if (p.shade == ShadeLocal && Src.chromaticLocal->count(p.serial) != 0) return false;
 	return true;
+}
+
+/**
+ * Art with a cycle map (HdImage::cycle, "cycle/<file>"): each opaque pixel of the block of (``x``, ``y``) at ``dst`` (``outW`` apart) the map
+ * gives an index is graded on its own, by the colour the game would draw that index in there, live[the light table of the pixel's light
+ * level][index] (palette cycling, as in the caves, moves live; Hell rotates its light tables). The art is drawn as the pixel looks at the
+ * brightest of the animated colours, so the grade is the brightness of that live colour over the brightest animated reference colour (r + g
+ * + b), on every channel alike: the art keeps its own hues (Hell's ramp is pure red), and its precision, however dark the index. So the art
+ * cycles in its own shapes, not in the 1997 pixels' under it. It glows: the dynamic lights never light it, and the grade of its block's other
+ * pixels stays theirs.
+ */
+void CycleBlock(const HdImage &img, const PixelProvenance &p, int x, int y, uint32_t *dst, int outW, const SDL_Color *live)
+{
+	if (img.cycle.empty() || !img.hasRef || live == nullptr) return;
+	const int n = Scale;
+	const int sx = x - p.left, sy = y - p.top;
+	if (sx < 0 || sy < 0 || sx >= img.loW || sy >= img.loH || img.w != img.loW * n || img.h != img.loH * n) return;
+	uint8_t level = p.shade == ShadeLevel ? p.light : 0;
+	if (p.shade != ShadeLevel && Src.drawLevels != nullptr) {
+		const auto found = Src.drawLevels->find(p.serial);
+		if (found != Src.drawLevels->end()) level = found->second & 15;
+	}
+	const DynamicLightSnapshot *dl = Src.dynLight;
+	const uint8_t *table = dl != nullptr && dl->haveLightTables ? &dl->lightTables[static_cast<size_t>(level) * 256] : nullptr;
+	const uint8_t *ref = RefOf(img);
+	int brightest = 0;
+	for (int i = 1; i < 256; ++i) {
+		if (Cycled[i]) brightest = std::max(brightest, ref[i * 3] + ref[i * 3 + 1] + ref[i * 3 + 2]);
+	}
+	for (int j = 0; j < n; ++j) {
+		const int v = sy * n + j;
+		const auto r = static_cast<unsigned>(v - img.storedTop);
+		if (r >= static_cast<unsigned>(img.storedRows)) continue;
+		const uint8_t *cycle = &img.cycle[static_cast<size_t>(r) * img.w + static_cast<size_t>(sx) * n];
+		uint32_t *out = dst + static_cast<size_t>(j) * outW;
+		for (int i = 0; i < n; ++i) {
+			const uint8_t index = cycle[i];
+			if (index == 0) continue;
+			const uint32_t art = PixelAt(img, v, sx * n + i);
+			if ((art >> 24) != 255) continue;
+			const SDL_Color c = live[table != nullptr ? table[index] : index];
+			const int bright = std::max({ brightest, ref[index * 3] + ref[index * 3 + 1] + ref[index * 3 + 2], 48 });
+			const auto factor = static_cast<uint32_t>(((c.r + c.g + c.b) << 16) / bright);
+			const uint32_t cr = std::min<uint32_t>(255, (((art >> 16) & 0xFF) * factor) >> 16);
+			const uint32_t cg = std::min<uint32_t>(255, (((art >> 8) & 0xFF) * factor) >> 16);
+			const uint32_t cb = std::min<uint32_t>(255, ((art & 0xFF) * factor) >> 16);
+			out[i] = 0xFF000000U | (cr << 16) | (cg << 8) | cb;
+		}
+	}
 }
 
 /** The ``count`` pixels at ``block`` blended half with ``c``, ``times`` times over (a see-through box, Tint; per channel as BlendColors). */
@@ -5293,13 +5413,18 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	                        const uint32_t *und, float floorFactor, const SDL_Color *lv, OutlineCache *oc, GradedPaletteCache *pc, const Grade *scratchGrade) {
 		const bool stable = grade != scratchGrade;
 		const uint8_t *lut = stable && grade != nullptr && im.idx.empty() ? channelLuts.For(grade, floorFactor) : nullptr;
-		return SampleBlock(im, pp, px, py, cc, grade, d, stride, und, floorFactor, lv, oc, stable ? pc : nullptr, lut);
+		if (!SampleBlock(im, pp, px, py, cc, grade, d, stride, und, floorFactor, lv, oc, stable ? pc : nullptr, lut)) return false;
+		CycleBlock(im, pp, px, py, d, stride, lv);
+		return true;
 	};
 	const auto sampleOne = [&](const HdImage &im, const PixelProvenance &pr, const PixelProvenance *planePtr, const uint8_t *idxPtr,
 	                           int x, int y, uint8_t idxByte, SDL_Color col, Grade &sc, GradeCache &gc, uint32_t *outPtr, int stride,
 	                           const uint32_t *underPtr, FloorCache &fc, OutlineCache &oc, GradedPaletteCache &pc) -> bool {
-		if (ShouldDynamicLight(im, pr, x, y, idxByte))
-			return SampleBlockDynamicLit(im, pr, x, y, col, outPtr, stride, underPtr, FloorFactorOf(pr, fc), live, &oc);
+		if (ShouldDynamicLight(im, pr, x, y, idxByte)) {
+			if (!SampleBlockDynamicLit(im, pr, x, y, col, outPtr, stride, underPtr, FloorFactorOf(pr, fc), live, &oc)) return false;
+			CycleBlock(im, pr, x, y, outPtr, stride, live);
+			return true;
+		}
 		return Sample(im, pr, x, y, col, GradeOf(pr, planePtr, idxPtr, pal->pitch, w, pal->h, x, y, live, sc, gc), outPtr, stride, underPtr,
 		    FloorFactorOf(pr, fc), live, &oc, &pc, &sc);
 	};
@@ -6422,6 +6547,8 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	snap.dynLight.dungeonLightGrid = LiveDynLight.dungeonLightGrid;
 	snap.dynLight.dungeonLightW = LiveDynLight.dungeonLightW;
 	snap.dynLight.dungeonLightH = LiveDynLight.dungeonLightH;
+	snap.dynLight.lightTables = LiveDynLight.lightTables;
+	snap.dynLight.haveLightTables = LiveDynLight.haveLightTables;
 	if (snap.dynLight.occlusionGeneration != LiveDynLight.occlusionGeneration || snap.dynLight.occlusionW != LiveDynLight.occlusionW || snap.dynLight.occlusionH != LiveDynLight.occlusionH) {
 		snap.dynLight.occlusionGrid = LiveDynLight.occlusionGrid;
 		snap.dynLight.occlusionW = LiveDynLight.occlusionW;
@@ -8281,6 +8408,14 @@ void SetLightTables(const uint8_t *tables, size_t size)
 {
 	LightTablesBegin = tables;
 	LightTablesEnd = tables != nullptr ? tables + size : nullptr;
+	// (a copy: the game rotates Hell's tables in place while a pipelined frame is still being composed)
+	LiveDynLight.haveLightTables = tables != nullptr && size > 0;
+	if (LiveDynLight.haveLightTables) {
+		const size_t n = std::min(size, LiveDynLight.lightTables.size());
+		std::copy_n(tables, n, LiveDynLight.lightTables.begin());
+		for (size_t i = n; i < LiveDynLight.lightTables.size(); ++i)
+			LiveDynLight.lightTables[i] = static_cast<uint8_t>(i % 256);
+	}
 }
 
 void SetLevelColours(const SDL_Color *palette, int levelType)
