@@ -6,17 +6,9 @@
 #include <function_ref.hpp>
 #include <sol/forward.hpp>
 
-#include "utils/attributes.h"
-
 namespace devilution {
 
 void LuaInitialize();
-/**
- * Whether the game's own additions to its towns (the Rising Sun built into Tristram, lua/devilutionx/risingsun.lua) are made when the mods are
- * (re)loaded: always in the game. Tests alone switch it off, for Tristram as built in 1997 (the timedemo's recording, the custom-towns tests).
- */
-extern DVL_API_FOR_TEST bool BuiltInTownAdditions;
-
 void LuaReloadActiveMods();
 void LuaShutdown();
 

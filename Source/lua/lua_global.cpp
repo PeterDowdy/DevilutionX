@@ -239,8 +239,6 @@ void AddModsChangedHandler(tl::function_ref<void()> callback)
 	IsModChangeHandlers.push_back(callback);
 }
 
-DVL_API_FOR_TEST bool BuiltInTownAdditions = true;
-
 void LuaReloadActiveMods()
 {
 	// Loaded without a sandbox.
@@ -257,13 +255,7 @@ void LuaReloadActiveMods()
 	std::vector<std::string_view> modnames = GetOptions().Mods.GetActiveModList();
 	LoadModArchives(modnames);
 
-	// The game's own additions to its towns, always: the Rising Sun built into Tristram (lua/devilutionx/risingsun.lua)
-	if (BuiltInTownAdditions)
-		RunScript(CreateLuaSandbox(), "devilutionx.risingsun", /*optional=*/false);
-
 	for (const std::string_view modname : modnames) {
-		if (modname == "risingsun")
-			continue; // (the Rising Sun was a mod before it was built in: an old copy of it must not build the tavern twice)
 		const std::string packageName = StrCat("mods.", modname, ".init");
 		RunScript(CreateLuaSandbox(), packageName, /*optional=*/true);
 	}
