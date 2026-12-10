@@ -191,6 +191,7 @@ void ForManifestPrefix(std::string_view prefix, const F &f)
 		f(**it);
 }
 std::unordered_map<std::string, int> MonsterLights; ///< "monsters/<path>[@<trn>]" -> light radius ("light" lines of hd.txt)
+std::unordered_map<std::string, MonsterGlow> MonsterGlows; ///< "monsters/<path>[@<trn>][+<unique trn>[~<slug>]]" -> glow ("glow" lines)
 std::vector<HdImage> Images(1);                     ///< id 0: none; reserved for the whole manifest when the pack loads, so it never
                                                     ///< reallocates while Compose reads it (the level loader thread adds images)
 /**
@@ -6577,6 +6578,28 @@ int UniqueMonsterLight(std::string_view spritePath, std::string_view trnFile, st
 	return it != MonsterLights.end() ? it->second : 0;
 }
 
+MonsterGlow TypeGlow(std::string_view spritePath, std::string_view trnFile)
+{
+	if (!Active || MonsterGlows.empty() || spritePath.empty()) return {};
+	const auto it = MonsterGlows.find(trnFile.empty() ? LightBody(spritePath) : LightBody(spritePath) + "@" + TrnStem(trnFile));
+	return it != MonsterGlows.end() ? it->second : MonsterGlow {};
+}
+
+MonsterGlow UniqueGlow(std::string_view spritePath, std::string_view trnFile, std::string_view uniqueTrn, std::string_view uniqueName)
+{
+	if (!Active || MonsterGlows.empty() || spritePath.empty()) return {};
+	if (!uniqueTrn.empty()) {
+		const std::string shared = LightBody(spritePath) + "@" + (trnFile.empty() ? std::string() : TrnStem(trnFile)) + "+" + TrnStem(uniqueTrn);
+		if (const std::string slug = NameSlug(uniqueName); !slug.empty()) {
+			const auto own = MonsterGlows.find(shared + "~" + slug);
+			if (own != MonsterGlows.end()) return own->second;
+		}
+		const auto it = MonsterGlows.find(shared);
+		if (it != MonsterGlows.end()) return it->second;
+	}
+	return TypeGlow(spritePath, trnFile);
+}
+
 namespace {
 std::string ConfiguredPack; ///< SetPackPath
 } // namespace
@@ -6834,6 +6857,7 @@ void Init()
 	PackIcons.clear();
 	QueuedIcons.clear();
 	MonsterLights.clear();
+	MonsterGlows.clear();
 	MinBright = 0;
 	TilePeriods.clear();
 	TileHashes.clear();
@@ -6885,6 +6909,17 @@ void Init()
 			std::string who;
 			int radius = 0;
 			if (words >> who >> radius && radius > 0) MonsterLights[who] = std::min(radius, 15);
+		} else if (kind == "glow") {
+			std::string who;
+			MonsterGlow glow;
+			if (words >> who >> glow.radius >> glow.r >> glow.g >> glow.b >> glow.intensity && glow.radius > 0 && glow.intensity > 0) {
+				glow.radius = std::min(glow.radius, 15.0f);
+				glow.r = std::clamp(glow.r, 0.0f, 1.0f);
+				glow.g = std::clamp(glow.g, 0.0f, 1.0f);
+				glow.b = std::clamp(glow.b, 0.0f, 1.0f);
+				glow.intensity = std::min(glow.intensity, 4.0f);
+				MonsterGlows[who] = glow;
+			}
 		} else if (kind == "memory") {
 			double mb = 0;
 			if (words >> mb) BudgetBytes = static_cast<size_t>(std::max(0.0, mb) * (1 << 20));
@@ -10153,6 +10188,8 @@ void SetPackPath(std::string_view /*path*/, std::string_view /*base*/) { }
 std::string PackPath() { return {}; }
 int MonsterLight(std::string_view /*spritePath*/, std::string_view /*trnFile*/) { return 0; }
 int UniqueMonsterLight(std::string_view /*spritePath*/, std::string_view /*trnFile*/, std::string_view /*uniqueTrn*/, std::string_view /*uniqueName*/) { return 0; }
+MonsterGlow TypeGlow(std::string_view /*spritePath*/, std::string_view /*trnFile*/) { return {}; }
+MonsterGlow UniqueGlow(std::string_view /*spritePath*/, std::string_view /*trnFile*/, std::string_view /*uniqueTrn*/, std::string_view /*uniqueName*/) { return {}; }
 void RegisterSprites(std::string_view /*path*/, ClxSpriteListOrSheet /*sprites*/, const void * /*owner*/) { }
 void RegisterMonsterSprites(std::string_view /*path*/, ClxSpriteListOrSheet /*sprites*/, const void * /*owner*/, std::string_view /*trnFile*/) { }
 void RegisterSpriteList(std::string_view /*path*/, uint16_t /*group*/, ClxSpriteList /*list*/, const void * /*owner*/) { }
