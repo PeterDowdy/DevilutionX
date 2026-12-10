@@ -5742,7 +5742,7 @@ constexpr SDL_Color CastArt = { 180, 180, 180, 255 };
 constexpr uint32_t CastLightId = 0x6000;
 
 /**
- * Draws a dungeon scene lit dynamically (scale 2, the view's first tile 10,10): a wall (pillar 7 of tileset "t") at the top, its pixels at
+ * Draws a dungeon scene lit dynamically (scale 2, the view's first tile 10,10): a wall (pillar 7 of tileset "castwall") at the top, its pixels at
  * (24, 8) facing the caster and at (40, 8) facing away; a caster at (20..23, 37..40) and another monster at (52..55, 37..40), each figure's
  * left half facing screen-left and its right half screen-right. With ``cast``, the caster casts a spell of that kind ``envelope`` of the way
  * up (its light stands at the caster's feet, tile 10.75, 11.5). One more light, far from all of them, keeps the dynamic lights on. Returns
@@ -5765,7 +5765,7 @@ SDL_Surface *DrawCastScene(const std::string &name, std::optional<hd::CastKind> 
 		constexpr float D = 0.7f;
 		WriteLitArt(pack, "sprite/monsters/caster/0.0.png", CastArt, 8, 8, 4, -D, D, D, -D, index);
 		WriteLitArt(pack, "sprite/monsters/other/0.0.png", CastArt, 8, 8, 4, -D, D, D, -D, index);
-		WriteLitArt(pack, "tile/t/7.png", CastArt, 128, 64, 64, D, D, -D, -D, index); // (the wall's left half faces the room, its right half away)
+		WriteLitArt(pack, "tile/castwall/7.png", CastArt, 128, 64, 64, D, D, -D, -D, index); // (the wall's left half faces the room, its right half away)
 	}
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
@@ -5791,7 +5791,7 @@ SDL_Surface *DrawCastScene(const std::string &name, std::optional<hd::CastKind> 
 	if (cast) lights.push_back(hd::CastLight(*cast, envelope, 10.75f, 11.5f, CastLightId));
 	hd::SetDynamicLights(lights.data(), lights.size());
 
-	hd::SetTileset("t");
+	hd::SetTileset("castwall"); // (a tileset of its own: the pillar tests' "t" leaves its pillar 7 behind in the layer)
 	{
 		const hd::PillarScope pillar(out, { 0, 31 }, 7, 1, { 10, 10 });
 		const uint8_t art = Own;
@@ -5888,6 +5888,16 @@ TEST(HdTest, ACastLightsTheWallFacingItsCaster)
 	EXPECT_GT(facing.r - facingBefore.r, away.r - awayBefore.r + 20) << "the wall facing away takes much less of it";
 	SDL_FreeSurface(none);
 	SDL_FreeSurface(fire);
+}
+
+TEST(HdTest, AMagicCastIsVioletLikeItsEffect)
+{
+	const hd::CastGlow glow = hd::CastGlowOf(hd::CastKind::Magic, 1.0f, CastLightId);
+	EXPECT_GT(glow.b, glow.r) << "violet: blue first";
+	EXPECT_GT(glow.r, glow.g) << "then red, little green";
+	const hd::DynamicLight light = hd::CastLight(hd::CastKind::Magic, 1.0f, 10.0f, 10.0f, CastLightId);
+	EXPECT_EQ(light.b, hd::MagicCastLightColour.b);
+	EXPECT_NE(light.g, hd::HolyLightColour.g) << "not Holy Bolt's and Healing's pale gold";
 }
 
 TEST(HdTest, OutsideACastAnimationNothingGlowsOrIsLit)

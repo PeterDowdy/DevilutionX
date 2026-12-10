@@ -991,6 +991,8 @@ struct LightColour {
 constexpr LightColour FireLightColour { 1.00f, 0.38f, 0.08f };      ///< Firebolt, Fireball, Fire Wall, ...
 constexpr LightColour LightningLightColour { 0.32f, 0.68f, 1.00f }; ///< Lightning, Chain Lightning, Charged Bolt, Nova, ...
 constexpr LightColour HolyLightColour { 1.00f, 0.94f, 0.68f };      ///< Holy Bolt, Healing, Heal Other, Resurrect
+/** The casts of other magic (qm): the violet of their cast effect's glow (hd-live/fx/plrgfx/<class>/<set>/<set>qm, hue 264 degrees, sampled 12-10). */
+constexpr LightColour MagicCastLightColour { 0.37f, 0.14f, 1.00f };
 
 /** The cast animation a hero plays: its spell's magic type picks it (qm: magic, fm: fire, lm: lightning). */
 enum class CastKind : uint8_t {

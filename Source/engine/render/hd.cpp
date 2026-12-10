@@ -10124,7 +10124,7 @@ CastLook CastLookOf(CastKind kind)
 		return { LightningLightColour, 6.5f, 1.65f };
 	case CastKind::Magic:
 	default:
-		return { HolyLightColour, 5.5f, 1.35f };
+		return { MagicCastLightColour, 5.5f, 2.2f }; // (violet is dimmer to the eye than orange or blue: more of it)
 	}
 }
 
