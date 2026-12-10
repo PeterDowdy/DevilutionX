@@ -42,6 +42,7 @@ namespace devilution {
 std::vector<std::string> OverridePaths;
 std::map<int, MpqArchiveT, std::greater<>> MpqArchives;
 bool HasHellfireMpq;
+bool HasDiabdat;
 bool IsAssetIntegrityViolated = false;
 
 namespace {
@@ -544,6 +545,8 @@ void LoadGameArchives()
 			gbIsSpawn = haveSpawn = LoadMPQ(paths, "spawn", MainMpqPriority);
 		}
 	}
+
+	HasDiabdat = haveDiabdat;
 
 	if (!HeadlessMode) {
 		if (!haveDiabdat && !haveSpawn) {

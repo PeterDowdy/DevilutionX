@@ -34,14 +34,10 @@ set(DEFAULT_AUDIO_RESAMPLING_QUALITY 2)
 # RG-99 hardware scaler can only scale YUV.
 # The SDL library on RG-99 can convert 8-bit palettized surfaces to YUV automatically.
 set(SDL1_VIDEO_MODE_BPP 8)
-set(SDL1_FORCE_SVID_VIDEO_MODE ON)
 set(SDL1_FORCE_DIRECT_RENDER ON)
 
 # Must be an HWSURFACE for the scaler to work.
 set(SDL1_VIDEO_MODE_FLAGS SDL_HWSURFACE|SDL_FULLSCREEN)
-
-# Videos are 320x240, so they fit in video ram double-buffered.
-set(SDL1_VIDEO_MODE_SVID_FLAGS SDL_HWSURFACE|SDL_FULLSCREEN|SDL_DOUBLEBUF)
 
 set(PREFILL_PLAYER_NAME ON)
 set(HAS_KBCTRL 1)

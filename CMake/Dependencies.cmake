@@ -227,8 +227,6 @@ if(PACKET_ENCRYPTION)
   endif()
 endif()
 
-add_subdirectory(3rdParty/libsmackerdec)
-
 if(WIN32 AND NOT UWP_LIB)
   add_subdirectory(3rdParty/find_steam_game)
 endif()

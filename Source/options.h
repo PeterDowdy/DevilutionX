@@ -51,22 +51,6 @@ enum class StartUpGameMode : uint8_t {
 	Diablo = 2,
 };
 
-enum class StartUpIntro : uint8_t {
-	Off = 0,
-	Once = 1,
-	On = 2,
-};
-
-/** @brief Defines what splash screen should be shown at startup. */
-enum class StartUpSplash : uint8_t {
-	/** @brief Show no splash screen. */
-	None = 0,
-	/** @brief Show only TitleDialog. */
-	TitleDialog = 1,
-	/** @brief Show Logo and TitleDialog. */
-	LogoAndTitleDialog = 2,
-};
-
 enum class ScalingQuality : uint8_t {
 	NearestPixel,
 	BilinearFiltering,
@@ -447,17 +431,6 @@ struct GameModeOptions : OptionCategoryBase {
 
 	OptionEntryEnum<StartUpGameMode> gameMode;
 	OptionEntryBoolean shareware;
-};
-
-struct StartUpOptions : OptionCategoryBase {
-	StartUpOptions();
-	std::vector<OptionEntryBase *> GetEntries() override;
-
-	/** @brief Play game intro video on diablo startup. */
-	OptionEntryEnum<StartUpIntro> diabloIntro;
-	/** @brief Play game intro video on hellfire startup. */
-	OptionEntryEnum<StartUpIntro> hellfireIntro;
-	OptionEntryEnum<StartUpSplash> splash;
 };
 
 struct DiabloOptions : OptionCategoryBase {
@@ -869,7 +842,6 @@ private:
 
 struct Options {
 	GameModeOptions GameMode;
-	StartUpOptions StartUp;
 	DiabloOptions Diablo;
 	HellfireOptions Hellfire;
 	AudioOptions Audio;
@@ -892,7 +864,6 @@ struct Options {
 			&Language,
 			&Mods,
 			&GameMode,
-			&StartUp,
 			&Graphics,
 			&Audio,
 			&Diablo,

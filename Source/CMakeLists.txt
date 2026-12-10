@@ -22,7 +22,6 @@ set(libdevilutionx_SRCS
   menu.cpp
   minitext.cpp
   missiles.cpp
-  movie.cpp
   msg.cpp
   nthread.cpp
   pfile.cpp
@@ -152,7 +151,6 @@ set(libdevilutionx_SRCS
   quests/validation.cpp
 
   storm/storm_net.cpp
-  storm/storm_svid.cpp
 
   tables/misdat.cpp
   tables/townerdat.cpp
@@ -1113,7 +1111,6 @@ add_devilutionx_object_library(libdevilutionx ${libdevilutionx_SRCS})
 target_include_directories(libdevilutionx PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
 target_link_dependencies(libdevilutionx PUBLIC
   DevilutionX::SDL
-  libsmackerdec
   ${LUA_LIBRARIES}
   magic_enum::magic_enum
   sol2::sol2

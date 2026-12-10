@@ -436,35 +436,6 @@ void UiOnBackgroundChange()
 
 void UiFocusNavigation(SDL_Event *event)
 {
-	switch (event->type) {
-	case SDL_EVENT_KEY_UP:
-	case SDL_EVENT_MOUSE_BUTTON_UP:
-	case SDL_EVENT_MOUSE_MOTION:
-	case SDL_EVENT_JOYSTICK_BUTTON_UP:
-	case SDL_EVENT_JOYSTICK_AXIS_MOTION:
-	case SDL_EVENT_JOYSTICK_BALL_MOTION:
-	case SDL_EVENT_JOYSTICK_HAT_MOTION:
-#ifndef USE_SDL1
-	case SDL_EVENT_MOUSE_WHEEL:
-	case SDL_EVENT_FINGER_UP:
-	case SDL_EVENT_FINGER_MOTION:
-	case SDL_EVENT_GAMEPAD_BUTTON_UP:
-	case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-#endif
-#ifdef USE_SDL3
-	case SDL_EVENT_WINDOW_EXPOSED:
-#else
-#ifndef USE_SDL1
-	case SDL_WINDOWEVENT:
-#endif
-	case SDL_SYSWMEVENT:
-#endif
-		mainmenu_restart_repintro();
-		break;
-	default:
-		break;
-	}
-
 	bool menuActionHandled = false;
 	for (const MenuAction menuAction : GetMenuActions(*event))
 		menuActionHandled |= HandleMenuAction(menuAction);

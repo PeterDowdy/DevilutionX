@@ -72,7 +72,6 @@
 #include "lua/lua_event.hpp"
 #include "minitext.h"
 #include "missiles.h"
-#include "movie.h"
 #include "msg.h"
 #include "multi.h"
 #include "objects.h"
@@ -2941,10 +2940,6 @@ void LazarusAi(Monster &monster)
 		if (!UseMultiplayerQuests()) {
 			const Player &myPlayer = *MyPlayer;
 			if (monster.talkMsg == TEXT_VILE13 && monster.goal == MonsterGoal::Inquiring && myPlayer.position.tile == Point { 35, 46 }) {
-				if (!gbIsMultiplayer) {
-					// Playing ingame movies is currently not supported in multiplayer
-					PlayInGameMovie("gendata\\fprst3.smk");
-				}
 				monster.mode = MonsterMode::Talk;
 				Quests[Q_BETRAYER]._qvar1 = 5;
 				NetSendCmdQuest(true, Quests[Q_BETRAYER]);
@@ -4233,43 +4228,6 @@ void DoEnding()
 	}
 
 	music_stop();
-
-	if (gbIsMultiplayer) {
-		SDL_Delay(1000);
-	}
-
-	if (gbIsSpawn)
-		return;
-
-	switch (MyPlayer->_pClass) {
-	case HeroClass::Sorcerer:
-	case HeroClass::Monk:
-		play_movie("gendata\\diabvic1.smk", false);
-		break;
-	case HeroClass::Warrior:
-	case HeroClass::Barbarian:
-		play_movie("gendata\\diabvic2.smk", false);
-		break;
-	default:
-		play_movie("gendata\\diabvic3.smk", false);
-		break;
-	}
-	play_movie("gendata\\diabend.smk", false);
-
-	const bool bMusicOn = gbMusicOn;
-	gbMusicOn = true;
-
-	const int musicVolume = sound_get_or_set_music_volume(1);
-	sound_get_or_set_music_volume(0);
-
-	music_start(TMUSIC_CATACOMBS);
-	loop_movie = true;
-	play_movie("gendata\\loopdend.smk", true);
-	loop_movie = false;
-	music_stop();
-
-	sound_get_or_set_music_volume(musicVolume);
-	gbMusicOn = bMusicOn;
 }
 
 bool DiabloDeathKeepsPlayersInGame()

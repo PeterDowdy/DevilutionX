@@ -424,37 +424,6 @@ std::vector<OptionEntryBase *> GameModeOptions::GetEntries()
 	};
 }
 
-StartUpOptions::StartUpOptions()
-    : OptionCategoryBase("StartUp", N_("Start Up"), N_("Start Up Settings"))
-    , diabloIntro("Diablo Intro", OptionEntryFlags::OnlyDiablo, N_("Intro"), N_("Shown Intro cinematic."), StartUpIntro::Once,
-          {
-              { StartUpIntro::Off, N_("OFF") },
-              // Once is missing, because we want to hide it from UI-Settings.
-              { StartUpIntro::On, N_("ON") },
-          })
-    , hellfireIntro("Hellfire Intro", OptionEntryFlags::OnlyHellfire, N_("Intro"), N_("Shown Intro cinematic."), StartUpIntro::Once,
-          {
-              { StartUpIntro::Off, N_("OFF") },
-              // Once is missing, because we want to hide it from UI-Settings.
-              { StartUpIntro::On, N_("ON") },
-          })
-    , splash("Splash", OptionEntryFlags::None, N_("Splash"), N_("Shown splash screen."), StartUpSplash::LogoAndTitleDialog,
-          {
-              { StartUpSplash::LogoAndTitleDialog, N_("Logo and Title Screen") },
-              { StartUpSplash::TitleDialog, N_("Title Screen") },
-              { StartUpSplash::None, N_("None") },
-          })
-{
-}
-std::vector<OptionEntryBase *> StartUpOptions::GetEntries()
-{
-	return {
-		&diabloIntro,
-		&hellfireIntro,
-		&splash,
-	};
-}
-
 DiabloOptions::DiabloOptions()
     : OptionCategoryBase("Diablo", N_("Diablo"), N_("Diablo specific Settings"))
     , lastSinglePlayerHero("LastSinglePlayerHero", OptionEntryFlags::Invisible | OptionEntryFlags::OnlyDiablo, "Sample Rate", "Remembers what singleplayer hero/save was last used.", 0)

@@ -79,7 +79,6 @@
 #include "minitext.h"
 #include "missiles.h"
 #include "mods/mod_identity.h"
-#include "movie.h"
 #include "multi.h"
 #include "nthread.h"
 #include "objects.h"
@@ -104,7 +103,6 @@
 #include "score/score.h"
 #include "stores.h"
 #include "storm/storm_net.hpp"
-#include "storm/storm_svid.h"
 #include "tables/monstdat.h"
 #include "tables/playerdat.hpp"
 #include "towners.h"
@@ -176,7 +174,7 @@ bool gbGameLoopStartup;
 bool forceSpawn;
 bool forceDiablo;
 int sgnTimeoutCurs;
-bool gbShowIntro = true;
+bool gbShowTitle = true;
 /** To know if these things have been done when we get to the diablo_deinit() function */
 bool was_archives_init = false;
 /** To know if surfaces have been initialized or not */
@@ -1064,7 +1062,7 @@ extern "C" void SdlLogToFile(void *userdata, int /*category*/, SDL_LogPriority p
 	PrintHelpOption("--save-dir", _(/* TRANSLATORS: Commandline Option */ "Specify the folder of save files"));
 	PrintHelpOption("--config-dir", _(/* TRANSLATORS: Commandline Option */ "Specify the location of diablo.ini"));
 	PrintHelpOption("--lang", _(/* TRANSLATORS: Commandline Option */ "Specify the language code (e.g. en or pt_BR)"));
-	PrintHelpOption("-n", _(/* TRANSLATORS: Commandline Option */ "Skip startup videos"));
+	PrintHelpOption("-n", _(/* TRANSLATORS: Commandline Option */ "Skip the title screen"));
 	PrintHelpOption("-f", _(/* TRANSLATORS: Commandline Option */ "Display frames per second"));
 	PrintHelpOption("--verbose", _(/* TRANSLATORS: Commandline Option */ "Enable verbose logging"));
 #if SDL_VERSION_ATLEAST(2, 0, 0)
@@ -1166,7 +1164,7 @@ void DiabloParseFlags(int argc, char **argv)
 				diablo_quit(64);
 			}
 			demoNumber = parsedParam.value();
-			gbShowIntro = false;
+			gbShowTitle = false;
 		} else if (arg == "--timedemo") {
 			timedemo = true;
 		} else if (arg == "--record") {
@@ -1189,7 +1187,7 @@ void DiabloParseFlags(int argc, char **argv)
 			diablo_quit(1);
 #endif
 		} else if (arg == "-n") {
-			gbShowIntro = false;
+			gbShowTitle = false;
 		} else if (arg == "-f") {
 			EnableFrameCount();
 		} else if (arg == "--spawn") {
@@ -1354,27 +1352,10 @@ void DiabloInit()
 
 void DiabloSplash()
 {
-	if (!gbShowIntro)
+	if (!gbShowTitle)
 		return;
 
-	if (*GetOptions().StartUp.splash == StartUpSplash::LogoAndTitleDialog)
-		play_movie("gendata\\logo.smk", true);
-
-	auto &intro = gbIsHellfire ? GetOptions().StartUp.hellfireIntro : GetOptions().StartUp.diabloIntro;
-
-	if (*intro != StartUpIntro::Off) {
-		if (gbIsHellfire)
-			play_movie("gendata\\Hellfire.smk", true);
-		else
-			play_movie("gendata\\diablo1.smk", true);
-		if (*intro == StartUpIntro::Once) {
-			intro.SetValue(StartUpIntro::Off);
-			if (!demo::IsRunning()) SaveOptions();
-		}
-	}
-
-	if (IsAnyOf(*GetOptions().StartUp.splash, StartUpSplash::TitleDialog, StartUpSplash::LogoAndTitleDialog))
-		UiTitleDialog();
+	UiTitleDialog();
 }
 
 void DiabloDeinit()
@@ -3038,7 +3019,7 @@ bool diablo_is_focused()
 
 void diablo_focus_pause()
 {
-	if (!movie_playing && (gbIsMultiplayer || MinimizePaused)) {
+	if ((gbIsMultiplayer || MinimizePaused)) {
 		return;
 	}
 
@@ -3054,7 +3035,6 @@ void diablo_focus_pause()
 		LastPlayerAction = PlayerActionType::None;
 	}
 
-	SVidMute();
 	if (!loading)
 		music_mute();
 
@@ -3067,7 +3047,6 @@ void diablo_focus_unpause()
 		PauseMode = 0;
 	}
 
-	SVidUnmute();
 	// Not while a level loads: the loading thread replaces the music (music_stop, music_start), as in diablo_focus_pause
 	if (LoadingInProgress())
 		UnmuteMusicAfterLoading = true;

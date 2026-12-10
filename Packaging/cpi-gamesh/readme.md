@@ -33,7 +33,7 @@ The mapping is based on the standard GameShell keyboard layout, devilutionX uses
 | Y                            | I                       | X                            | pickup items, open nearby chests and doors, use item in the inventory |
 | X                            | U                       | Y                            | cast spell, delete character while in main menu |
 | Select                    | Space                   | Select                    | Select |
-| Start                        | Enter                   | Start                        | game menu, skip movie |
+| Start                        | Enter                   | Start                        | game menu |
 | LK1                        | H                       | L1                        | use health item from belt  |
 | Start + Left        | Enter + Left      | Start + Left            | character sheet |
 | Start + Right        | Enter + Right     | Start + Right        | inventory |
