@@ -853,7 +853,7 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 		EXPECT_FALSE(solid({ 53, y })) << y;
 		EXPECT_FALSE(solid({ 54, y })) << y;
 	}
-	for (int y = 57; y <= 65; y++) {
+	for (int y = 58; y <= 65; y++) { // (57 is the fireplace row)
 		if (y < 59 || y > 60) {
 			EXPECT_FALSE(solid({ 52, y })) << y;
 			EXPECT_FALSE(solid({ 55, y })) << y;
