@@ -7,6 +7,8 @@
 -- while that player's hero is inside, and from the street nobody inside can be seen. Light: the inside is dim (ambient) and lit by the
 -- engine as a dungeon is (the fire, the candles, the bar lantern, the sconce, the heroes' own), in the warm colour of firelight (tint);
 -- the street stays in daylight. The tiles are rendered under an even, neutral light; the fire's flames are an animated decoration.
+-- In HD the same lights are dynamic lights that light the room and everyone in it through their normal maps while the hero is inside
+-- (docs/custom-towns.md, "Light": firelight, candlelight, or a light's own color).
 -- The ladder in the kitchen leads up to the loft, which is not built yet: for now the ladder is only drawn.
 local towns = require("devilutionx.towns")
 
@@ -47,7 +49,7 @@ towns.addInterior(0, {
     { x = 55, y = 60, radius = 3, intensity = 11, flicker = "candle" },
     { x = 49, y = 64, radius = 4, intensity = 13, flicker = "candle" },  -- the lantern on the bar
     { x = 46, y = 63, radius = 5, intensity = 14, flicker = "fire" },    -- the kitchen hearth's fire under the stew pot
-    { x = 53, y = 64, radius = 3, intensity = 8 },                       -- daylight through the street door
+    { x = 53, y = 64, radius = 3, intensity = 8, color = { 200, 214, 235 } }, -- daylight through the street door
   },
   -- the fire's flames: 12 frames (96 x 112) over the firebox, anchored on square 54, 57 (drawn after its pillar), 32 px left of it
   decorations = {

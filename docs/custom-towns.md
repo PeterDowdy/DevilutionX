@@ -104,8 +104,16 @@ the light list and stay at `dLight` 0.
   mod's config, which every player must run anyway. Nothing about them is saved or sent; light changes nothing but what is drawn. Two
   players in the town see the same light on every square; the flicker's phase starts when each entered the town.
 * `quest`: a light that is lit once a quest is done (as `questPieces`, evaluated when the town is built).
-* **HD**: the pack's pillars are graded by their light level as a dungeon's are (`hd.hpp`, "Shading"); a dark town's art is best
-  rendered under an even, neutral light (no light baked in), so the engine's lights do the lighting. The example's art is
+* **HD**: a lit town's lights are the HD layer's dynamic lights too, as a dungeon's torches are (`GatherHdDynamicLighting`,
+  `TownHdLight`): on the light's square, as far as its game light reaches (radius + 1), as bright as its `intensity`, flickering with its
+  `flicker` (the game light's steps move it by half as much, under the layer's own smooth flicker), in its `color = { r, g, b }` or, without
+  one, in firelight (`fire`, a dungeon torch's colour), candlelight (`candle`) or white (`none`). They light the HD art through its normal
+  maps (the room, the NPCs, the patrons, the heroes, items) on the squares `TownDynamicLightRegion` gives the layer
+  (`hd::SetDynamicLightRegion`): every square of a town with its own `ambient`, else the squares of a dark inside while the local view
+  has its roof off. There the heroes carry no lantern (their light lifts the game's light only; their casts still light the room).
+  What stands elsewhere (the street in daylight, a roof) is graded by its light level as before (`hd.hpp`, "Shading"),
+  and so is what the game draws unlit other than a figure (a fire's flames: their own light). A dark town's art is best rendered under an
+  even, neutral light (no light baked in), so the engine's lights do the lighting. The example's art is
   (`work/tavern3d/build_tavern.py --light neutral` in the remaster repo).
 
 **Decorations** are animated sprites on squares, drawn after the square's pillar and before what stands on it (as a level's object is),

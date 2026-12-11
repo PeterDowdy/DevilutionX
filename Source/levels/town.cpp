@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -664,6 +665,66 @@ void ProcessTownLighting()
 	}
 }
 
+std::vector<LitTownLight> LitTownLights()
+{
+	std::vector<LitTownLight> lit;
+	const TownConfig *config = IsTownLit() ? GetCurrentTownConfig() : nullptr;
+	if (config == nullptr || config->lights.size() != TownLightIds.size() || TownLightShown.size() != TownLightIds.size())
+		return lit;
+	for (size_t i = 0; i < TownLightIds.size(); i++) {
+		if (TownLightIds[i] != NO_LIGHT)
+			lit.push_back({ &config->lights[i], i, TownLightIds[i], TownLightShown[i].second });
+	}
+	return lit;
+}
+
+hd::DynamicLight TownHdLight(const TownLight &light, size_t index, uint8_t intensity)
+{
+	hd::DynamicLight dl;
+	dl.wx = static_cast<float>(light.position.x) + 0.5f;
+	dl.wy = static_cast<float>(light.position.y) + 0.5f;
+	dl.radius = static_cast<float>(std::clamp<uint8_t>(light.radius, 1, LightsMax)) + 1.0f;
+	float peak = 1.0f;
+	dl.flags = hd::LightFlagWallShadow | hd::LightFlagSpriteShadow | hd::LightFlagStatic;
+	switch (light.flicker) {
+	case TownLightFlicker::Fire: // (a dungeon's torches and braziers: GatherHdDynamicLighting)
+		dl.wz = 0.90f;
+		dl.r = 1.00f;
+		dl.g = 0.58f;
+		dl.b = 0.22f;
+		peak = 3.20f;
+		dl.flags |= hd::LightFlagFlicker;
+		break;
+	case TownLightFlicker::Candle:
+		dl.wz = 1.00f;
+		dl.r = 1.00f;
+		dl.g = 0.72f;
+		dl.b = 0.40f;
+		peak = 2.00f;
+		dl.flags |= hd::LightFlagFlicker;
+		break;
+	case TownLightFlicker::None:
+	default:
+		dl.wz = 1.25f;
+		break;
+	}
+	if (light.color.has_value()) {
+		// sRGB to linear, the brightest channel 1 (the intensity says how bright)
+		std::array<float, 3> c;
+		for (size_t k = 0; k < c.size(); k++)
+			c[k] = std::pow((*light.color)[k] / 255.0f, 2.2f);
+		const float top = std::max({ c[0], c[1], c[2], 1e-3f });
+		dl.r = c[0] / top;
+		dl.g = c[1] / top;
+		dl.b = c[2] / top;
+	}
+	const float declared = static_cast<float>(std::clamp<uint8_t>(light.intensity, 1, LightsMax));
+	const float shown = static_cast<float>(std::clamp<uint8_t>(intensity, 1, LightsMax));
+	dl.intensity = peak * (declared + shown) / (2.0f * LightsMax);
+	dl.id = 0x6000U + static_cast<uint32_t>(index);
+	return dl;
+}
+
 const std::vector<LoadedTownDecoration> &GetTownDecorations()
 {
 	return TownDecorations;
@@ -864,6 +925,26 @@ uint8_t TownInteriorAmbientAt(Point position, uint8_t outside)
 {
 	const TownInterior *interior = GetTownInterior(TownInteriorAt(position));
 	return interior != nullptr && interior->ambientLight.has_value() ? *interior->ambientLight : outside;
+}
+
+bool TownDynamicLightRegion(uint8_t *squares)
+{
+	const TownConfig *config = IsTownLit() ? GetCurrentTownConfig() : nullptr;
+	if (config == nullptr)
+		return false;
+	const bool townIsDark = config->ambientLight.has_value();
+	bool any = false;
+	for (int y = 0; y < MAXDUNY; y++) {
+		for (int x = 0; x < MAXDUNX; x++) {
+			const TownInterior *interior = GetTownInterior(TownInteriorAt({ x, y }));
+			bool lit = townIsDark;
+			if (interior != nullptr)
+				lit = (townIsDark || interior->ambientLight.has_value()) && TownRoofStageAt({ x, y }) == TownRoofStage::Open;
+			squares[static_cast<size_t>(y) * MAXDUNX + x] = lit ? 1 : 0;
+			any = any || lit;
+		}
+	}
+	return any;
 }
 
 } // namespace devilution

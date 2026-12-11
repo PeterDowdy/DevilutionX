@@ -7,6 +7,7 @@
  */
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -28,6 +29,7 @@
 #include "diablo.h"
 #include "engine/assets.hpp"
 #include "engine/light_tables.hpp"
+#include "engine/render/hd.hpp"
 #include "game_mode.hpp"
 #include "headless_mode.hpp"
 #include "init.hpp"
@@ -428,6 +430,52 @@ TEST(CustomTownLights, DimmerLightLiftsLevelsLess)
 	EXPECT_EQ(dLight[40][40], 15 - 9);
 	EXPECT_GT(dLight[42][40], fullAt2);
 	EXPECT_EQ(dLight[60][60], 10) << "out of reach: the ambient level stays";
+}
+
+TEST(CustomTownLights, HdLightIsTheLightsOwnColourAndReach)
+{
+	TownLight fire;
+	fire.position = { 54, 57 };
+	fire.radius = 7;
+	fire.intensity = 15;
+	fire.flicker = TownLightFlicker::Fire;
+	const hd::DynamicLight lit = TownHdLight(fire, 0, 15);
+	EXPECT_FLOAT_EQ(lit.wx, 54.5f) << "on its square";
+	EXPECT_FLOAT_EQ(lit.wy, 57.5f);
+	EXPECT_FLOAT_EQ(lit.radius, 8.0f) << "as far as its game light reaches (radius + 1)";
+	EXPECT_NE(lit.flags & hd::LightFlagFlicker, 0);
+	EXPECT_NE(lit.flags & hd::LightFlagStatic, 0) << "it never moves: its walls' shadows are worked out once";
+	EXPECT_GT(lit.r, lit.g) << "firelight";
+	EXPECT_GT(lit.g, lit.b);
+	// its flicker's steps move it, by half as much as they move the game light
+	const hd::DynamicLight dimmer = TownHdLight(fire, 0, 12);
+	EXPECT_LT(dimmer.intensity, lit.intensity);
+	EXPECT_NEAR(dimmer.intensity / lit.intensity, (15.0f + 12.0f) / 30.0f, 1e-5f);
+
+	TownLight candle = fire;
+	candle.flicker = TownLightFlicker::Candle;
+	candle.intensity = 11;
+	const hd::DynamicLight candlelight = TownHdLight(candle, 1, 11);
+	EXPECT_NE(candlelight.flags & hd::LightFlagFlicker, 0);
+	EXPECT_GT(candlelight.r, candlelight.b);
+	EXPECT_LT(candlelight.intensity, lit.intensity) << "a dimmer light";
+	EXPECT_NE(candlelight.id, lit.id);
+
+	TownLight door;
+	door.position = { 53, 64 };
+	door.radius = 3;
+	door.intensity = 8;
+	const hd::DynamicLight day = TownHdLight(door, 5, 8);
+	EXPECT_EQ(day.flags & hd::LightFlagFlicker, 0) << "a light without flicker is steady";
+	EXPECT_FLOAT_EQ(day.r, 1.0f) << "white";
+	EXPECT_FLOAT_EQ(day.g, 1.0f);
+	EXPECT_FLOAT_EQ(day.b, 1.0f);
+	door.color = std::array<uint8_t, 3> { 255, 128, 0 };
+	const hd::DynamicLight coloured = TownHdLight(door, 5, 8);
+	EXPECT_FLOAT_EQ(coloured.r, 1.0f) << "its own colour, linear, the brightest channel 1";
+	EXPECT_NEAR(coloured.g, std::pow(128.0f / 255.0f, 2.2f), 1e-4f);
+	EXPECT_FLOAT_EQ(coloured.b, 0.0f);
+	EXPECT_FLOAT_EQ(coloured.intensity, day.intensity) << "the colour leaves its brightness";
 }
 
 #ifdef DEVILUTIONX_RISINGSUN_DIR
@@ -1160,6 +1208,77 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 		EXPECT_EQ(MyPlayer->_pCurrentTownId, TristramTownId);
 		EXPECT_EQ(Point(MyPlayer->position.tile), Point(53, 66)) << "town " << static_cast<int>(retired);
 	}
+}
+
+/**
+ * Peter (12-11): "The character models seem un-lit; can they get dynamic lighting from the different sources?" The tavern's own lights (its
+ * fires, candles and lantern) are the HD layer's dynamic lights while the local hero is inside, and light the art on the inside's squares
+ * alone (Ogden, Garda, Gillian, the patrons, the heroes, the room); on the street the roofs are on and Tristram stays in daylight.
+ */
+TEST_F(CustomTownSaves, RisingSunsInsideIsLitByItsOwnLightsInHd)
+{
+	sol::environment sandbox = CreateLuaSandbox();
+	ASSERT_TRUE(GetLuaState().safe_script_file(DEVILUTIONX_RISINGSUN_DIR "/lua/devilutionx/risingsun.lua", sandbox).valid());
+	ASSERT_TRUE(LoadGame(true).has_value());
+	FreeGameMem();
+	GetTownRegistry().SetCurrentTown(TristramTownId);
+	MyPlayer->_pCurrentTownId = TristramTownId;
+	setlevel = false;
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	MyPlayer->setLevel(0);
+	ASSERT_TRUE(LoadGameLevel(false, ENTRY_MAIN).has_value());
+	ASSERT_TRUE(IsTownLit()) << "the tavern's inside is dark";
+	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+	ASSERT_EQ(tristram.interiors.size(), 1U);
+	const TownInterior &inside = tristram.interiors[0];
+	const auto stand = [](Point p, uint32_t nowMs) {
+		MyPlayer->position.tile = MyPlayer->position.future = MyPlayer->position.old = p;
+		SettleTownInteriorViews();
+		UpdateTownInteriorViews(nowMs);
+	};
+	std::vector<uint8_t> region(static_cast<size_t>(MAXDUNX) * MAXDUNY, 7);
+
+	stand({ 53, 68 }, 1000);
+	ASSERT_FALSE(inside.Contains(MyPlayer->position.tile));
+	EXPECT_FALSE(TownDynamicLightRegion(region.data())) << "on the street the roofs are on: the HD lights light nothing";
+	for (const uint8_t square : region)
+		ASSERT_EQ(square, 0);
+
+	stand({ 53, 62 }, 2000);
+	ASSERT_TRUE(inside.Contains(MyPlayer->position.tile));
+	ASSERT_TRUE(TownDynamicLightRegion(region.data()));
+	for (int y = 0; y < MAXDUNY; y++) {
+		for (int x = 0; x < MAXDUNX; x++)
+			ASSERT_EQ(region[static_cast<size_t>(y) * MAXDUNX + x], inside.Contains({ x, y }) ? 1 : 0) << "the inside's squares alone " << Point(x, y);
+	}
+
+	// its lights: each on a square of the inside, the fires flickering in firelight
+	const std::vector<LitTownLight> lit = LitTownLights();
+	EXPECT_EQ(lit.size(), tristram.lights.size()) << "every one of them lit (none waits for a quest)";
+	int fires = 0;
+	for (const LitTownLight &light : lit) {
+		EXPECT_TRUE(inside.Contains(light.light->position)) << light.light->position;
+		EXPECT_NE(light.lightId, NO_LIGHT);
+		const hd::DynamicLight dl = TownHdLight(*light.light, light.index, light.intensity);
+		EXPECT_GE(dl.radius, light.light->radius + 1.0f);
+		if (light.light->flicker == TownLightFlicker::Fire) {
+			fires++;
+			EXPECT_NE(dl.flags & hd::LightFlagFlicker, 0);
+			EXPECT_GT(dl.r, dl.b) << "firelight";
+		}
+	}
+	EXPECT_GE(fires, 1) << "the fireplace";
+
+	// back in the dungeon: no town lights
+	FreeGameMem();
+	currlevel = 1;
+	leveltype = DTYPE_CATHEDRAL;
+	PrepareTownLighting();
+	EXPECT_TRUE(LitTownLights().empty());
+	EXPECT_FALSE(TownDynamicLightRegion(region.data()));
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
 }
 
 /** init.lua as the game runs it: Ogden leans on his bar in Tristram's tavern (his own sprite, drawn with the bar's end); the separate room keeps its own. */

@@ -672,6 +672,10 @@ struct DynamicLightSnapshot {
 	std::vector<uint8_t> dungeonLightGrid;
 	int dungeonLightW = 0;
 	int dungeonLightH = 0;
+	/** SetDynamicLightRegion: the squares the lights light (non-zero); empty: all of them */
+	std::vector<uint8_t> regionGrid;
+	int regionW = 0;
+	int regionH = 0;
 	std::vector<DynamicLight> lights;
 	std::vector<RecordedCaster> casters;
 	/** The game's 16 light tables as the frame was drawn (SetLightTables): Hell cycles its lava by rotating them (CycleBlock). */
@@ -5275,6 +5279,36 @@ bool ShouldDynamicLight(const HdImage &img, const PixelProvenance &p, int x, int
 }
 
 /**
+ * Whether the square the HD art of ``p`` at pixel (``x``, ``y``) stands on is one the dynamic lights light (SetDynamicLightRegion): a pillar's
+ * own square (its floor diamond's centre, 16 rows above its bottom), a floor pixel's own, a sprite's the square its draw stands on (its foot
+ * row ``footRow``, below its middle). Without a region, every square; with one, what the game drew unlit other than a figure (a fire's
+ * flames) is never lit.
+ */
+bool InDynamicLightRegion(const HdImage &img, const PixelProvenance &p, int x, int y, int footRow)
+{
+	const DynamicLightSnapshot &dl = *Src.dynLight;
+	if (dl.regionGrid.empty()) return true;
+	if (p.shade == ShadeUnlit && !img.figure) return false; // (a fire's flames, a missile: their own light; a hero drawn fully lit is lit)
+	float sx = static_cast<float>(x) + 0.5f;
+	float sy = static_cast<float>(y) + 0.5f;
+	if (p.floor == 0) {
+		if (img.isTile) {
+			sx = static_cast<float>(p.left + 32);
+			sy = static_cast<float>(p.top + img.loH - 16);
+		} else {
+			sx = static_cast<float>(p.left) + static_cast<float>(img.loW) * 0.5f;
+			sy = static_cast<float>(footRow);
+		}
+	}
+	const float dx = sx - dl.camCx;
+	const float dy = sy - dl.camCy;
+	const int tx = static_cast<int>(std::floor(dl.camTx + dx * (1.0f / 64.0f) + dy * (1.0f / 32.0f)));
+	const int ty = static_cast<int>(std::floor(dl.camTy - dx * (1.0f / 64.0f) + dy * (1.0f / 32.0f)));
+	if (tx < 0 || ty < 0 || tx >= dl.regionW || ty >= dl.regionH) return false;
+	return dl.regionGrid[static_cast<size_t>(ty) * dl.regionW + tx] != 0;
+}
+
+/**
  * Art with a cycle map (HdImage::cycle, "cycle/<file>"): each opaque pixel of the block of (``x``, ``y``) at ``dst`` (``outW`` apart) the map
  * gives an index is graded on its own, by the colour the game would draw that index in there, live[the light table of the pixel's light
  * level][index] (palette cycling, as in the caves, moves live; Hell rotates its light tables). The art is drawn as the pixel looks at the
@@ -5365,7 +5399,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	const auto sampleOne = [&](const HdImage &im, const PixelProvenance &pr, const PixelProvenance *planePtr, const uint8_t *idxPtr,
 	                           int x, int y, uint8_t idxByte, SDL_Color col, Grade &sc, GradeCache &gc, uint32_t *outPtr, int stride,
 	                           const uint32_t *underPtr, FloorCache &fc, OutlineCache &oc, GradedPaletteCache &pc) -> bool {
-		if (ShouldDynamicLight(im, pr, x, y, idxByte)) {
+		if (ShouldDynamicLight(im, pr, x, y, idxByte) && InDynamicLightRegion(im, pr, x, y, FootRowOf(im, pr, fc))) {
 			if (!SampleBlockDynamicLit(im, pr, x, y, col, outPtr, stride, underPtr, FloorFactorOf(pr, fc), FootRowOf(im, pr, fc), live, &oc)) return false;
 			CycleBlock(im, pr, x, y, outPtr, stride, live);
 			return true;
@@ -6490,6 +6524,9 @@ void TakeSnapshot(Snapshot &snap, SDL_Surface *live)
 	snap.dynLight.dungeonLightGrid = LiveDynLight.dungeonLightGrid;
 	snap.dynLight.dungeonLightW = LiveDynLight.dungeonLightW;
 	snap.dynLight.dungeonLightH = LiveDynLight.dungeonLightH;
+	snap.dynLight.regionGrid = LiveDynLight.regionGrid;
+	snap.dynLight.regionW = LiveDynLight.regionW;
+	snap.dynLight.regionH = LiveDynLight.regionH;
 	if (LightTablesBegin != nullptr && LightTablesEnd > LightTablesBegin) {
 		const size_t n = std::min(static_cast<size_t>(LightTablesEnd - LightTablesBegin), LiveDynLight.lightTables.size());
 		std::copy_n(LightTablesBegin, n, LiveDynLight.lightTables.begin());
@@ -9873,6 +9910,18 @@ void SetDynamicLights(const DynamicLight *lights, size_t count)
 	if (lights != nullptr && count > 0) LiveDynLight.lights.assign(lights, lights + count);
 }
 
+void SetDynamicLightRegion(const uint8_t *squares, int width, int height)
+{
+	if (squares == nullptr || width <= 0 || height <= 0) {
+		LiveDynLight.regionGrid.clear();
+		LiveDynLight.regionW = LiveDynLight.regionH = 0;
+		return;
+	}
+	LiveDynLight.regionGrid.assign(squares, squares + static_cast<size_t>(width) * height);
+	LiveDynLight.regionW = width;
+	LiveDynLight.regionH = height;
+}
+
 ShadowCasterScope::ShadowCasterScope(float footWx, float footWy, int footSx, int footSy)
 {
 	if (!Active || LiveDynLight.viewIsTown) return;
@@ -10368,6 +10417,7 @@ void SetViewTransform(Point /*firstTile*/, Displacement /*offset*/, bool /*isTow
 void SetOcclusionGrid(const uint8_t * /*solidGrid*/, int /*width*/, int /*height*/) { }
 void SetDungeonLightGrid(const uint8_t * /*dLightGrid*/, int /*width*/, int /*height*/) { }
 void SetDynamicLights(const DynamicLight * /*lights*/, size_t /*count*/) { }
+void SetDynamicLightRegion(const uint8_t * /*squares*/, int /*width*/, int /*height*/) { }
 ShadowCasterScope::ShadowCasterScope(float /*footWx*/, float /*footWy*/, int /*footSx*/, int /*footSy*/) { }
 ShadowCasterScope::~ShadowCasterScope() = default;
 CastGlowScope::CastGlowScope(const CastGlow & /*glow*/) { }
