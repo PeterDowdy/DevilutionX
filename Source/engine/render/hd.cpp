@@ -1958,6 +1958,8 @@ HdImage DescribeImage(const std::string &file, const std::string &palette, int l
 		img.world = img.world || held || look || file.rfind(world, 0) == 0;
 	for (const char *figure : { "sprite/monsters/", "sprite/plrgfx/", "sprite/towners/" })
 		img.figure = img.figure || held || look || file.rfind(figure, 0) == 0;
+	// a tavern's patron (a town decoration, sprite/levels/<town>/patrons/...) is a seated hero: lit as one
+	img.figure = img.figure || (file.rfind("sprite/levels/", 0) == 0 && file.find("/patrons/") != std::string::npos);
 	img.monster = look || file.rfind("sprite/monsters/", 0) == 0;
 	img.font = file.rfind("sprite/fonts/", 0) == 0;
 	img.isTile = file.rfind("tile/", 0) == 0;

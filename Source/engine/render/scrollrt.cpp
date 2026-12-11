@@ -1006,8 +1006,8 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 				continue; // a tavern's patron sits only while nobody in the game plays its class
 			const ClxSprite sprite = TownDecorationFrame(decoration);
 			const Point position = targetBufferPosition + decoration.config.offset;
-			if (decoration.config.lit)
-				ClxDrawLight(out, position, sprite, lightTableIndex);
+			if (decoration.config.lit) // (through its light table even at full light: the HD layer lights it, it is not a flame)
+				ClxDrawTRN(out, position, sprite, LightTables[lightTableIndex].data());
 			else
 				ClxDraw(out, position, sprite);
 		}
