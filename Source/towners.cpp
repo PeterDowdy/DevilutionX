@@ -10,10 +10,12 @@
 #include "cursor_defs.hpp"
 #include "engine/clx_sprite.hpp"
 #include "engine/load_cel.hpp"
+#include "engine/load_cl2.hpp"
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
 #include "game_mode.hpp"
 #include "inv.h"
+#include "levels/gendung.h"
 #include "levels/town_data.h"
 #include "minitext.h"
 #include "stores.h"
@@ -136,6 +138,26 @@ void InitTownerFromData(Towner &towner, const TownerDataEntry &entry)
 
 	if (!entry.animPath.empty()) {
 		LoadTownerAnimations(towner, entry.animPath.c_str(), entry.animFrames, entry.animDelay);
+	}
+
+	// a walking NPC (TownNpcWalk): its walk sheet beside its standing animation; it stands on its first square of the round
+	towner.walk = nullptr;
+	towner.walkSprites = std::nullopt;
+	if (entry.walk != nullptr && entry.walk->path.size() >= 2 && towner.ownedAnim) {
+		towner.walk = entry.walk;
+		towner.walkSprites.emplace(LoadCl2Sheet(entry.walk->animPath.c_str(), towner._tAnimWidth));
+		towner.standLen = towner._tAnimLen;
+		towner.standDelay = towner._tAnimDelay;
+		towner.standOrder = towner.animOrder;
+		const std::vector<Point> &path = entry.walk->path;
+		const auto at = std::find(path.begin(), path.end(), entry.position);
+		towner.walkIndex = static_cast<uint16_t>(at != path.end() ? at - path.begin() : 0);
+		towner.position = path[towner.walkIndex];
+		towner.drawAfter = towner.position;
+		towner.walkFrom = towner.position;
+		towner.walkTick = 0;
+		towner.walkWait = 0;
+		towner.walkShown = false;
 	}
 
 	// Set gossip from TSV data
@@ -689,6 +711,14 @@ void TalkToGirl(Player &player, Towner &girl)
 	}
 }
 
+/** Garda, at her pot (no store, no quest): one of her lines, as the wounded townsman speaks (text only: she has no voice yet). */
+void TalkToCook(Player & /*player*/, Towner &cook)
+{
+	if (cook.gossip == TEXT_NONE)
+		return;
+	TownerTalk(cook.gossip);
+}
+
 const TownerData TownersData[] = {
 	// clang-format off
 	// type          init (nullptr = default)  talk
@@ -705,6 +735,7 @@ const TownerData TownersData[] = {
 	{ TOWN_COWFARM, InitCowFarmer, TalkToCowFarmer   },
 	{ TOWN_FARMER,  nullptr,       TalkToFarmer      },
 	{ TOWN_GIRL,    nullptr,       TalkToGirl        },
+	{ TOWN_COOK,    nullptr,       TalkToCook        },
 	// clang-format on
 };
 
@@ -728,6 +759,7 @@ const std::unordered_map<_talker_id, const char *> TownerShortNames = {
 	{ TOWN_FARMER, "lester" },
 	{ TOWN_GIRL, "celia" },
 	{ TOWN_COWFARM, "nut" },
+	{ TOWN_COOK, "garda" },
 };
 
 size_t GetNumTownerTypes()
@@ -791,6 +823,7 @@ constexpr std::pair<std::string_view, _talker_id> TownerRoles[] = {
 	{ "farmer", TOWN_FARMER },
 	{ "girl", TOWN_GIRL },
 	{ "cowfarmer", TOWN_COWFARM },
+	{ "cook", TOWN_COOK },
 };
 
 } // namespace
@@ -912,6 +945,8 @@ void ApplyTownNpcFields(const TownNpc &npc, TownerDataEntry &entry)
 	if (npc.animOrder.has_value())
 		entry.animOrder = *npc.animOrder;
 	entry.drawAfter = npc.drawAfter;
+	if (npc.walk != nullptr)
+		entry.walk = npc.walk;
 	if (npc.gossip.has_value()) {
 		entry.gossipTexts.clear();
 		for (const std::string &speechName : *npc.gossip) {
@@ -949,6 +984,8 @@ std::vector<TownerDataEntry> PlaceTownerEntries(std::vector<TownerDataEntry> ent
 				ApplyTownNpcFields(*placement.npc, entry);
 		}
 	}
+	// towners.tsv's NPCs that stand nowhere (0, 0: Garda) are only where a town places them
+	std::erase_if(entries, [](const TownerDataEntry &e) { return e.position == Point { 0, 0 }; });
 	return entries;
 }
 
@@ -1004,6 +1041,10 @@ void InitTowners()
 
 		Towners.emplace_back();
 		InitTownerInfo(Towners.back(), *behaviorIt->second, entry);
+		if (Towners.back().walk != nullptr) {
+			// a walker is in no square's dMonster: heroes' paths never meet it (TownNpcWalk)
+			dMonster[entry.position.x][entry.position.y] = 0;
+		}
 		i++;
 	}
 }
@@ -1016,12 +1057,130 @@ void FreeTownerGFX()
 	CowSprites = std::nullopt;
 }
 
+namespace {
+
+/** Ticks a walker stands on this square of its round (TownNpcWalk::pauses), 0 for none. */
+uint16_t WalkPauseAt(const TownNpcWalk &walk, Point square)
+{
+	for (const auto &[at, ticks] : walk.pauses) {
+		if (at == square)
+			return ticks;
+	}
+	return 0;
+}
+
+/** Does the local player hold the walker `index` still: pointing at it, walking up to talk to it, or talking to it (its text, its store)? */
+bool IsWalkerHeld(size_t index)
+{
+	if (pcursmonst == static_cast<int>(index))
+		return true;
+	if (MyPlayer != nullptr && MyPlayer->destAction == ACTION_TALK && MyPlayer->destParam1 == static_cast<int>(index))
+		return true;
+	return TalkingTownerIndex == index && (qtextflag || IsPlayerInStore());
+}
+
+void WalkerStand(Towner &towner)
+{
+	if (!towner.walkShown)
+		return;
+	towner.walkShown = false;
+	towner.anim.emplace(*towner.ownedAnim);
+	towner._tAnimLen = towner.standLen;
+	towner._tAnimDelay = towner.standDelay;
+	towner.animOrder = towner.standOrder;
+	towner._tAnimFrame = 0;
+	towner._tAnimFrameCnt = 0;
+	towner._tAnimCnt = 0;
+}
+
+void WalkerStep(Towner &towner, Point next)
+{
+	const Direction dir = GetDirection(towner.position, next);
+	const ClxSpriteList sprites = (*towner.walkSprites)[static_cast<size_t>(dir)];
+	const bool walking = towner.walkShown;
+	towner.walkShown = true;
+	towner.anim.emplace(sprites);
+	towner._tAnimLen = towner.walk->animFrames;
+	towner._tAnimDelay = towner.walk->animDelay;
+	towner.animOrder = {};
+	if (!walking) {
+		towner._tAnimFrame = 0;
+		towner._tAnimCnt = 0;
+	}
+	towner.walkFrom = towner.position;
+	towner.position = next;
+	towner.drawAfter = next;
+	towner.walkTick = 0;
+}
+
+/** One game tick of a walker's round (TownNpcWalk): cosmetic and local, see there. */
+void ProcessWalker(Towner &towner, size_t index)
+{
+	const TownNpcWalk &walk = *towner.walk;
+	if (towner.walkFrom != towner.position) { // stepping
+		if (++towner.walkTick < TownerStepTicks(towner))
+			return;
+		towner.walkFrom = towner.position;
+		towner.walkTick = 0;
+		towner.walkWait = WalkPauseAt(walk, towner.position);
+	}
+	if (towner.walkWait > 0) {
+		towner.walkWait--;
+		WalkerStand(towner);
+		return;
+	}
+	const size_t nextIndex = (towner.walkIndex + 1u) % walk.path.size();
+	const Point next = walk.path[nextIndex];
+	if (IsWalkerHeld(index) || !InDungeonBounds(next) || dPlayer[next.x][next.y] != 0) {
+		WalkerStand(towner); // (someone in the way: it waits)
+		return;
+	}
+	towner.walkIndex = static_cast<uint16_t>(nextIndex);
+	WalkerStep(towner, next);
+}
+
+} // namespace
+
+int TownerStepTicks(const Towner &towner)
+{
+	return towner.walk != nullptr ? std::max(towner.walk->animFrames * towner.walk->animDelay, 1) : 1;
+}
+
+Point TownerDrawSquare(const Towner &towner)
+{
+	const Point from = towner.walkFrom;
+	const Point to = towner.position;
+	if (towner.walk == nullptr || from == to)
+		return to;
+	// the square drawn later: the nearer row, on a row the one further right (DrawDungeon's order)
+	const int fromRow = from.x + from.y;
+	const int toRow = to.x + to.y;
+	return (fromRow > toRow || (fromRow == toRow && from.x > to.x)) ? from : to;
+}
+
+Displacement TownerWalkOffset(const Towner &towner)
+{
+	if (towner.walk == nullptr || towner.walkFrom == towner.position)
+		return {};
+	const Point square = TownerDrawSquare(towner);
+	const int total = TownerStepTicks(towner);
+	const int t = std::clamp<int>(towner.walkTick, 0, total);
+	// where it is between the two squares, in squares x total, from the draw square
+	const int dx = (towner.walkFrom.x - square.x) * (total - t) + (towner.position.x - square.x) * t;
+	const int dy = (towner.walkFrom.y - square.y) * (total - t) + (towner.position.y - square.y) * t;
+	return { (dx - dy) * (TILE_WIDTH / 2) / total, (dx + dy) * (TILE_HEIGHT / 2) / total };
+}
+
 void ProcessTowners()
 {
 	// BUGFIX: should be `i < numtowners`, was `i < NUM_TOWNERS`
-	for (auto &towner : Towners) {
+	for (size_t index = 0; index < Towners.size(); index++) {
+		Towner &towner = Towners[index];
 		if (towner._ttype == TOWN_DEADGUY) {
 			TownDead(towner);
+		}
+		if (towner.walk != nullptr) {
+			ProcessWalker(towner, index);
 		}
 
 		towner._tAnimCnt++;

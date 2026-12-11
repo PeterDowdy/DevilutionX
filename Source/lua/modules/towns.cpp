@@ -1,6 +1,7 @@
 #include "lua/modules/towns.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -219,6 +220,70 @@ std::optional<TownQuestPiece> ParseTownQuestPiece(const sol::table &t)
 	return TownQuestPiece { { *qx, *qy }, static_cast<uint16_t>(*piece), *quest };
 }
 
+/** An NPC's round (npcs[].walk / setNpc's walk: TownNpcWalk): { anim, frames?, delay?, path = { {x, y}, ... }, pauses? = { {x, y, ticks}, ... } }. */
+std::shared_ptr<const TownNpcWalk> ParseTownNpcWalk(const sol::table &t)
+{
+	auto walk = std::make_shared<TownNpcWalk>();
+	sol::optional<std::string> anim = t["anim"];
+	if (!anim) {
+		LogError("towns: an NPC's walk needs anim (its 8-direction walk sheet)");
+		return nullptr;
+	}
+	walk->animPath = *anim;
+	if (sol::optional<int> v = t["frames"])
+		walk->animFrames = static_cast<uint8_t>(std::clamp(*v, 1, 255));
+	if (sol::optional<int> v = t["delay"])
+		walk->animDelay = static_cast<int16_t>(std::clamp(*v, 1, 100));
+	const auto point = [](const sol::table &p) -> std::optional<Point> {
+		sol::optional<int> x = p["x"];
+		sol::optional<int> y = p["y"];
+		if (!x || !y) {
+			x = p[1];
+			y = p[2];
+		}
+		if (!x || !y || !InDungeonBounds({ *x, *y }))
+			return std::nullopt;
+		return Point { *x, *y };
+	};
+	if (sol::optional<sol::table> path = t["path"]) {
+		for (const auto &kv : *path) {
+			std::optional<Point> p = point(kv.second.as<sol::table>());
+			if (!p) {
+				LogError("towns: an NPC's walk path has a square that is not x, y on the map");
+				return nullptr;
+			}
+			walk->path.push_back(*p);
+		}
+	}
+	if (walk->path.size() < 2) {
+		LogError("towns: an NPC's walk path needs at least 2 squares");
+		return nullptr;
+	}
+	for (size_t i = 0; i < walk->path.size(); i++) {
+		const Point a = walk->path[i];
+		const Point b = walk->path[(i + 1) % walk->path.size()];
+		if (a.WalkingDistance(b) != 1) {
+			LogError("towns: an NPC's walk path steps from {}, {} to {}, {}: each square must be one step from the one before (and the last from the first)", a.x, a.y, b.x, b.y);
+			return nullptr;
+		}
+	}
+	if (sol::optional<sol::table> pauses = t["pauses"]) {
+		for (const auto &kv : *pauses) {
+			const sol::table p = kv.second.as<sol::table>();
+			std::optional<Point> at = point(p);
+			sol::optional<int> ticks = p["ticks"];
+			if (!ticks)
+				ticks = p[3];
+			if (!at || !ticks || *ticks < 0) {
+				LogError("towns: an NPC's walk pause needs x, y and ticks");
+				continue;
+			}
+			walk->pauses.emplace_back(*at, static_cast<uint16_t>(std::min(*ticks, 65535)));
+		}
+	}
+	return walk;
+}
+
 std::optional<TownNpc> ParseTownNpc(const sol::table &t)
 {
 	TownNpc npc;
@@ -259,6 +324,8 @@ std::optional<TownNpc> ParseTownNpc(const sol::table &t)
 			ids.push_back(g.second.as<std::string>());
 		npc.gossip = std::move(ids);
 	}
+	if (sol::optional<sol::table> walk = t["walk"])
+		npc.walk = ParseTownNpcWalk(*walk);
 	return npc;
 }
 
@@ -667,7 +734,8 @@ sol::table LuaTownsModule(sol::state_view &lua)
 
 	LuaSetDocFn(table, "setNpc", "(townId: integer, npc: table) -> boolean",
 	    "Moves the NPC of npc.role in a town, Tristram (0) included, to npc.x, npc.y, with the optional fields of register's npcs\n"
-	    "(name, anim, frames, delay, order, drawAfter, gossip): e.g. Ogden leaning on the bar of a tavern built into Tristram.\n"
+	    "(name, anim, frames, delay, order, drawAfter, gossip, walk): e.g. Ogden leaning on the bar of a tavern built into Tristram;\n"
+	    "walk = { anim, frames, delay, path = { {x, y}, ... }, pauses = { {x, y, ticks}, ... } } has it walk a round (cosmetic, local).\n"
 	    "Kept when the town is registered again. In Tristram not in a Hellfire game (its map has no such building).",
 	    LuaSetNpc);
 

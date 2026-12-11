@@ -88,6 +88,27 @@ struct TownNpcPlacement {
 	std::shared_ptr<const TownNpc> npc;
 };
 
+/**
+ * @brief An NPC who walks a round of a town (TownNpc::walk; the Rising Sun's barmaid between its bar, tables and kitchen): a closed loop
+ * of squares, each one step (8-way) from the one before, the last one step from the first; it stops a while on the pause squares.
+ * Cosmetic and local to each client, never game state: the walker is in no square's dMonster (heroes' paths never meet it, so no two
+ * clients can disagree about one), nothing about it is saved or sent; it waits for a hero standing on its next square and stands still
+ * while the local player points at it, walks up to talk to it or talks to it (ProcessTowners). Each client walks it from the start of
+ * the round when the town is built (entering it, a loaded game).
+ */
+struct TownNpcWalk {
+	/** the walk: a sprite sheet of 8 directions (Direction order, as a monster's walk), e.g. "towners\\townwmn1\\wmnw" */
+	std::string animPath;
+	/** frames per direction: one loop of them is one step (a square, as a hero's walk) */
+	uint8_t animFrames = 8;
+	/** game ticks a frame shows: a step takes animFrames x animDelay ticks */
+	int16_t animDelay = 2;
+	/** the round (at least 2 squares) */
+	std::vector<Point> path;
+	/** squares of the round where the NPC stands (its own animation) for some game ticks */
+	std::vector<std::pair<Point, uint16_t>> pauses;
+};
+
 struct TownNpc {
 	std::string role; // e.g. "healer", "smith", "storyteller"
 	Point position;
@@ -104,6 +125,8 @@ struct TownNpc {
 	std::optional<Point> drawAfter;
 	/** Speech ids by enum name, e.g. "TEXT_PEPIN2". */
 	std::optional<std::vector<std::string>> gossip;
+	/** a round the NPC walks (TownNpcWalk); none: it stands on its square */
+	std::shared_ptr<const TownNpcWalk> walk;
 };
 
 /**
