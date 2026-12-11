@@ -75,7 +75,7 @@ Mods are run again whenever the mod list changes; the registry first forgets eve
 | `npcs[].walk` | `{ anim, frames?, delay?, path = { {x, y}, ... }, pauses? = { {x, y, ticks}, ... } }`: the NPC walks a round instead of standing. `anim` is an 8-direction walk sheet (CL2, as a monster's walk, the NPC's own width; one loop of its `frames` (8) is one square, each frame `delay` (2) game ticks); `path` a closed loop of squares, each one step (8-way) from the one before and the last from the first (else the walk is left out); on a pause square it stands (its own animation) for that many ticks. **Cosmetic and local to each client**: a walker is in no square's `dMonster`, so heroes' paths never meet it and no two clients can disagree about one; nothing about it is saved or sent; each client walks it from the start of its round when the town is built, so two players may see it at different places. It waits while a hero stands on its next square, and stands still while the local player points at it, walks up to talk to it or talks to it (so it can always be talked to). It is drawn with the later square of its step and picked by the cursor where it is drawn. |
 | `ambient` | 0 (fully lit) .. 15 (dark): the town is lit as a dungeon level, this is its light where no light reaches (none: fully lit, the lights unused) |
 | `lights` | `{ x, y, radius, intensity?, flicker?, quest? }`: radius 1..15 (the hero's is 10), intensity 1..15 (15), flicker `none`/`candle`/`fire`, quest: lit once that quest is done (none) |
-| `decorations` | `{ x, y, sprite, width, delay?, offsetX?, offsetY?, lit? }`: an animated CL2 drawn on a square (none) |
+| `decorations` | `{ x, y, sprite, width, delay?, offsetX?, offsetY?, lit?, patron? }`: an animated CL2 drawn on a square (none); `patron`: a hero class, drawn only while nobody in the game plays it |
 | `automap` | `{ path, x, y }`: a `.dun` of automap tiles (as `levels\towndata\automap.dun`) at automap square x, y (none) |
 | `music` | a music track path for this town (the stock town music) |
 
@@ -115,6 +115,17 @@ pillar to the frame's bottom-left; `lit = true` draws it through the square's li
 is `sprite/<path>/0.<frame>.png` (e.g. `sprite/levels/risingsun/firetown/0.0.png`) with an `image ... town.pal` line, as any sprite's.
 The example's fire is 12 frames of 96 x 112 anchored on square 54, 57 (`work/tavern3d/build_tavern.py --fire-frames 12` renders the
 flame cards alone, the room as a holdout; `fire_sprite.py` makes `firetown.cl2`, in town.pal's colours, and the HD frames).
+
+**Patrons**: a decoration with `patron = "warrior"` (`rogue`, `sorcerer`, `monk`, `bard`, `barbarian`) is a hero of that class sitting
+in the room, drawn only while no player in the game plays that class (`TownPatronShown`: no active `Players[i]` with that `_pClass`,
+anywhere in the game, the local hero included). Each client decides from its own player list as it draws, so nothing is saved, sent or
+random: a patron leaves the table the moment a hero of its class joins the game and sits down again when that hero leaves. The Rising
+Sun seats the three Diablo classes on the far (west) benches, each facing the room: the warrior at 52, 59, the rogue at 55, 60 and the
+sorcerer at 52, 60, so a single-player game shows the two classes the hero is not, and a game with all three classes shows none. Each
+is one still frame (`levels\risingsun\patrons\<class>.cl2`, 96 x 128, anchored on the table square with offset (-16, 0), lit by the
+room) whose HD art (`sprite/levels/risingsun/patrons/<class>/0.0.png`, with its `hdbox` and normal map) is the light-tier hero model
+seated, its weapon stowed and a pewter mug in hand, rendered with the table, benches and candles in front of it held out, so it can be
+drawn after its square's pillar (`work/tavern3d` and `/games/diablo/tavern-patrons-1210/tools` in the remaster repo).
 
 ## A building inside a town (interiors)
 

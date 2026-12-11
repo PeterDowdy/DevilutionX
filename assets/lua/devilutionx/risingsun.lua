@@ -55,6 +55,12 @@ towns.addInterior(0, {
     -- the kitchen hearth: its small fire licking round the stew pot and the pot's steam (the HD art's steam is an effect layer, fx/...),
     -- 16 frames (64 x 160) over the hearth's square, 46, 63
     { x = 46, y = 63, sprite = "levels\\risingsun\\kitchen", width = 64, delay = 3, offsetX = 0, offsetY = 0 },
+    -- Patrons: a hero of each class nobody in the game plays, seated on a table's far (west) bench facing the room, a mug at hand
+    -- (docs/custom-towns.md, "Patrons"). One still frame (96 x 128) drawn with the table square, 16 px left of its pillar, lit by the
+    -- room; its art leaves out what the table, the benches and the candles in front of the hero hide.
+    { x = 52, y = 59, sprite = "levels\\risingsun\\patrons\\warrior", width = 96, offsetX = -16, offsetY = 0, lit = true, patron = "warrior" },
+    { x = 55, y = 60, sprite = "levels\\risingsun\\patrons\\rogue", width = 96, offsetX = -16, offsetY = 0, lit = true, patron = "rogue" },
+    { x = 52, y = 60, sprite = "levels\\risingsun\\patrons\\sorcerer", width = 96, offsetX = -16, offsetY = 0, lit = true, patron = "sorcerer" },
   },
   -- The trophy wall: five plaques on the hall's west wall (squares 51, 58..62). Once a quest is done, its slot's square takes the piece
   -- that shows the trophy (quest state is saved and synced, so the wall is the same for every player in a game).

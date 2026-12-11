@@ -14,6 +14,8 @@
 
 namespace devilution {
 
+enum class HeroClass : uint8_t; // tables/playerdat.hpp
+
 /** @brief Town id reserved for Tristram. */
 inline constexpr uint8_t TristramTownId = 0;
 
@@ -183,6 +185,11 @@ struct TownDecoration {
 	Displacement offset = { 0, 0 };
 	/** drawn through the square's light (a lantern's metal) or fully lit (a flame: it is the light) */
 	bool lit = false;
+	/**
+	 * a patron of a tavern, a hero of this class sitting at a table: drawn only while no player in the game plays that class (TownPatronShown).
+	 * Each client decides from its own Players at draw time: nothing about it is saved, sent or random.
+	 */
+	std::optional<HeroClass> patron;
 };
 
 /** @brief An inclusive rectangle of squares (TownInterior::squares). */

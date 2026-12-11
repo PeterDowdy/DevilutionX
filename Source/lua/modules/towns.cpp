@@ -148,6 +148,23 @@ std::optional<TownLight> ParseTownLight(const sol::table &t)
 	return light;
 }
 
+std::optional<HeroClass> ParseHeroClassName(std::string_view name)
+{
+	if (name == "warrior")
+		return HeroClass::Warrior;
+	if (name == "rogue")
+		return HeroClass::Rogue;
+	if (name == "sorcerer")
+		return HeroClass::Sorcerer;
+	if (name == "monk")
+		return HeroClass::Monk;
+	if (name == "bard")
+		return HeroClass::Bard;
+	if (name == "barbarian")
+		return HeroClass::Barbarian;
+	return std::nullopt;
+}
+
 std::optional<TownDecoration> ParseTownDecoration(const sol::table &t)
 {
 	sol::optional<int> dx = t["x"];
@@ -165,6 +182,13 @@ std::optional<TownDecoration> ParseTownDecoration(const sol::table &t)
 	decoration.delay = static_cast<uint8_t>(std::clamp(t["delay"].get_or(2), 1, 255));
 	decoration.offset = { t["offsetX"].get_or(0), t["offsetY"].get_or(0) };
 	decoration.lit = t["lit"].get_or(false);
+	if (sol::optional<std::string> patron = t["patron"]) {
+		decoration.patron = ParseHeroClassName(*patron);
+		if (!decoration.patron) {
+			LogError("registerTown: decorations[] patron \"{}\" is not a hero class (warrior, rogue, sorcerer, monk, bard, barbarian)", *patron);
+			return std::nullopt;
+		}
+	}
 	return decoration;
 }
 
@@ -699,9 +723,10 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "Optional tint: { r, g, b }, the colour of the town's light (firelight), given to its squares as they get darker.\n"
 	    "Optional lights: array of { x, y, radius, intensity?, flicker?, quest? }: radius 1..15 (the hero's is 10), intensity 1..15\n"
 	    "  (15, the default: full light on its square), flicker \"none\", \"candle\" or \"fire\", quest: lit once that quest is done.\n"
-	    "Optional decorations: array of { x, y, sprite, width, delay?, offsetX?, offsetY?, lit? }: an animated CL2 (sprite = its path\n"
-	    "  without .cl2, width = its frames' width) drawn on square x, y after its pillar, a frame every delay game ticks (2),\n"
-	    "  offset from the pillar's bottom-left; lit = drawn through the square's light (default: fully lit, as a flame).\n"
+	    "Optional decorations: array of { x, y, sprite, width, delay?, offsetX?, offsetY?, lit?, patron? }: an animated CL2 (sprite =\n"
+	    "  its path without .cl2, width = its frames' width) drawn on square x, y after its pillar, a frame every delay game ticks (2),\n"
+	    "  offset from the pillar's bottom-left; lit = drawn through the square's light (default: fully lit, as a flame);\n"
+	    "  patron = a hero class (\"warrior\", \"rogue\", \"sorcerer\", ...): drawn only while no player in the game plays that class.\n"
 	    "Optional npcs: array of tables { role, x, y, name?, anim?, frames?, delay?, gossip? }.\n"
 	    "  role selects the behavior: smith, healer, deadguy, tavern, storyteller, drunk, witch, barmaid, boy, cow, farmer, girl, cowfarmer.\n"
 	    "  Omitted fields fall back to Tristram's data for that role. gossip is a list of speech ids such as \"TEXT_PEPIN2\".\n"
