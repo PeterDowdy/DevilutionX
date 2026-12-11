@@ -889,6 +889,21 @@ void DrawItem(const Surface &out, int8_t itemIndex, Point targetBufferPosition, 
  * @param tilePosition dPiece coordinates
  * @param targetBufferPosition Output buffer coordinates
  */
+/** An NPC of the town (Towners[index]) with its sprite's bottom-left at `position`, through the light of its square as a monster is. */
+void DrawTownerAt(const Surface &out, const Towner &towner, size_t index, Point position, int lightTableIndex)
+{
+	const ClxSprite sprite = towner.currentSprite();
+	const bool wantOutline = static_cast<int>(index) == pcursmonst;
+	const hd::OutlineScope hdOutline(out, sprite, wantOutline, OutlineColorsTowner, /*skipShadow=*/true);
+	if (wantOutline && !hdOutline.active()) {
+		ClxDrawOutlineSkipColorZero(out, OutlineColorsTowner, position, sprite);
+	}
+	if (IsTownLit())
+		ClxDrawLight(out, position, sprite, lightTableIndex); // a town with lights of its own lights its people as a dungeon its monsters
+	else
+		ClxDraw(out, position, sprite);
+}
+
 void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBufferPosition, int lightTableIndex, bool townerDrawnLater = false)
 {
 	int mi = dMonster[tilePosition.x][tilePosition.y];
@@ -902,17 +917,7 @@ void DrawMonsterHelper(const Surface &out, Point tilePosition, Point targetBuffe
 		const Towner &towner = *townerOnSquare;
 		if ((towner.drawAfter != towner.position) != townerDrawnLater)
 			return; // drawn with its later square instead (Towner::drawAfter, DrawDungeon)
-		const Point position = targetBufferPosition + towner.getRenderingOffset();
-		const ClxSprite sprite = towner.currentSprite();
-		const bool wantOutline = mi == pcursmonst;
-		const hd::OutlineScope hdOutline(out, sprite, wantOutline, OutlineColorsTowner, /*skipShadow=*/true);
-		if (wantOutline && !hdOutline.active()) {
-			ClxDrawOutlineSkipColorZero(out, OutlineColorsTowner, position, sprite);
-		}
-		if (IsTownLit())
-			ClxDrawLight(out, position, sprite, lightTableIndex); // a town with lights of its own lights its people as a dungeon its monsters
-		else
-			ClxDraw(out, position, sprite);
+		DrawTownerAt(out, towner, static_cast<size_t>(mi), targetBufferPosition + towner.getRenderingOffset(), lightTableIndex);
 		return;
 	}
 
@@ -1132,6 +1137,13 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 			const Displacement d = towner.position - towner.drawAfter;
 			const Displacement screen { (d.deltaX - d.deltaY) * TILE_WIDTH / 2, (d.deltaX + d.deltaY) * TILE_HEIGHT / 2 };
 			DrawMonsterHelper(out, towner.position, targetBufferPosition + screen, lightTableIndex, /*townerDrawnLater=*/true);
+		}
+		// an NPC walking its round (TownNpcWalk: in no square's dMonster), with the later square of its step, where its step has got to
+		for (size_t i = 0; i < Towners.size(); i++) {
+			const Towner &towner = Towners[i];
+			if (towner.walk == nullptr || !towner.anim || TownerDrawSquare(towner) != tilePosition)
+				continue;
+			DrawTownerAt(out, towner, i, targetBufferPosition + towner.getRenderingOffset() + TownerWalkOffset(towner), lightTableIndex);
 		}
 	}
 

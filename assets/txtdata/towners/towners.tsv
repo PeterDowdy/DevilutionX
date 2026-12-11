@@ -11,3 +11,4 @@ TOWN_PEGBOY	Wirt the Peg-legged boy	Wirt	11	53	South	96	towners\townboy\pegkid1	
 TOWN_COW	Cow		58	16	SouthWest	128		12	3		
 TOWN_COW	Cow		56	14	NorthWest	128		12	3		
 TOWN_COW	Cow		59	20	North	128		12	3		
+TOWN_COOK	Garda the Cook	Garda	0	0	East	96	towners\garda\garda	20	3	TEXT_GARDA1	0,1,2,3,4,5,6,7,8,9,10,11,0,1,2,3,4,5,6,7,8,9,10,11,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19

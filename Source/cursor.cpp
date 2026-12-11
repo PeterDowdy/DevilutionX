@@ -323,6 +323,19 @@ bool TrySelectPixelBased(Point tile)
 				}
 			}
 		}
+		if (leveltype == DTYPE_TOWN && IsNoneOf(pcurs, CURSOR_HEALOTHER, CURSOR_RESURRECT)) {
+			// an NPC walking its round is in no square's dMonster: found by the square it is drawn with (TownerDrawSquare), where its step is
+			for (size_t i = 0; i < Towners.size(); i++) {
+				const Towner &towner = Towners[i];
+				if (towner.walk == nullptr || !towner.anim || TownerDrawSquare(towner) != adjacentTile)
+					continue;
+				if (checkSprite(adjacentTile, towner.currentSprite(), towner.getRenderingOffset() + TownerWalkOffset(towner))) {
+					cursPosition = towner.position;
+					pcursmonst = static_cast<int>(i);
+					return true;
+				}
+			}
+		}
 
 		const int8_t dPlayerValue = dPlayer[adjacentTile.x][adjacentTile.y];
 		if (dPlayerValue != 0) {

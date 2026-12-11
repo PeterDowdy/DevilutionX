@@ -161,6 +161,7 @@ set(devilutionx_assets
   levels/towndata/automap.amp
   levels/risingsun/automap.dun
   levels/risingsun/firetown.cl2
+  levels/risingsun/kitchen.cl2
   levels/risingsun/tavern_add.cel
   levels/risingsun/tavern_add.min
   levels/risingsun/tavern_add.sol
@@ -179,6 +180,8 @@ set(devilutionx_assets
   plrgfx/warrior/whu/whufm.trn
   plrgfx/warrior/whu/whulm.trn
   plrgfx/warrior/whu/whuqm.trn
+  towners/garda/garda.cel
+  towners/townwmn1/wmnw.cl2
   towners/twnf/twnflean.cel
   txtdata/Experience.tsv
   txtdata/classes/barbarian/animations.tsv

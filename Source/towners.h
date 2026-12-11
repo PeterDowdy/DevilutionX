@@ -38,6 +38,8 @@ enum _talker_id : uint8_t {
 	TOWN_FARMER,
 	TOWN_GIRL,
 	TOWN_COWFARM,
+	/** Garda, Ogden's wife, the Rising Sun's cook (towners.tsv puts her nowhere, 0, 0: only a town that places her has her) */
+	TOWN_COOK,
 	// Note: Enum values are parsed from TSV using magic_enum
 	// The actual count is determined dynamically from TSV data
 };
@@ -48,6 +50,7 @@ extern const std::unordered_map<_talker_id, const char *> TownerShortNames;     
 
 struct TownConfig;
 struct TownNpc;
+struct TownNpcWalk;
 struct TownerDataEntry;
 
 /**
@@ -117,6 +120,22 @@ struct Towner {
 	uint8_t _tAnimFrameCnt;
 	_talker_id _ttype;
 
+	/** A walking NPC's round (TownNpcWalk), else null; then `position` is the square it stands on or is stepping onto (ProcessTowners) */
+	std::shared_ptr<const TownNpcWalk> walk;
+	/** the walk's frames, 8 directions */
+	OptionalOwnedClxSpriteSheet walkSprites;
+	/** its standing animation (`ownedAnim`), shown when it stands, with its frame count, frame time and frame order */
+	uint8_t standLen = 0;
+	int16_t standDelay = 0;
+	std::span<const uint8_t> standOrder;
+	/** the square a step leaves (`position` while it stands), ticks into the step, ticks still to stand, the round's square it is on */
+	Point walkFrom;
+	int16_t walkTick = 0;
+	uint16_t walkWait = 0;
+	uint16_t walkIndex = 0;
+	/** whether the walk sheet is shown (else the standing animation) */
+	bool walkShown = false;
+
 	[[nodiscard]] ClxSprite currentSprite() const
 	{
 		return (*anim)[_tAnimFrame];
@@ -142,6 +161,16 @@ size_t GetNumTownerTypes();
 size_t GetNumTowners();
 
 bool IsTownerPresent(_talker_id npc);
+
+/**
+ * @brief The square a walking NPC (Towner::walk) is drawn with: of the two squares of its step, the one drawn later (as a walking hero is
+ * drawn); `position` when it stands or for any other NPC.
+ */
+Point TownerDrawSquare(const Towner &towner);
+/** @brief Where a walking NPC is on screen relative to TownerDrawSquare's pillar (its step's progress); none for any other NPC. */
+Displacement TownerWalkOffset(const Towner &towner);
+/** @brief Game ticks of a walking NPC's step (TownNpcWalk: frames x delay). */
+int TownerStepTicks(const Towner &towner);
 
 /** @brief Does a towner draw with this square instead of its own (Towner::drawAfter)? False everywhere in Tristram. */
 bool IsTownerDrawSquare(Point tile);

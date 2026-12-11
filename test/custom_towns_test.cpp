@@ -23,6 +23,7 @@
 #include <SDL.h>
 #endif
 
+#include "cursor.h"
 #include "diablo.h"
 #include "engine/assets.hpp"
 #include "engine/light_tables.hpp"
@@ -37,6 +38,7 @@
 #include "loadsave.h"
 #include "lua/lua_global.hpp"
 #include "menu.h"
+#include "minitext.h"
 #include "msg.h"
 #include "options.h"
 #include "pfile.h"
@@ -443,19 +445,25 @@ TEST_F(CustomTownSaves, RisingSunLightsItsInsideAndTristramStaysFullyLit)
 	ASSERT_TRUE(inside.ambientLight.has_value());
 	EXPECT_GE(*inside.ambientLight, 6) << "the tavern is dark";
 	EXPECT_TRUE(inside.tint.has_value()) << "firelight";
-	EXPECT_EQ(tristram.lights.size(), 6U) << "the fire, a candle pair on each table, the bar lantern, the sconce, the daylight at the door";
+	EXPECT_EQ(tristram.lights.size(), 6U) << "the fire, a candle pair on each table, the bar lantern, the kitchen hearth, the daylight at the door";
 	int fires = 0;
 	for (const TownLight &light : tristram.lights) {
 		EXPECT_TRUE(inside.Contains(light.position)) << light.position;
 		fires += light.flicker == TownLightFlicker::Fire ? 1 : 0;
 	}
-	EXPECT_EQ(fires, 1);
-	ASSERT_EQ(tristram.decorations.size(), 1U);
+	EXPECT_EQ(fires, 2) << "the hall's fireplace and the kitchen hearth";
+	ASSERT_EQ(tristram.decorations.size(), 2U);
 	EXPECT_EQ(tristram.decorations[0].position, Point(54, 57)) << "the flames, on the fire's square";
 	EXPECT_EQ(tristram.decorations[0].spritePath, "levels\\risingsun\\firetown") << "the flames in town.pal's colours";
 	EXPECT_EQ(tristram.decorations[0].width, 96);
 	EXPECT_EQ(tristram.decorations[0].offset, Displacement(-32, 0));
 	EXPECT_FALSE(tristram.decorations[0].lit);
+	// the kitchen hearth's fire and the stew pot's steam (the steam is the HD art's effect layer)
+	EXPECT_EQ(tristram.decorations[1].position, Point(46, 63));
+	EXPECT_EQ(tristram.decorations[1].spritePath, "levels\\risingsun\\kitchen");
+	EXPECT_EQ(tristram.decorations[1].width, 64);
+	EXPECT_EQ(tristram.decorations[1].offset, Displacement(0, 0));
+	EXPECT_FALSE(tristram.decorations[1].lit);
 }
 #endif
 
@@ -837,7 +845,20 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 	ASSERT_TRUE(HasTownInteriors());
 
 	const auto solid = [](Point p) { return TileHasAny(p, TileProperties::Solid); };
-	const Point door { 53, 65 }, street { 53, 66 }, ogden { 49, 63 }, ladder { 48, 65 };
+	const Point door { 53, 65 }, street { 53, 66 }, ogden { 49, 63 }, ladder { 45, 65 }, garda { 45, 64 };
+	// (12-10) the wing runs on west as the kitchen: its squares are inside too, the hearth (the stew pot), the dresser and the work table
+	// solid, Garda's square left free in the map (she stands there)
+	for (int x = 45; x <= 50; x++) {
+		for (int y = 63; y <= 65; y++) {
+			EXPECT_GE(dPiece[x][y], 1258) << Point(x, y);
+			EXPECT_TRUE(TownRoofPieceAt({ x, y }).has_value()) << Point(x, y);
+			EXPECT_GE(TownInteriorAt({ x, y }), 0) << Point(x, y);
+		}
+	}
+	for (const Point p : { Point { 45, 63 }, Point { 46, 63 }, Point { 47, 63 } })
+		EXPECT_TRUE(solid(p)) << "the kitchen's back row " << p;
+	for (const Point p : { garda, Point { 46, 64 }, Point { 47, 64 }, Point { 46, 65 }, Point { 47, 65 }, Point { 48, 65 } })
+		EXPECT_FALSE(solid(p)) << p;
 	// the inside: its squares are the added pieces, each with a closed building piece over it
 	for (int x = 51; x <= 56; x++) {
 		for (int y = 57; y <= 65; y++) {
@@ -881,7 +902,7 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 	// everything inside is reached from the street through the door alone
 	std::set<std::pair<int, int>> seen { { street.x, street.y } };
 	std::vector<Point> todo { street };
-	const auto free = [&](Point p) { return InDungeonBounds(p) && !solid(p) && p != ogden; };
+	const auto free = [&](Point p) { return InDungeonBounds(p) && !solid(p) && p != ogden && p != garda; };
 	while (!todo.empty()) {
 		const Point p = todo.back();
 		todo.pop_back();
@@ -899,7 +920,7 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 			}
 		}
 	}
-	for (int x = 48; x <= 56; x++) {
+	for (int x = 45; x <= 56; x++) {
 		for (int y = 50; y <= 65; y++) {
 			const Point p { x, y };
 			if (TownInteriorAt(p) >= 0 && free(p)) {
@@ -913,7 +934,12 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 		for (int dy = -1; dy <= 1; dy++)
 			besideOgden += (dx != 0 || dy != 0) && seen.count({ ogden.x + dx, ogden.y + dy }) != 0 ? 1 : 0;
 	EXPECT_GT(besideOgden, 0) << "Ogden can be talked to";
-	// the ladder beside the bar is only drawn for now (the loft isn't built): no trigger on it; nothing leads to the retired towns
+	int besideGarda = 0;
+	for (int dx = -1; dx <= 1; dx++)
+		for (int dy = -1; dy <= 1; dy++)
+			besideGarda += (dx != 0 || dy != 0) && seen.count({ garda.x + dx, garda.y + dy }) != 0 ? 1 : 0;
+	EXPECT_GT(besideGarda, 0) << "Garda can be talked to";
+	// the ladder in the kitchen is only drawn for now (the loft isn't built): no trigger on it; nothing leads to the retired towns
 	for (const TownTrigger &trigger : GetTownRegistry().GetTown(TristramTownId).triggers) {
 		EXPECT_NE(trigger.position, ladder);
 		EXPECT_NE(trigger.msg, WM_DIABTOWNSWITCH);
@@ -944,6 +970,77 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 	dMonster[ogden.x][ogden.y] = ogdenSquare;
 	EXPECT_EQ(TownerOnSquare(Point { -1, 0 }), nullptr);
 
+	// Garda at her pot in the kitchen, facing the hearth
+	Towner *const cook = GetTowner(TOWN_COOK);
+	ASSERT_NE(cook, nullptr);
+	EXPECT_EQ(cook->position, garda);
+	EXPECT_EQ(TownerOnSquare(garda), cook);
+	EXPECT_EQ(cook->walk, nullptr);
+	EXPECT_EQ(cook->shortName, "Garda");
+
+	// Gillian walks her round of the tavern; her stand in the town square is empty (no NPC there, nothing drawn with it)
+	Towner *const barmaid = GetTowner(TOWN_BMAID);
+	ASSERT_NE(barmaid, nullptr);
+	ASSERT_NE(barmaid->walk, nullptr);
+	for (const Towner &towner : Towners) {
+		EXPECT_NE(towner.position, Point(43, 66)) << towner.name;
+		EXPECT_NE(TownerDrawSquare(towner), Point(43, 66)) << towner.name;
+	}
+	EXPECT_EQ(TownerOnSquare({ 43, 66 }), nullptr);
+	const std::vector<Point> &round = barmaid->walk->path;
+	ASSERT_GE(round.size(), 20U);
+	EXPECT_EQ(barmaid->position, round[0]);
+	for (size_t i = 0; i < round.size(); i++) {
+		const Point a = round[i], b = round[(i + 1) % round.size()];
+		EXPECT_GE(TownInteriorAt(a), 0) << "she stays inside: " << a;
+		EXPECT_TRUE(free(a)) << "a free square: " << a;
+		EXPECT_EQ(seen.count({ a.x, a.y }), 1U) << a;
+		EXPECT_EQ(a.WalkingDistance(b), 1) << a << " to " << b;
+		EXPECT_TRUE(free({ a.x, b.y }) && free({ b.x, a.y })) << "no corner cut from " << a << " to " << b;
+		EXPECT_NE(a, door) << "she doesn't walk out";
+	}
+	// a walker is on no square for anyone's path (dMonster), so no client's heroes ever walk round her differently
+	for (const Point p : round)
+		EXPECT_NE(TownerOnSquare(p), barmaid) << p;
+	// her round is the same every time (a function of the game ticks since the town was built, never of the game's random numbers): she
+	// stands a while at her first pause, then walks the round square by square, one step = frames x delay ticks
+	const size_t gill = static_cast<size_t>(barmaid - Towners.data());
+	pcursmonst = -1;
+	qtextflag = false;
+	MyPlayer->destAction = ACTION_NONE;
+	const int step = TownerStepTicks(*barmaid);
+	EXPECT_EQ(step, 24) << "8 frames of 3 ticks a square: a square in 1.2 seconds, a stroll";
+	size_t at = 0;
+	int ticks = 0;
+	Point last = barmaid->position;
+	std::vector<Point> visited { last };
+	while (visited.size() <= round.size() && ticks < 20000) {
+		ProcessTowners();
+		ticks++;
+		ASSERT_LE(barmaid->walkFrom.WalkingDistance(barmaid->position), 1);
+		if (barmaid->position != last) {
+			at = (at + 1) % round.size();
+			EXPECT_EQ(barmaid->position, round[at]) << "tick " << ticks;
+			last = barmaid->position;
+			visited.push_back(last);
+		}
+	}
+	EXPECT_EQ(visited.size(), round.size() + 1) << "she came back round to where she started";
+	EXPECT_EQ(visited.back(), round[0]);
+	// the local player pointing at her holds her still (once she has finished her step), so she can be talked to
+	for (int t = 0; t < 2000 && barmaid->walkFrom == barmaid->position; t++)
+		ProcessTowners();
+	pcursmonst = static_cast<int>(gill);
+	for (int t = 0; t < step; t++)
+		ProcessTowners();
+	const Point held = barmaid->position;
+	EXPECT_EQ(barmaid->walkFrom, held);
+	for (int t = 0; t < 400; t++)
+		ProcessTowners();
+	EXPECT_EQ(barmaid->position, held);
+	EXPECT_EQ(TownerWalkOffset(*barmaid), Displacement {});
+	pcursmonst = -1;
+
 	// light: Tristram fully lit, the inside dark but for its lights
 	EXPECT_TRUE(IsTownLit());
 	EXPECT_EQ(dLight[75][68], 0) << "the town square";
@@ -962,8 +1059,11 @@ TEST_F(CustomTownSaves, RisingSunStandsInTristram)
 		EXPECT_EQ(TownInteriorAt(qp.position), 0);
 	}
 
-	// the automap: the hall's outline (cells 21..24 x 24..28: squares x = 2 c + 8, y = 2 r + 8) where the old inn's was
+	// the automap: the hall's outline (cells 21..24 x 24..28: squares x = 2 c + 8, y = 2 r + 8) where the old inn's was, and the wing's
+	// (cells 18..20 x 27..28: the kitchen and the bar)
 	EXPECT_EQ(dungeon[21][24], 5) << "the hall's back-left corner";
+	EXPECT_EQ(dungeon[18][27], 5) << "the kitchen's back-left corner";
+	EXPECT_EQ(dungeon[18][28], 13) << "the kitchen's front-left corner";
 	EXPECT_EQ(dungeon[24][28], 12) << "the front-right corner";
 	EXPECT_EQ(dungeon[22][26], 8) << "inside";
 	EXPECT_EQ(dungeon[19][23], 7) << "the old inn's corner is open ground";
@@ -1008,10 +1108,26 @@ TEST(RisingSunMod, OgdenLeansAtHisBarInTristram)
 
 	// Tristram: Ogden behind his bar (49, 63), leaning (towners\twnf\twnflean, drawn with the bar's end square 49, 64); the others as before
 	const std::vector<TownerDataEntry> tristram = PlaceTownerEntries(ResolveTownerEntries(&GetTownRegistry().GetTown(TristramTownId)), TristramTownId);
-	ASSERT_EQ(tristram.size(), tristramBefore.size()) << "nobody added or taken away";
+	ASSERT_EQ(tristram.size(), tristramBefore.size()) << "nobody added or taken away (Garda, nowhere before, is placed)";
 	int ogdens = 0;
 	for (size_t i = 0; i < tristram.size(); i++) {
 		const TownerDataEntry &e = tristram[i];
+		if (e.type == TOWN_BMAID) { // (12-10) Gillian walks a round of the tavern from the kitchen; her own stand animation
+			EXPECT_EQ(e.position, Point(46, 64));
+			EXPECT_EQ(e.animPath, tristramBefore[i].animPath);
+			ASSERT_NE(e.walk, nullptr);
+			EXPECT_EQ(e.walk->animPath, "towners\\townwmn1\\wmnw");
+			EXPECT_EQ(e.walk->path.front(), e.position);
+			continue;
+		}
+		if (e.type == TOWN_COOK) { // Garda, only where the tavern places her
+			EXPECT_EQ(tristramBefore[i].position, Point(0, 0));
+			EXPECT_EQ(e.position, Point(45, 64));
+			EXPECT_EQ(e.animPath, "towners\\garda\\garda");
+			EXPECT_EQ(e.walk, nullptr);
+			continue;
+		}
+		EXPECT_EQ(e.walk, nullptr);
 		if (e.type != TOWN_TAVERN) {
 			EXPECT_EQ(e.position, tristramBefore[i].position);
 			EXPECT_EQ(e.animPath, tristramBefore[i].animPath);
@@ -1037,8 +1153,58 @@ TEST(RisingSunMod, OgdenLeansAtHisBarInTristram)
 			EXPECT_EQ(e.animPath, "towners\\twnf\\twnfn");
 			EXPECT_FALSE(e.drawAfter.has_value());
 		}
+		EXPECT_NE(e.type, TOWN_COOK) << "no kitchen, no Garda";
+		if (e.type == TOWN_BMAID) {
+			EXPECT_EQ(e.position, Point(43, 66)) << "Gillian at her stand in the square";
+			EXPECT_EQ(e.walk, nullptr);
+		}
 	}
 	gbIsHellfire = false;
+
+	GetTownRegistry().ResetModTowns();
+	InitializeTristram();
+	LuaShutdown();
+	BuiltInTownAdditions = true;
+}
+
+/** setNpc's walk (TownNpcWalk): a round must go square by square (8-way), the last square one step from the first; else it is left out. */
+TEST(RisingSunMod, WalkRoundGoesSquareBySquare)
+{
+	LoadCoreArchives();
+	BuiltInTownAdditions = false;
+	LuaInitialize();
+	GetTownRegistry().ResetModTowns();
+	InitializeTristram();
+	LoadTownerData();
+	const auto walkOf = [](const char *script) -> std::shared_ptr<const TownNpcWalk> {
+		GetTownRegistry().ResetModTowns();
+		SafeCallResult(GetLuaState().safe_script(script, CreateLuaSandbox()), /*optional=*/false);
+		InitializeTristram();
+		for (const TownerDataEntry &e : PlaceTownerEntries(ResolveTownerEntries(&GetTownRegistry().GetTown(TristramTownId)), TristramTownId)) {
+			if (e.type == TOWN_BMAID)
+				return e.walk;
+		}
+		return nullptr;
+	};
+	const std::shared_ptr<const TownNpcWalk> good = walkOf(R"(local towns = require("devilutionx.towns")
+towns.setNpc(0, { role = "barmaid", x = 60, y = 60, walk = { anim = "towners\\townwmn1\\wmnw", frames = 8, delay = 3,
+  path = { { 60, 60 }, { 61, 60 }, { x = 61, y = 61 }, { 60, 61 } }, pauses = { { 61, 61, 40 } } } }))");
+	ASSERT_NE(good, nullptr);
+	EXPECT_EQ(good->animPath, "towners\\townwmn1\\wmnw");
+	EXPECT_EQ(good->animFrames, 8);
+	EXPECT_EQ(good->animDelay, 3);
+	EXPECT_EQ(good->path, (std::vector<Point> { { 60, 60 }, { 61, 60 }, { 61, 61 }, { 60, 61 } }));
+	ASSERT_EQ(good->pauses.size(), 1U);
+	EXPECT_EQ(good->pauses[0].first, Point(61, 61));
+	EXPECT_EQ(good->pauses[0].second, 40);
+	// a jump of two squares, or a last square not next to the first: no walk (the NPC stands where it is placed)
+	EXPECT_EQ(walkOf(R"(require("devilutionx.towns").setNpc(0, { role = "barmaid", x = 60, y = 60,
+  walk = { anim = "w", path = { { 60, 60 }, { 62, 60 } } } }))"),
+	    nullptr);
+	EXPECT_EQ(walkOf(R"(require("devilutionx.towns").setNpc(0, { role = "barmaid", x = 60, y = 60,
+  walk = { anim = "w", path = { { 60, 60 }, { 61, 60 }, { 62, 60 } } } }))"),
+	    nullptr);
+	EXPECT_EQ(walkOf(R"(require("devilutionx.towns").setNpc(0, { role = "barmaid", x = 60, y = 60, walk = { path = { { 60, 60 }, { 61, 60 } } } }))"), nullptr);
 
 	GetTownRegistry().ResetModTowns();
 	InitializeTristram();

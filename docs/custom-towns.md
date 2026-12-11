@@ -7,8 +7,9 @@ triggers, same saves).
 The game's own example is the Rising Sun (`assets/lua/devilutionx/risingsun.lua`, part of the game, always on): Ogden's tavern built into
 Tristram as an interior (see "A building inside a town"
 below): a small, candle-lit hall from the street door to a large fireplace, with two tables of four by the fire (a 2-square aisle
-between them; eight seats), and a small wing with Ogden's short bar (Ogden leans on its end) and a ladder (only drawn for now: the loft above is not
-built). A trophy wall on the hall's west wall shows a boss's trophy once its quest is done (`questPieces`: the Butcher's Cleaver, King
+between them; eight seats), and a wing with Ogden's short bar (Ogden leans on its end) and, past a half-wall, Garda's kitchen: her stew pot
+steaming on the hearth, a dresser, a work table and a ladder (only drawn for now: the loft above is not built). Garda (role `cook`, Ogden's
+wife) stands at her pot; Gillian (`barmaid`) walks a round of the room (`walk`, below). A trophy wall on the hall's west wall shows a boss's trophy once its quest is done (`questPieces`: the Butcher's Cleaver, King
 Leoric's sword and crown, the Warlord of Blood's blade, Lazarus' staff, Diablo's horn). Its roof fades away for a player whose hero
 walks in. It uses this page's API as a mod would and registers no town of its own; the rest of this page describes towns of their own
 all the same. It is not a mod: it is run on every (re)load of the mods, before them (`LuaReloadActiveMods`), and cannot be switched
@@ -45,7 +46,7 @@ Tristram (and any town without `ambient`) is drawn fully lit, exactly as before.
 | `towns.addEntry(townId, entry)` | adds an arrival point to a town, Tristram included |
 | `towns.moveNpc(townId, role, x, y)` | moves the NPC of a role (default or the town's own) |
 | `towns.removeNpc(townId, role)` | takes the NPC of a role out of a town (to have it stand in another) |
-| `towns.setNpc(townId, npc)` | moves the NPC of `npc.role` to `npc.x, npc.y` with register's optional NPC fields (`anim`, `frames`, `delay`, `order`, `drawAfter`, ...): Ogden leaning on his bar in Tristram |
+| `towns.setNpc(townId, npc)` | moves the NPC of `npc.role` to `npc.x, npc.y` with register's optional NPC fields (`anim`, `frames`, `delay`, `order`, `drawAfter`, `walk`, ...): Ogden leaning on his bar in Tristram |
 | `towns.setAssets(townId, assets)` | replaces a town's tileset keys (register's `assets`); `added` appends pieces after the town's own (below) |
 | `towns.addSector(townId, { path, x, y })` | places a `.dun` over the town's own sectors; its empty (0) tiles keep their squares |
 | `towns.setAutomap(townId, { path, x, y })` | replaces the town's automap `.dun` |
@@ -70,7 +71,8 @@ Mods are run again whenever the mod list changes; the registry first forgets eve
 | `triggers` | `{ x, y, kind, label? }`: `nextlevel` (dungeon level 1), `townwarp` (`level`, optional `warp` = catacombs/caves/hell/nest/crypt gate), `town` (`town` = destination id) |
 | `portals` | up to 8 `{ x, y }`, one town portal spot per player; with fewer, the others reuse them in turn (Tristram's) |
 | `questPieces` | `{ x, y, piece, quest }`: once the quest is done, square x, y is built with that piece (0-based `.min` entry) instead of the sectors' one. `quest` is a name (`butcher`, `skeletonking`/`leoric`, `warlord`, `lazarus`/`betrayer`, `diablo`, `lachdanan`/`veil`, `gharbad`/`garbud`, `snotspill`/`ltbanner`, `zhar`, `anvil`, `blood`, `blind`, `pwater`, `schamb`, `rock`, `mushroom`) or a quest id. Applied when the town is built (entering it, loading a save); quest state is saved and synced in multiplayer, so no message of its own (none) |
-| `npcs` | `{ role, x, y, name?, anim?, frames?, delay?, gossip? }`; role = smith, healer, deadguy, tavern, storyteller, drunk, witch, barmaid, boy, cow, farmer, girl, cowfarmer (Tristram's NPCs when empty) |
+| `npcs` | `{ role, x, y, name?, anim?, frames?, delay?, gossip?, walk? }`; role = smith, healer, deadguy, tavern, storyteller, drunk, witch, barmaid, boy, cow, farmer, girl, cowfarmer, cook (Tristram's NPCs when empty; `cook`, Garda, stands nowhere until a town places her) |
+| `npcs[].walk` | `{ anim, frames?, delay?, path = { {x, y}, ... }, pauses? = { {x, y, ticks}, ... } }`: the NPC walks a round instead of standing. `anim` is an 8-direction walk sheet (CL2, as a monster's walk, the NPC's own width; one loop of its `frames` (8) is one square, each frame `delay` (2) game ticks); `path` a closed loop of squares, each one step (8-way) from the one before and the last from the first (else the walk is left out); on a pause square it stands (its own animation) for that many ticks. **Cosmetic and local to each client**: a walker is in no square's `dMonster`, so heroes' paths never meet it and no two clients can disagree about one; nothing about it is saved or sent; each client walks it from the start of its round when the town is built, so two players may see it at different places. It waits while a hero stands on its next square, and stands still while the local player points at it, walks up to talk to it or talks to it (so it can always be talked to). It is drawn with the later square of its step and picked by the cursor where it is drawn. |
 | `ambient` | 0 (fully lit) .. 15 (dark): the town is lit as a dungeon level, this is its light where no light reaches (none: fully lit, the lights unused) |
 | `lights` | `{ x, y, radius, intensity?, flicker?, quest? }`: radius 1..15 (the hero's is 10), intensity 1..15 (15), flicker `none`/`candle`/`fire`, quest: lit once that quest is done (none) |
 | `decorations` | `{ x, y, sprite, width, delay?, offsetX?, offsetY?, lit? }`: an animated CL2 drawn on a square (none) |
@@ -147,9 +149,11 @@ give the floor, walls, tables and bar, their solidity the paths, the NPCs and it
 * **Quest pieces** of an interior (a trophy wall) are applied again when another player's quest state arrives while this one is in town.
 * **Multiplayer.** Every player must run the same mods: the building's squares (and so the paths through them) are part of the map.
 
-The example builds the tavern in Tristram, its door facing the town square at 53, 65 (hall 51..56 x 57..65, the bar wing
-48..50 x 63..65), Ogden leaning on his bar at 49, 63 (drawn with 49, 64), the fire, candles, lantern and sconce, the trophy wall, the
-ladder at 48, 65 (only drawn). Its tiles are made by `work/tavern3d/tristram_tileset.py` in the remaster repo (the v2 room's renders
+The example builds the tavern in Tristram, its door facing the town square at 53, 65 (hall 51..56 x 57..65, the wing
+45..50 x 63..65: the bar 48..50, the kitchen 45..47), Ogden leaning on his bar at 49, 63 (drawn with 49, 64), Garda at her stew pot at
+45, 64 (the hearth at 46, 63: a fire light and the `kitchen` decoration, whose HD art carries the pot's steam as an effect layer), Gillian
+walking her round from the kitchen past the bar round the tables (her stand in the square at 43, 66 is empty), the fire, candles and lantern,
+the trophy wall, the ladder at 45, 65 (only drawn). Its tiles are made by `work/tavern3d/tristram_tileset.py` in the remaster repo (the v2 room's renders
 moved by +18, +24 and quantised to town.pal, the closed building from the 3D town). Saves from earlier versions of the example that
 stand in its retired towns (1, the tavern as a map of its own; 2, a loft) load in Tristram at the tavern's door: a save in a town no
 mod registers any more loads at Tristram's town-switch arrival from that town (`towns.addEntry(0, { type = "townswitch", fromTown, ... })`).

@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -38,6 +39,8 @@ struct TownerDataEntry {
 	std::vector<uint8_t> animOrder;
 	/** A custom town's NPC drawn with a later square (TownNpc::drawAfter); never set from towners.tsv. */
 	std::optional<Point> drawAfter;
+	/** A custom town's NPC walking a round (TownNpc::walk); never set from towners.tsv. */
+	std::shared_ptr<const TownNpcWalk> walk;
 };
 
 /** Contains the data for all towners loaded from TSV. */
