@@ -9,7 +9,7 @@ Tristram as an interior (see "A building inside a town"
 below): a small, candle-lit hall from the street door to a large fireplace, with two tables of four by the fire (a 2-square aisle
 between them; eight seats), and a wing with Ogden's short bar (Ogden leans on its end) and, past a half-wall, Garda's kitchen: her stew pot
 steaming on the hearth, a dresser, a work table and a ladder (only drawn for now: the loft above is not built). Garda (role `cook`, Ogden's
-wife) stands at her pot; Gillian (`barmaid`) walks a round of the room (`walk`, below). A trophy wall on the hall's west wall shows a boss's trophy once its quest is done (`questPieces`: the Butcher's Cleaver, King
+wife) stands at her pot; Gillian (`barmaid`) walks a round of the room (`walk`, below). A trophy wall on the hall's west wall (and one plaque by the fire) shows a boss's trophy once its quest is done (`questPieces`: the Butcher's Cleaver, King
 Leoric's sword and crown, the Warlord of Blood's blade, Lazarus' staff, Diablo's horn). Its roof fades away for a player whose hero
 walks in. It uses this page's API as a mod would and registers no town of its own; the rest of this page describes towns of their own
 all the same. It is not a mod: it is run on every (re)load of the mods, before them (`LuaReloadActiveMods`), and cannot be switched
@@ -168,11 +168,12 @@ give the floor, walls, tables and bar, their solidity the paths, the NPCs and it
 * **Quest pieces** of an interior (a trophy wall) are applied again when another player's quest state arrives while this one is in town.
 * **Multiplayer.** Every player must run the same mods: the building's squares (and so the paths through them) are part of the map.
 
-The example builds the tavern in Tristram, its door facing the town square at 53, 65 (hall 51..56 x 57..65, the wing
-45..50 x 63..65: the bar 48..50, the kitchen 45..47), Ogden leaning on his bar at 49, 63 (drawn with 49, 64), Garda at her stew pot at
-45, 64 (the hearth at 46, 63: a fire light and the `kitchen` decoration, whose HD art carries the pot's steam as an effect layer), Gillian
-walking her round from the kitchen past the bar round the tables (her stand in the square at 43, 66 is empty), the fire, candles and lantern,
-the trophy wall, the ladder at 45, 65 (only drawn). Its tiles are made by `work/tavern3d/tristram_tileset.py` in the remaster repo (the v2 room's renders
+The example builds the tavern in Tristram, its door facing the town square at 53, 63 (hall 51..56 x 57..63, the wing
+45..50 x 61..63: the bar 48..50, the kitchen 45..47; 12-11: the foyer went, a cramped room with clutter on some squares), Ogden leaning on
+his bar at 49, 61 (drawn with 49, 62), Garda at her stew pot at 45, 62 (the hearth at 46, 61: a fire light and the `kitchen` decoration,
+whose HD art carries the pot's steam as an effect layer), Gillian walking her round from the kitchen past the bar round the tables (her
+stand in the square at 43, 66 is empty), the fire, candles and lantern, the trophy wall (51, 57..60 and 56, 57 by the fire), the ladder
+at 45, 63 (only drawn). Its tiles are made by `work/tavern3d/tristram_tileset.py` in the remaster repo (the v2 room's renders
 moved by +18, +24 and quantised to town.pal, the closed building from the 3D town). Saves from earlier versions of the example that
 stand in its retired towns (1, the tavern as a map of its own; 2, a loft) load in Tristram at the tavern's door: a save in a town no
 mod registers any more loads at Tristram's town-switch arrival from that town (`towns.addEntry(0, { type = "townswitch", fromTown, ... })`).

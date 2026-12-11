@@ -25,15 +25,15 @@ towns.setAssets(0, {
     firstMegaTile = 342,
   },
 })
--- the old two-storey inn goes (its squares become yard), the new building stands from 45, 57 to 56, 65
+-- the old two-storey inn goes (its squares become yard), the new building stands from 45, 57 to 56, 63
 towns.addSector(0, { path = "levels\\risingsun\\tavern_town.dun", x = 44, y = 46 })
 -- the automap: the new building's outline in place of the old inn's (DevilutionX's own Tristram automap, redrawn there)
 towns.setAutomap(0, { path = "levels\\risingsun\\automap.dun", x = 0, y = 0 })
 
 towns.addInterior(0, {
   name = "The Rising Sun",
-  -- the hall (6 x 9, the street door at 53, 65) and the wing (6 x 3): the bar (48..50) and the kitchen (45..47)
-  squares = { { x0 = 51, y0 = 57, x1 = 56, y1 = 65 }, { x0 = 45, y0 = 63, x1 = 50, y1 = 65 } },
+  -- the hall (6 x 7, the street door at 53, 63) and the wing (6 x 3): the bar (48..50) and the kitchen (45..47) (12-11: the foyer went)
+  squares = { { x0 = 51, y0 = 57, x1 = 56, y1 = 63 }, { x0 = 45, y0 = 61, x1 = 50, y1 = 63 } },
   -- the closed building's pieces, square by square
   roof = { path = "levels\\risingsun\\tavern_roof.dun", x = 44, y = 46 },
   fade = 250,
@@ -47,16 +47,16 @@ towns.addInterior(0, {
     -- the candles on the tables: a pair of melted candles on each
     { x = 52, y = 59, radius = 3, intensity = 11, flicker = "candle" },
     { x = 55, y = 60, radius = 3, intensity = 11, flicker = "candle" },
-    { x = 49, y = 64, radius = 4, intensity = 13, flicker = "candle" },  -- the lantern on the bar
-    { x = 46, y = 63, radius = 5, intensity = 14, flicker = "fire" },    -- the kitchen hearth's fire under the stew pot
-    { x = 53, y = 64, radius = 3, intensity = 8, color = { 200, 214, 235 } }, -- daylight through the street door
+    { x = 49, y = 62, radius = 4, intensity = 13, flicker = "candle" },  -- the lantern on the bar
+    { x = 46, y = 61, radius = 5, intensity = 14, flicker = "fire" },    -- the kitchen hearth's fire under the stew pot
+    { x = 53, y = 62, radius = 3, intensity = 8, color = { 200, 214, 235 } }, -- daylight through the street door
   },
   -- the fire's flames: 12 frames (96 x 112) over the firebox, anchored on square 54, 57 (drawn after its pillar), 32 px left of it
   decorations = {
     { x = 54, y = 57, sprite = "levels\\risingsun\\firetown", width = 96, delay = 2, offsetX = -32, offsetY = 0 },
     -- the kitchen hearth: its small fire licking round the stew pot and the pot's steam (the HD art's steam is an effect layer, fx/...),
-    -- 16 frames (64 x 160) over the hearth's square, 46, 63
-    { x = 46, y = 63, sprite = "levels\\risingsun\\kitchen", width = 64, delay = 3, offsetX = 0, offsetY = 0 },
+    -- 16 frames (64 x 160) over the hearth's square, 46, 61
+    { x = 46, y = 61, sprite = "levels\\risingsun\\kitchen", width = 64, delay = 3, offsetX = 0, offsetY = 0 },
     -- Patrons: a hero of each class nobody in the game plays, seated on a table's far (west) bench facing the room, a mug at hand
     -- (docs/custom-towns.md, "Patrons"). One still frame (96 x 128) drawn with the table square, 16 px left of its pillar, lit by the
     -- room; its art leaves out what the table, the benches and the candles in front of the hero hide.
@@ -64,40 +64,43 @@ towns.addInterior(0, {
     { x = 55, y = 60, sprite = "levels\\risingsun\\patrons\\rogue", width = 96, offsetX = -16, offsetY = 0, lit = true, patron = "rogue" },
     { x = 52, y = 60, sprite = "levels\\risingsun\\patrons\\sorcerer", width = 96, offsetX = -16, offsetY = 0, lit = true, patron = "sorcerer" },
   },
-  -- The trophy wall: five plaques on the hall's west wall (squares 51, 58..62). Once a quest is done, its slot's square takes the piece
+  -- The trophy wall: five plaques, four on the hall's west wall (squares 51, 57..60) and one on its north wall by the fire (56, 57)
+  -- (12-11: the wall is shorter since the foyer went). Once a quest is done, its slot's square takes the piece
   -- that shows the trophy (quest state is saved and synced, so the wall is the same for every player in a game).
   questPieces = {
-    { x = 51, y = 58, piece = 1330, quest = "butcher" },      -- the Butcher's Cleaver
-    { x = 51, y = 59, piece = 1331, quest = "skeletonking" }, -- King Leoric's sword and crown
-    { x = 51, y = 60, piece = 1332, quest = "warlord" },      -- the Warlord of Blood's Executioner's Blade
-    { x = 51, y = 61, piece = 1333, quest = "lazarus" },      -- Arch-Bishop Lazarus' staff
-    { x = 51, y = 62, piece = 1334, quest = "diablo" },       -- Diablo's horn
+    { x = 51, y = 57, piece = 1318, quest = "butcher" },          -- the Butcher's Cleaver
+    { x = 51, y = 58, piece = 1319, quest = "skeletonking" },     -- King Leoric's sword and crown
+    { x = 51, y = 59, piece = 1320, quest = "warlord" },          -- the Warlord of Blood's Executioner's Blade
+    { x = 51, y = 60, piece = 1321, quest = "lazarus" },          -- Arch-Bishop Lazarus' staff
+    { x = 56, y = 57, piece = 1322, quest = "diablo" },           -- Diablo's horn (on the north wall, by the fire)
   },
 })
 
 -- Ogden leans on the end of his bar (towners\twnf\twnflean.cel, in this mod: 16 frames, 96 wide like his stock twnfn), wiping it with
 -- a rag (frames 0-7, one wipe) and now and then glancing up at whoever is at the bar (frames 8-15). He is drawn with the bar's end square
--- (49, 64), so his forearms lie over its counter; his sprite leaves out what the counter's front hides.
-towns.setNpc(0, { role = "tavern", x = 49, y = 63, anim = "towners\\twnf\\twnflean", frames = 16, delay = 3,
+-- (49, 62), so his forearms lie over its counter; his sprite leaves out what the counter's front hides.
+towns.setNpc(0, { role = "tavern", x = 49, y = 61, anim = "towners\\twnf\\twnflean", frames = 16, delay = 3,
   order = { 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 },
-  drawAfter = { x = 49, y = 64 } })
+  drawAfter = { x = 49, y = 62 } })
 
 -- Garda, Ogden's wife, at her stew pot in the kitchen (towners\garda\garda.cel: 20 frames, 96 wide; she faces the hearth, East):
 -- she stirs (frames 0-11, one stir) and now and then straightens up to rest (frames 12-19). Talk: one line, text only (no voice yet).
-towns.setNpc(0, { role = "cook", x = 45, y = 64 })
+towns.setNpc(0, { role = "cook", x = 45, y = 62 })
 
 -- Gillian works the room: a round from the kitchen (beside Garda) past the bar's open end, round both tables and back, stopping at the
 -- kitchen, at the bar and by the tables. Her stand in the town square is empty. The walk (towners\townwmn1\wmnw.cl2, 8 directions of
 -- 8 frames, one square a loop) is cosmetic and each player's own (TownNpcWalk): she is on no square for anyone's path, nothing about her
 -- is sent or saved; she stands still while the player points at her or comes to talk.
-towns.setNpc(0, { role = "barmaid", x = 46, y = 64,
+towns.setNpc(0, { role = "barmaid", x = 46, y = 62,
   walk = { anim = "towners\\townwmn1\\wmnw", frames = 8, delay = 3,
-    path = { { 46, 64 }, { 47, 65 }, { 48, 65 }, { 49, 65 }, { 50, 65 }, { 50, 64 }, { 51, 63 }, { 51, 62 }, { 51, 61 }, { 51, 60 },
-      { 51, 59 }, { 51, 58 }, { 52, 58 }, { 53, 58 }, { 54, 58 }, { 55, 58 }, { 56, 58 }, { 56, 59 }, { 56, 60 }, { 56, 61 }, { 55, 61 },
-      { 54, 62 }, { 53, 63 }, { 52, 63 }, { 51, 64 }, { 50, 65 }, { 49, 65 }, { 48, 65 }, { 47, 65 } },
-    pauses = { { 46, 64, 70 }, { 50, 64, 90 }, { 55, 61, 50 } } } })
+    path = {
+      { 46, 62 }, { 47, 63 }, { 48, 63 }, { 49, 63 }, { 50, 63 }, { 50, 62 }, { 51, 61 }, { 52, 61 }, { 53, 61 }, { 53, 60 },
+      { 53, 59 }, { 53, 58 }, { 52, 58 }, { 53, 58 }, { 54, 58 }, { 55, 58 }, { 54, 58 }, { 54, 59 }, { 54, 60 }, { 54, 61 },
+      { 55, 61 }, { 56, 61 }, { 55, 61 }, { 54, 61 }, { 53, 61 }, { 52, 61 }, { 51, 61 }, { 51, 62 }, { 50, 63 }, { 49, 63 },
+      { 48, 63 }, { 47, 63 } },
+    pauses = { { 46, 62, 70 }, { 50, 62, 90 }, { 52, 58, 40 }, { 56, 61, 50 } } } })
 
 -- Saves from 12-06..12-09 remaster builds, when the Rising Sun was a mod, may stand in its retired towns (1: the tavern as a map of
 -- its own, 2: the loft): such a game loads in Tristram, at the tavern's door.
-towns.addEntry(0, { type = "townswitch", fromTown = 1, x = 53, y = 66 })
-towns.addEntry(0, { type = "townswitch", fromTown = 2, x = 53, y = 66 })
+towns.addEntry(0, { type = "townswitch", fromTown = 1, x = 53, y = 64 })
+towns.addEntry(0, { type = "townswitch", fromTown = 2, x = 53, y = 64 })
