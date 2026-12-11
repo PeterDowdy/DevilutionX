@@ -6071,6 +6071,116 @@ std::vector<uint8_t> SpriteListOf(uint32_t frames)
 	return data;
 }
 
+/**
+ * Draws a scene of two monsters and a flame (an object drawn unlit, as a town's fire is) at scale 2, the view's first tile 10,10: the
+ * monster "in" on square 10, 11 (1x 20..23 x 37..40), the monster "out" and the flame on square 11, 11 (52..55 and 44..47 x 37..40). With
+ * ``lights``, a light by the monsters; ``region``: the squares the lights light (24 x 24, hd::SetDynamicLightRegion), none: all of them.
+ * Returns the HD frame.
+ */
+SDL_Surface *DrawRegionScene(const std::string &name, bool lights, const std::vector<uint8_t> *region)
+{
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		WriteLitArt(pack, "sprite/monsters/in/0.0.png", CastArt, 8, 8, 4, 0.0f, 0.0f, 0.0f, 0.0f, index);
+		WriteLitArt(pack, "sprite/monsters/out/0.0.png", CastArt, 8, 8, 4, 0.0f, 0.0f, 0.0f, 0.0f, index);
+		WriteLitArt(pack, "sprite/objects/flame/0.0.png", CastArt, 8, 8, 4, 0.0f, 0.0f, 0.0f, 0.0f, index);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	if (!hd::Enabled()) return nullptr;
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 64, 64, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	hd::NewScene();
+	const Surface out(pal);
+	hd::ForgetView(out);
+	hd::SetViewTransform({ 10, 10 }, { 16, 20 }, false, 1);
+	hd::SetOcclusionGrid(nullptr, 0, 0);
+	std::vector<uint8_t> dLight(24 * 24, 2);
+	hd::SetDungeonLightGrid(dLight.data(), 24, 24);
+	hd::SetDynamicLightRegion(region != nullptr ? region->data() : nullptr, 24, 24);
+	hd::DynamicLight light;
+	light.wx = 11.0f;
+	light.wy = 12.0f;
+	light.wz = 1.0f;
+	light.radius = 6.0f;
+	light.intensity = 1.5f;
+	light.flags = 0;
+	hd::SetDynamicLights(lights ? &light : nullptr, lights ? 1 : 0);
+
+	std::vector<uint8_t> in = Sprite();
+	std::vector<uint8_t> outside = Sprite();
+	std::vector<uint8_t> flame = Sprite();
+	hd::RegisterSpriteList("Monsters\\In.CL2", 0, ClxSpriteList { in.data() });
+	hd::RegisterSpriteList("Monsters\\Out.CL2", 0, ClxSpriteList { outside.data() });
+	hd::RegisterSpriteList("Objects\\Flame.CL2", 0, ClxSpriteList { flame.data() });
+	ClxDraw(out, { 20, 40 }, ClxSpriteList { in.data() }[0]);
+	ClxDraw(out, { 52, 40 }, ClxSpriteList { outside.data() }[0]);
+	ClxDraw(out, { 44, 40 }, ClxSpriteList { flame.data() }[0]);
+	hd::RequestDump(name);
+	hd::Present(nullptr, pal);
+
+	SDL_Surface *frame = ReadPng((dump / ("hd-" + name + ".png")).string().c_str());
+	SDL_Surface *argb = frame != nullptr ? SDL_ConvertSurfaceFormat(frame, SDL_PIXELFORMAT_ARGB8888, 0) : nullptr;
+	if (frame != nullptr) SDL_FreeSurface(frame);
+	hd::SetDynamicLights(nullptr, 0);
+	hd::SetDynamicLightRegion(nullptr, 0, 0);
+	hd::SetDungeonLightGrid(nullptr, 0, 0);
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+	return argb;
+}
+
+bool SameColor(SDL_Color a, SDL_Color b)
+{
+	return a.r == b.r && a.g == b.g && a.b == b.b;
+}
+
+TEST(HdTest, TheDynamicLightsLightOnlyTheSquaresOfTheirRegion)
+{
+	// (a lit town: its dark inside's squares are lit by its fires and candles, the street around it stays in daylight)
+	constexpr Point InPx { 42, 77 }, OutPx { 106, 77 }, FlamePx { 90, 77 };
+	SDL_Surface *graded = DrawRegionScene("region_graded", false, nullptr); // no lights: graded by the game's light
+	SDL_Surface *dungeon = DrawRegionScene("region_dungeon", true, nullptr);
+	std::vector<uint8_t> inside(24 * 24, 0);
+	inside[11 * 24 + 10] = 1; // square 10, 11
+	SDL_Surface *room = DrawRegionScene("region_room", true, &inside);
+	std::vector<uint8_t> everywhere(24 * 24, 1);
+	SDL_Surface *all = DrawRegionScene("region_all", true, &everywhere);
+	std::vector<uint8_t> none(24 * 24, 0);
+	SDL_Surface *closed = DrawRegionScene("region_closed", true, &none);
+	ASSERT_NE(graded, nullptr);
+	ASSERT_NE(dungeon, nullptr);
+	ASSERT_NE(room, nullptr);
+	ASSERT_NE(all, nullptr);
+	ASSERT_NE(closed, nullptr);
+
+	EXPECT_FALSE(SameColor(At(dungeon, InPx.x, InPx.y), At(graded, InPx.x, InPx.y))) << "the lights light a monster";
+	EXPECT_TRUE(SameColor(At(room, InPx.x, InPx.y), At(dungeon, InPx.x, InPx.y))) << "on a square of the region, as in a dungeon";
+	EXPECT_TRUE(SameColor(At(room, OutPx.x, OutPx.y), At(graded, OutPx.x, OutPx.y))) << "off it, graded as without lights";
+	EXPECT_TRUE(SameColor(At(all, OutPx.x, OutPx.y), At(dungeon, OutPx.x, OutPx.y)));
+	EXPECT_FALSE(SameColor(At(dungeon, FlamePx.x, FlamePx.y), At(graded, FlamePx.x, FlamePx.y))) << "a dungeon lights what it draws unlit";
+	EXPECT_TRUE(SameColor(At(all, FlamePx.x, FlamePx.y), At(graded, FlamePx.x, FlamePx.y))) << "a region never lights a flame drawn unlit";
+	for (const Point p : { InPx, OutPx, FlamePx })
+		EXPECT_TRUE(SameColor(At(closed, p.x, p.y), At(graded, p.x, p.y))) << "an empty region: nothing is lit " << p;
+
+	for (SDL_Surface *s : { graded, dungeon, room, all, closed })
+		SDL_FreeSurface(s);
+}
+
 TEST(HdTest, LooksComposedInTheBackgroundStopAtShutdown)
 {
 	// a monster spawned during play: thousands of frames composed ahead on the look worker's threads (engine-pin-1209: 11.7k still to do

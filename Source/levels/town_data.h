@@ -167,6 +167,8 @@ struct TownLight {
 	TownLightFlicker flicker = TownLightFlicker::None;
 	/** quest_id: the light is lit only once this quest is done (evaluated when the town is built, as questPieces); none: always */
 	std::optional<int8_t> quest;
+	/** the colour of its light in the HD layer's dynamic lights (sRGB, TownHdLight); none: by its flicker (firelight, candlelight, white) */
+	std::optional<std::array<uint8_t, 3>> color;
 };
 
 /**

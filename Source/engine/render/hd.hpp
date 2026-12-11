@@ -958,7 +958,10 @@ constexpr int SpriteFootRow(int bottomRow)
  */
 int LightFootRowAt(int x, int y);
 
-/** Records the current frame's isometric camera mapping (DrawGame): ``firstTile`` at screen ``offset``, ``isTown`` disables dungeon shading. */
+/**
+ * Records the current frame's isometric camera mapping (DrawGame): ``firstTile`` at screen ``offset``. ``isTown``: a town in daylight, which
+ * the dynamic lights never light (a town lit as a dungeon, with a lit inside, passes false and its lit squares: SetDynamicLightRegion).
+ */
 void SetViewTransform(Point firstTile, Displacement offset, bool isTown, uint32_t frameTick);
 
 /** Uploads the dungeon's light-blocking tile grid (width x height, non-zero = blocks light) for Tier 2 2D DDA occlusion. */
@@ -969,6 +972,15 @@ void SetDungeonLightGrid(const uint8_t *dLightGrid, int width, int height);
 
 /** Uploads the active dynamic colored lights for the current frame. */
 void SetDynamicLights(const DynamicLight *lights, size_t count);
+
+/**
+ * The squares the dynamic lights light this frame (width x height, as SetDungeonLightGrid; non-zero = lit by them), or nullptr: every square
+ * (a dungeon). A town in daylight with a lit inside (a tavern lit by its fire and candles) passes the inside's squares while the local view
+ * has its roof off: the HD art standing on them (pillars by their own square, figures and objects by the square they stand on, floor pixels
+ * by their own) is lit through its normal maps as in a dungeon, and what the game draws unlit there other than a figure (a fire's flames)
+ * stays as drawn; elsewhere the art is graded by the game's light as before.
+ */
+void SetDynamicLightRegion(const uint8_t *squares, int width, int height);
 
 /**
  * While it lives, the next tracked HD sprite draw records itself as a Tier 1 projected ground-shadow caster

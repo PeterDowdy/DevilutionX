@@ -22,6 +22,10 @@
 
 namespace devilution {
 
+namespace hd {
+struct DynamicLight;
+} // namespace hd
+
 /**
  * @brief Check if hive can be opened by dropping rune bomb on a tile
  * @param position The position of the tile
@@ -96,6 +100,25 @@ void InitTownLighting(lvl_entry lvldir);
 void ProcessTownLighting();
 /** @brief The light level a TownLight shows at game tick ``tick`` (radius, intensity) after its flicker; light ``index`` of town ``townId``. */
 std::pair<uint8_t, uint8_t> TownLightAt(const TownLight &light, uint8_t townId, size_t index, uint32_t tick);
+/** @brief A lit town's light as it shows now (LitTownLights). */
+struct LitTownLight {
+	const TownLight *light;
+	/** its index in TownConfig::lights */
+	size_t index;
+	/** its light (Lights) */
+	int lightId;
+	/** its intensity after the flicker (TownLightAt) */
+	uint8_t intensity;
+};
+/** @brief The current town's lights that are lit (none in a town without ambient light, IsTownLit). */
+std::vector<LitTownLight> LitTownLights();
+/**
+ * @brief The HD layer's dynamic light of a town's light ``index`` showing ``intensity`` now (its flicker, TownLightAt): on its square, as wide
+ * as its game light reaches (radius + 1), as bright as its intensity, in its `color` or, without one, by its flicker the colour of a dungeon's
+ * torches (fire), of candlelight (candle) or white; the flicker's steps move it by half as much as the game light, under the layer's own
+ * smooth flicker. The light lights the HD art on the squares SetDynamicLightRegion gives the layer (TownDynamicLightRegion).
+ */
+hd::DynamicLight TownHdLight(const TownLight &light, size_t index, uint8_t intensity);
 /** @brief A decoration of the current town with its sprites (none in headless mode or when the file is missing). */
 struct LoadedTownDecoration {
 	TownDecoration config;
@@ -149,5 +172,12 @@ TownRoofStage TownRoofStageAt(Point position);
 bool IsHiddenByTownRoof(Point position);
 /** @brief The light of a square where no light reaches: its interior's ambient, else ``outside``. */
 uint8_t TownInteriorAmbientAt(Point position, uint8_t outside);
+/**
+ * @brief The squares of a lit town (IsTownLit) the HD layer's dynamic lights light in the local view (hd::SetDynamicLightRegion), into
+ * ``squares`` (MAXDUNX x MAXDUNY, row y at y * MAXDUNX; 1 = lit by them): every square of a town with an ambient light of its own; in a town in
+ * daylight, the squares of a dark inside (TownInterior::ambientLight) while its roof is off (TownRoofStage::Open). False when there are none
+ * (a town in daylight with its roofs on, or not a lit town): the dynamic lights then light nothing.
+ */
+bool TownDynamicLightRegion(uint8_t *squares);
 
 } // namespace devilution

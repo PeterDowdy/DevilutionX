@@ -1510,9 +1510,15 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 {
 	static uint32_t frameTick = 0;
 	++frameTick;
-	const bool isTown = leveltype == DTYPE_TOWN;
-	hd::SetViewTransform(firstTile, offset, isTown, frameTick);
-	if (!hd::Enabled() || isTown) {
+	// A town in daylight has no dynamic lights; a lit town's (IsTownLit) light the squares it gives (TownDynamicLightRegion: a dark inside
+	// while the local view has its roof off), the rest stays in daylight
+	const bool litTown = leveltype == DTYPE_TOWN && IsTownLit();
+	const bool daylight = leveltype == DTYPE_TOWN && !litTown;
+	hd::SetViewTransform(firstTile, offset, daylight, frameTick);
+	static std::array<uint8_t, MAXDUNX * MAXDUNY> regionBuf;
+	const bool anyLitSquare = litTown && hd::Enabled() && TownDynamicLightRegion(regionBuf.data());
+	hd::SetDynamicLightRegion(litTown ? regionBuf.data() : nullptr, MAXDUNX, MAXDUNY);
+	if (!hd::Enabled() || daylight || (litTown && !anyLitSquare)) {
 		hd::SetDynamicLights(nullptr, 0);
 		return;
 	}
@@ -1572,7 +1578,7 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 		dl.intensity = 1.18f;
 		dl.flags = hd::LightFlagWallShadow | hd::LightFlagSpriteShadow | hd::LightFlagFlicker;
 		dl.id = 0x1000U + player.getId();
-		dynLights.push_back(dl);
+		if (!litTown) dynLights.push_back(dl); // (in a lit town the room's own lights light it: no hero carries a lantern indoors)
 
 		// A hero casting a spell: its cast is a light of its spell's colour, ramping up and down with the animation
 		hd::CastKind castKind = hd::CastKind::Magic;
@@ -1611,6 +1617,15 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 		}
 		dl.flags = hd::LightFlagWallShadow | hd::LightFlagSpriteShadow | hd::LightFlagFlicker | hd::LightFlagStatic;
 		dl.id = 0x2000U + static_cast<uint32_t>(oi);
+		dynLights.push_back(dl);
+	}
+
+	// 2b. A lit town's own lights (its fires and candles: TownConfig::lights)
+	for (const LitTownLight &lit : LitTownLights()) {
+		if (lit.lightId < 0 || lit.lightId >= MAXLIGHTS) continue;
+		claimed[lit.lightId] = true;
+		hd::DynamicLight dl = TownHdLight(*lit.light, lit.index, lit.intensity);
+		nudgeOutOfWall(lit.light->position, dl.wx, dl.wy);
 		dynLights.push_back(dl);
 	}
 

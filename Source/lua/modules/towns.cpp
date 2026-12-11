@@ -145,6 +145,10 @@ std::optional<TownLight> ParseTownLight(const sol::table &t)
 	} else if (sol::optional<int> id = t["quest"]) {
 		light.quest = static_cast<int8_t>(*id);
 	}
+	if (sol::optional<sol::table> color = t["color"]) {
+		const auto channel = [&](int i) { return static_cast<uint8_t>(std::clamp((*color)[i].get_or(255), 0, 255)); };
+		light.color = std::array<uint8_t, 3> { channel(1), channel(2), channel(3) };
+	}
 	return light;
 }
 
@@ -721,8 +725,9 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "Optional ambient: 0 (fully lit) .. 15 (dark): the town is lit as a dungeon level, its light where no light reaches this.\n"
 	    "  Without it the town is drawn fully lit (as Tristram) and lights are unused.\n"
 	    "Optional tint: { r, g, b }, the colour of the town's light (firelight), given to its squares as they get darker.\n"
-	    "Optional lights: array of { x, y, radius, intensity?, flicker?, quest? }: radius 1..15 (the hero's is 10), intensity 1..15\n"
-	    "  (15, the default: full light on its square), flicker \"none\", \"candle\" or \"fire\", quest: lit once that quest is done.\n"
+	    "Optional lights: array of { x, y, radius, intensity?, flicker?, quest?, color? }: radius 1..15 (the hero's is 10), intensity\n"
+	    "  1..15 (15, the default: full light on its square), flicker \"none\", \"candle\" or \"fire\", quest: lit once that quest is\n"
+	    "  done, color = { r, g, b }: its colour in the HD lights (default: by its flicker, firelight, candlelight or white).\n"
 	    "Optional decorations: array of { x, y, sprite, width, delay?, offsetX?, offsetY?, lit?, patron? }: an animated CL2 (sprite =\n"
 	    "  its path without .cl2, width = its frames' width) drawn on square x, y after its pillar, a frame every delay game ticks (2),\n"
 	    "  offset from the pillar's bottom-left; lit = drawn through the square's light (default: fully lit, as a flame);\n"
