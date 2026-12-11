@@ -669,6 +669,13 @@ const std::vector<LoadedTownDecoration> &GetTownDecorations()
 	return TownDecorations;
 }
 
+bool TownPatronShown(HeroClass heroClass)
+{
+	return std::none_of(Players.begin(), Players.end(), [heroClass](const Player &player) {
+		return player.plractive && player._pClass == heroClass;
+	});
+}
+
 ClxSprite TownDecorationFrame(const LoadedTownDecoration &decoration)
 {
 	const ClxSpriteList list = *decoration.sprites;

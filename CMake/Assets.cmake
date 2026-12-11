@@ -162,6 +162,9 @@ set(devilutionx_assets
   levels/risingsun/automap.dun
   levels/risingsun/firetown.cl2
   levels/risingsun/kitchen.cl2
+  levels/risingsun/patrons/rogue.cl2
+  levels/risingsun/patrons/sorcerer.cl2
+  levels/risingsun/patrons/warrior.cl2
   levels/risingsun/tavern_add.cel
   levels/risingsun/tavern_add.min
   levels/risingsun/tavern_add.sol

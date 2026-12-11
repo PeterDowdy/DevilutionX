@@ -1002,6 +1002,8 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 		for (const LoadedTownDecoration &decoration : GetTownDecorations()) {
 			if (decoration.config.position != tilePosition || !decoration.sprites)
 				continue;
+			if (decoration.config.patron && !TownPatronShown(*decoration.config.patron))
+				continue; // a tavern's patron sits only while nobody in the game plays its class
 			const ClxSprite sprite = TownDecorationFrame(decoration);
 			const Point position = targetBufferPosition + decoration.config.offset;
 			if (decoration.config.lit)

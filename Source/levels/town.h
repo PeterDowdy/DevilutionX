@@ -103,6 +103,11 @@ struct LoadedTownDecoration {
 };
 /** @brief The current town's decorations (scrollrt DrawDungeon draws those on a square after its pillar). */
 const std::vector<LoadedTownDecoration> &GetTownDecorations();
+/**
+ * @brief Whether a patron of class ``heroClass`` (TownDecoration::patron) is drawn: while no active player (Players[i].plractive) plays that
+ * class. Read at draw time from this client's Players, so a patron leaves as a hero of its class joins and comes back when it leaves.
+ */
+bool TownPatronShown(HeroClass heroClass);
 /** @brief The frame a decoration shows now (its frames one after the other, each `delay` game ticks). */
 ClxSprite TownDecorationFrame(const LoadedTownDecoration &decoration);
 /** @brief Lets go of the decorations' sprites (FreeGameMem). */

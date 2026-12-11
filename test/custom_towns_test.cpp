@@ -5,6 +5,7 @@
  * portals' towns, and a save / load round trip (an old save loads in Tristram; a hero saved in another town comes back there),
  * interiors (a building inside a town under a per-viewer roof), and the example mod (mods/risingsun): the Rising Sun in Tristram.
  */
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -40,6 +41,7 @@
 #include "menu.h"
 #include "minitext.h"
 #include "msg.h"
+#include "multi.h"
 #include "options.h"
 #include "pfile.h"
 #include "player.h"
@@ -452,7 +454,7 @@ TEST_F(CustomTownSaves, RisingSunLightsItsInsideAndTristramStaysFullyLit)
 		fires += light.flicker == TownLightFlicker::Fire ? 1 : 0;
 	}
 	EXPECT_EQ(fires, 2) << "the hall's fireplace and the kitchen hearth";
-	ASSERT_EQ(tristram.decorations.size(), 2U);
+	ASSERT_EQ(tristram.decorations.size(), 5U) << "the flames, the kitchen hearth and three patrons";
 	EXPECT_EQ(tristram.decorations[0].position, Point(54, 57)) << "the flames, on the fire's square";
 	EXPECT_EQ(tristram.decorations[0].spritePath, "levels\\risingsun\\firetown") << "the flames in town.pal's colours";
 	EXPECT_EQ(tristram.decorations[0].width, 96);
@@ -464,6 +466,23 @@ TEST_F(CustomTownSaves, RisingSunLightsItsInsideAndTristramStaysFullyLit)
 	EXPECT_EQ(tristram.decorations[1].width, 64);
 	EXPECT_EQ(tristram.decorations[1].offset, Displacement(0, 0));
 	EXPECT_FALSE(tristram.decorations[1].lit);
+	EXPECT_FALSE(tristram.decorations[0].patron.has_value());
+	// the patrons: one of each Diablo class on a table's far bench, each square a table's (solid: no hero stands in a patron)
+	const std::array<std::pair<HeroClass, Point>, 3> seats { { { HeroClass::Warrior, { 52, 59 } }, { HeroClass::Rogue, { 55, 60 } }, { HeroClass::Sorcerer, { 52, 60 } } } };
+	for (size_t i = 0; i < seats.size(); i++) {
+		const TownDecoration &patron = tristram.decorations[i + 2];
+		EXPECT_EQ(patron.patron, std::optional<HeroClass>(seats[i].first));
+		EXPECT_EQ(patron.position, seats[i].second);
+		EXPECT_TRUE(inside.Contains(patron.position)) << "a patron sits inside the tavern";
+		EXPECT_EQ(patron.width, 96);
+		EXPECT_EQ(patron.offset, Displacement(-16, 0));
+		EXPECT_TRUE(patron.lit) << "lit by the room";
+		std::string rel = patron.spritePath;
+		std::replace(rel.begin(), rel.end(), '\\', '/');
+		EXPECT_EQ(rel.rfind("levels/risingsun/patrons/", 0), 0U) << rel;
+		std::ifstream cl2(DEVILUTIONX_RISINGSUN_DIR "/" + rel + ".cl2", std::ios::binary);
+		EXPECT_TRUE(cl2.good()) << rel << ".cl2 is built into the game (CMake/Assets.cmake)";
+	}
 }
 #endif
 
@@ -493,6 +512,60 @@ TEST_F(CustomTownSaves, BadLightsAreLeftOut)
 	ASSERT_EQ(town.decorations.size(), 1U) << "a decoration needs its width";
 	EXPECT_TRUE(town.decorations[0].lit);
 	EXPECT_EQ(town.decorations[0].delay, 2);
+}
+
+TEST_F(CustomTownSaves, PatronDecorationsNameAHeroClass)
+{
+	sol::environment sandbox = CreateLuaSandbox();
+	const sol::protected_function_result result = GetLuaState().safe_script(R"(
+		local towns = require("devilutionx.towns")
+		towns.register({ townId = 3, ambient = 9, decorations = {
+			{ x = 40, y = 40, sprite = "pa", width = 96, lit = true, patron = "warrior" },
+			{ x = 41, y = 40, sprite = "pb", width = 96, lit = true, patron = "sorcerer" },
+			{ x = 42, y = 40, sprite = "pc", width = 96, patron = "jester" },
+			{ x = 43, y = 40, sprite = "pd", width = 96 },
+		} })
+	)",
+	    sandbox);
+	ASSERT_TRUE(result.valid());
+	const TownConfig &town = GetTownRegistry().GetTown(3);
+	ASSERT_EQ(town.decorations.size(), 3U) << "a patron that is not a hero class is left out";
+	EXPECT_EQ(town.decorations[0].patron, std::optional<HeroClass>(HeroClass::Warrior));
+	EXPECT_EQ(town.decorations[1].patron, std::optional<HeroClass>(HeroClass::Sorcerer));
+	EXPECT_FALSE(town.decorations[2].patron.has_value()) << "a decoration without patron is always drawn";
+}
+
+TEST(CustomTownPatrons, ShownWhileNoActivePlayerPlaysTheClass)
+{
+	Players.clear();
+	Players.resize(MAX_PLRS);
+	for (Player &player : Players)
+		player.plractive = false;
+	EXPECT_TRUE(TownPatronShown(HeroClass::Warrior)) << "nobody in the game";
+	// single player, a sorcerer: the warrior and the rogue sit, the sorcerer's seat is empty
+	Players[0].plractive = true;
+	Players[0]._pClass = HeroClass::Sorcerer;
+	EXPECT_TRUE(TownPatronShown(HeroClass::Warrior));
+	EXPECT_TRUE(TownPatronShown(HeroClass::Rogue));
+	EXPECT_FALSE(TownPatronShown(HeroClass::Sorcerer));
+	// a slot that is not in the game doesn't count, whatever class it last held
+	Players[5]._pClass = HeroClass::Rogue;
+	EXPECT_TRUE(TownPatronShown(HeroClass::Rogue));
+	// a rogue joins (wherever she is: in town or in the dungeon), then leaves
+	Players[5].plractive = true;
+	EXPECT_FALSE(TownPatronShown(HeroClass::Rogue));
+	Players[5].plractive = false;
+	EXPECT_TRUE(TownPatronShown(HeroClass::Rogue));
+	// all three classes in the game: the tables are empty
+	Players[1].plractive = true;
+	Players[1]._pClass = HeroClass::Warrior;
+	Players[2].plractive = true;
+	Players[2]._pClass = HeroClass::Rogue;
+	EXPECT_FALSE(TownPatronShown(HeroClass::Warrior));
+	EXPECT_FALSE(TownPatronShown(HeroClass::Rogue));
+	EXPECT_FALSE(TownPatronShown(HeroClass::Sorcerer));
+	Players.clear();
+	Players.resize(1);
 }
 
 TEST_F(CustomTownSaves, LitTownIsLitAndTristramStaysFullyLit)
