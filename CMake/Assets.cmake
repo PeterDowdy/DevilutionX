@@ -183,6 +183,7 @@ set(devilutionx_assets
   plrgfx/warrior/whu/whufm.trn
   plrgfx/warrior/whu/whulm.trn
   plrgfx/warrior/whu/whuqm.trn
+  sfx/towners/garda01.wav
   towners/garda/garda.cel
   towners/townwmn1/wmnw.cl2
   towners/twnf/twnflean.cel

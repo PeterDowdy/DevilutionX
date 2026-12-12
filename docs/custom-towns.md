@@ -9,7 +9,8 @@ Tristram as an interior (see "A building inside a town"
 below): a small, candle-lit hall from the street door to a large fireplace, with two tables of four by the fire (a 2-square aisle
 between them; eight seats), and a wing with Ogden's short bar (Ogden leans on its end) and, past a half-wall, Garda's kitchen: her stew pot
 steaming on the hearth, a dresser, a work table and a ladder (only drawn for now: the loft above is not built). Garda (role `cook`, Ogden's
-wife) stands at her pot; Gillian (`barmaid`) walks a round of the room (`walk`, below). A trophy wall on the hall's west wall (and one plaque by the fire) shows a boss's trophy once its quest is done (`questPieces`: the Butcher's Cleaver, King
+wife) stands at her pot and speaks her line aloud (`TEXT_GARDA1` names `GardaMenu`, a row that `effects.tsv` adds after the 1997 sounds,
+playing `assets/sfx/towners/garda01.wav`; her voice is AI-generated, Qwen3-TTS, and the credits say so); Gillian (`barmaid`) walks a round of the room (`walk`, below). A trophy wall on the hall's west wall (and one plaque by the fire) shows a boss's trophy once its quest is done (`questPieces`: the Butcher's Cleaver, King
 Leoric's sword and crown, the Warlord of Blood's blade, Lazarus' staff, Diablo's horn). Its roof fades away for a player whose hero
 walks in. It uses this page's API as a mod would and registers no town of its own; the rest of this page describes towns of their own
 all the same. It is not a mod: it is run on every (re)load of the mods, before them (`LuaReloadActiveMods`), and cannot be switched

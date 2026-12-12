@@ -711,7 +711,7 @@ void TalkToGirl(Player &player, Towner &girl)
 	}
 }
 
-/** Garda, at her pot (no store, no quest): one of her lines, as the wounded townsman speaks (text only: she has no voice yet). */
+/** Garda, at her pot (no store, no quest): one of her lines, as the wounded townsman speaks (voiced through effects.tsv by name, e.g. GardaMenu). */
 void TalkToCook(Player & /*player*/, Towner &cook)
 {
 	if (cook.gossip == TEXT_NONE)

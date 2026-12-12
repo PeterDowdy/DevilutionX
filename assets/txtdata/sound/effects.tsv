@@ -813,3 +813,4 @@ AccessibilityDoor	Misc	sfx\items\titlemov.wav
 AccessibilityStairs	Misc	sfx\items\titlemov.wav
 AccessibilityMonster	Misc	sfx\items\titlemov.wav
 AccessibilityInteract	Misc	sfx\items\titlemov.wav
+GardaMenu	Stream	sfx\towners\garda01.wav
