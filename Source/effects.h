@@ -17,7 +17,7 @@
 namespace devilution {
 
 struct TSFX {
-	uint8_t bFlags;
+	uint8_t bFlags = 0;
 	std::string pszName;
 	std::unique_ptr<TSnd> pSnd;
 };
@@ -34,6 +34,11 @@ void sound_update();
 void effects_cleanup_sfx(bool fullUnload = true);
 void sound_init();
 void ui_sound_init();
+/**
+ * @brief Loads effects.tsv unless it is loaded: its IDs, including those added after SfxID::LAST, which ParseSfxId
+ * resolves from then on. Call it before loading data that names sound effects (textdat.tsv).
+ */
+void EnsureEffectsDataLoaded();
 void effects_play_sound(SfxID);
 int GetSFXLength(SfxID nSFX);
 

@@ -901,6 +901,7 @@ add_devilutionx_object_library(libdevilutionx_parse_sfx_id
 target_link_dependencies(libdevilutionx_parse_sfx_id PUBLIC
   magic_enum::magic_enum
   tl
+  unordered_dense::unordered_dense
 )
 
 add_devilutionx_object_library(libdevilutionx_textdat
@@ -948,8 +949,10 @@ if(NOSOUND)
     tl
     unordered_dense::unordered_dense
     libdevilutionx_options
+    libdevilutionx_parse_sfx_id
     libdevilutionx_random
     libdevilutionx_sdl2_to_1_2_backports
+    libdevilutionx_txtdata
   )
 else()
   add_devilutionx_object_library(libdevilutionx_sound
@@ -975,8 +978,10 @@ else()
     tl
     unordered_dense::unordered_dense
     libdevilutionx_options
+    libdevilutionx_parse_sfx_id
     libdevilutionx_random
     libdevilutionx_sdl2_to_1_2_backports
+    libdevilutionx_txtdata
     PRIVATE
     libdevilutionx_game_mode
   )

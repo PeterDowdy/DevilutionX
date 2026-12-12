@@ -272,6 +272,7 @@ void LuaReloadActiveMods()
 		ui_sound_init();
 
 	// Reload game data (this can probably be done later in the process to avoid having to reload it)
+	EnsureEffectsDataLoaded(); // before textdat.tsv, which may name the sound effects a mod adds
 	LoadTextData();
 	LoadPlayerDataFiles();
 	LoadSpellData();

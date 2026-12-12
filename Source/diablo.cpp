@@ -40,6 +40,7 @@
 #include "diablo_msg.hpp"
 #include "discord/discord.h"
 #include "doom.h"
+#include "effects.h"
 #include "encrypt.h"
 #include "engine/backbuffer_state.hpp"
 #include "engine/clx_sprite.hpp"
@@ -2839,6 +2840,8 @@ int DiabloMain(int argc, char **argv)
 	// Finally load game data
 	LoadGameArchives();
 
+	// textdat.tsv may name sound effects that effects.tsv adds after SfxID::LAST
+	EnsureEffectsDataLoaded();
 	LoadTextData();
 
 	// Load dynamic data before we go into the menu as we need to initialise player characters in memory pretty early.
