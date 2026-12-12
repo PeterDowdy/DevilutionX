@@ -67,7 +67,8 @@ uint32_t CalculateTextSpeed(SfxID nSFX)
 	const auto numLines = static_cast<uint32_t>(TextLines.size());
 
 #ifndef NOSOUND
-	uint32_t sfxFrames = GetSFXLength(nSFX);
+	// a line with no voice (SfxID::None in textdat.tsv) scrolls as it does with sound disabled
+	uint32_t sfxFrames = nSFX != SfxID::None ? GetSFXLength(nSFX) : numLines * 3000;
 #else
 	// Sound is disabled -- estimate length from the number of lines.
 	uint32_t sfxFrames = numLines * 3000;
@@ -169,7 +170,8 @@ void InitQTextMsg(_speech_id m)
 		qtextSpd = CalculateTextSpeed(sfxnr);
 		ScrollStart = GetMillisecondsSinceStartup();
 	}
-	PlaySFX(sfxnr);
+	if (sfxnr != SfxID::None)
+		PlaySFX(sfxnr);
 }
 
 void DrawQTextBack(const Surface &out)

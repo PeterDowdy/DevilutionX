@@ -11,6 +11,7 @@
 
 #include <magic_enum/magic_enum.hpp>
 
+#include "appfat.h"
 #include "data/file.hpp"
 #include "data/iterators.hpp"
 #include "data/record_reader.hpp"
@@ -21,7 +22,9 @@
 #include "game_mode.hpp"
 #include "options.h"
 #include "player.h"
+#include "utils/format.hpp"
 #include "utils/is_of.hpp"
+#include "utils/language.h"
 
 namespace devilution {
 
@@ -144,12 +147,20 @@ void LoadEffectsData()
 	DataFile dataFile = DataFile::loadOrDie(filename);
 	dataFile.skipHeaderOrDie(filename);
 
+	ClearAdditionalSfxIds();
 	sgSFX.clear();
-	sgSFX.reserve(dataFile.numRecords());
+	sgSFX.resize(NumSfxIds()); // the SfxID slots; rows with other IDs are added after SfxID::LAST
 	for (DataFileRecord record : dataFile) {
 		RecordReader reader { record, filename };
-		TSFX &item = sgSFX.emplace_back();
-		reader.advance(); // Skip the first column (effect ID).
+		std::string id;
+		reader.readString("id", id);
+		const std::expected<SfxID, std::string> sfxId = RegisterSfxId(id);
+		if (!sfxId.has_value()) {
+			DisplayFatalErrorAndExit(_("Loading Sound Effects Failed"), FormatRuntime("{}: {}", id, sfxId.error()));
+		}
+		const auto index = static_cast<size_t>(*sfxId);
+		if (index >= sgSFX.size()) sgSFX.resize(index + 1);
+		TSFX &item = sgSFX[index];
 		reader.readEnumList("flags", item.bFlags, ParseSfxFlag);
 		reader.readString("path", item.pszName);
 	}
@@ -162,7 +173,7 @@ void PrivSoundInit(uint8_t bLoadMask)
 		return;
 	}
 
-	if (sgSFX.empty()) LoadEffectsData();
+	EnsureEffectsDataLoaded();
 
 	for (auto &sfx : sgSFX) {
 		if (sfx.bFlags == 0 || sfx.pSnd != nullptr) {
@@ -306,6 +317,11 @@ void sound_init()
 void ui_sound_init()
 {
 	PrivSoundInit(sfx_UI);
+}
+
+void EnsureEffectsDataLoaded()
+{
+	if (sgSFX.empty()) LoadEffectsData();
 }
 
 void effects_play_sound(SfxID id)
