@@ -1249,8 +1249,6 @@ void SmithReturnItem()
 			const size_t maxPremium = gbIsHellfire ? NumSmithItemsHf : NumSmithItems;
 			if (PremiumItems.size() < maxPremium)
 				PremiumItems.push_back(returnedItem);
-			else if (!PremiumItems.empty())
-				PremiumItems.back() = returnedItem;
 		}
 	} else {
 		const size_t maxBasic = gbIsHellfire ? NumSmithBasicItemsHf : NumSmithBasicItems;
