@@ -942,23 +942,23 @@ bool TownDynamicLightRegion(uint8_t *squares)
 	for (int y = 0; y < MAXDUNY; y++) {
 		for (int x = 0; x < MAXDUNX; x++) {
 			const TownInterior *interior = GetTownInterior(TownInteriorAt({ x, y }));
-			bool lit = townIsDark;
+			uint8_t mode = townIsDark ? 1 : 0;
 			if (interior != nullptr)
-				lit = (townIsDark || interior->ambientLight.has_value()) && TownRoofStageAt({ x, y }) == TownRoofStage::Open;
-			if (!lit) {
+				mode = ((townIsDark || interior->ambientLight.has_value()) && TownRoofStageAt({ x, y }) == TownRoofStage::Open) ? 1 : 0;
+			if (mode == 0) {
 				for (const TownInterior &in : Interiors) {
 					for (const TownRect &r : in.exteriorLightSquares) {
 						if (r.Contains({ x, y })) {
-							lit = true;
+							mode = 2; // daylight exterior: additive dynamic light over full daylight (no dark ambient step)
 							break;
 						}
 					}
-					if (lit)
+					if (mode != 0)
 						break;
 				}
 			}
-			squares[static_cast<size_t>(y) * MAXDUNX + x] = lit ? 1 : 0;
-			any = any || lit;
+			squares[static_cast<size_t>(y) * MAXDUNX + x] = mode;
+			any = any || mode != 0;
 		}
 	}
 	return any;

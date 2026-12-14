@@ -4664,7 +4664,7 @@ inline DecodedNormal DecodeNormalFast(uint8_t r, uint8_t g, uint8_t b, const Col
 }
 
 bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, int y, SDL_Color c, uint32_t *dst, int outW, const uint32_t *under,
-    float floorFactor, int footRow, const SDL_Color *live, OutlineCache *outlineCache)
+    float floorFactor, int footRow, const SDL_Color *live, OutlineCache *outlineCache, bool daylightAdditive = false)
 {
 	const int n = Scale;
 	const int sx = x - p.left;
@@ -4772,11 +4772,11 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 	}
 
 	// Use dLight strictly as the dark-edge fog-of-war envelope (dLight >= 11.5..15) so interior lit tiles are not double-darkened.
-	const float fogMask = std::clamp((15.0f - dLightVal) * (1.0f / 3.5f), 0.0f, 1.0f);
+	const float fogMask = daylightAdditive ? 1.0f : std::clamp((15.0f - dLightVal) * (1.0f / 3.5f), 0.0f, 1.0f);
 	// (the glow is non-directional: it adds to the ambient, which no normal turns away)
-	const float ambR = (img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->r : 0.0f);
-	const float ambG = (img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->g : 0.0f);
-	const float ambB = (img.figure ? 0.44f : 0.32f) * fogMask + (glow != nullptr ? glow->b : 0.0f);
+	const float ambR = daylightAdditive ? 1.0f : ((img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->r : 0.0f));
+	const float ambG = daylightAdditive ? 1.0f : ((img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->g : 0.0f));
+	const float ambB = daylightAdditive ? 1.0f : ((img.figure ? 0.44f : 0.32f) * fogMask + (glow != nullptr ? glow->b : 0.0f));
 
 	constexpr float Vx = 0.6123724f;
 	constexpr float Vy = 0.6123724f;
@@ -4815,7 +4815,7 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			if (d2 >= r2) continue;
 			const float u = 1.0f - d2 / r2;
 			const float atten = (u * u) / (1.0f + 0.35f * d2);
-			const float baseWeight = L.intensity * atten * fogMask;
+			const float baseWeight = L.intensity * atten * fogMask * (daylightAdditive ? 0.55f : 1.0f);
 			if (baseWeight <= 0.015f) continue;
 			const float vWall = SampleVisGrid(pl.visGrid, visTx, visTy);
 			const float weight = baseWeight * vWall;
@@ -4934,7 +4934,9 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 
 		auto store4ToneMapped = [&](__m128 vCr, __m128 vCg, __m128 vCb, uint32_t *outPtr) {
 			const __m128 vPeak = _mm_max_ps(vCr, _mm_max_ps(vCg, vCb));
-			const __m128 vTm = _mm_div_ps(v4095, _mm_add_ps(vOne, _mm_mul_ps(v022, vPeak)));
+			const __m128 vTm = daylightAdditive
+			    ? _mm_div_ps(v4095, _mm_add_ps(vOne, _mm_mul_ps(_mm_set1_ps(0.65f), _mm_max_ps(vZero, _mm_sub_ps(vPeak, vOne)))))
+			    : _mm_div_ps(v4095, _mm_add_ps(vOne, _mm_mul_ps(v022, vPeak)));
 			const __m128i vRi = _mm_cvtps_epi32(_mm_min_ps(v4095, _mm_max_ps(vZero, _mm_mul_ps(vCr, vTm))));
 			const __m128i vGi = _mm_cvtps_epi32(_mm_min_ps(v4095, _mm_max_ps(vZero, _mm_mul_ps(vCg, vTm))));
 			const __m128i vBi = _mm_cvtps_epi32(_mm_min_ps(v4095, _mm_max_ps(vZero, _mm_mul_ps(vCb, vTm))));
@@ -5226,7 +5228,9 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 					}
 
 					const float peak = std::max({ cr, cg, cb });
-					const float tm = 4095.0f / (1.0f + 0.22f * peak);
+					const float tm = daylightAdditive
+					    ? 4095.0f / (1.0f + 0.65f * std::max(0.0f, peak - 1.0f))
+					    : 4095.0f / (1.0f + 0.22f * peak);
 					r = luts.linToSrgb[std::clamp(static_cast<int>(cr * tm + 0.5f), 0, 4095)];
 					g = luts.linToSrgb[std::clamp(static_cast<int>(cg * tm + 0.5f), 0, 4095)];
 					b = luts.linToSrgb[std::clamp(static_cast<int>(cb * tm + 0.5f), 0, 4095)];
@@ -5286,11 +5290,11 @@ bool ShouldDynamicLight(const HdImage &img, const PixelProvenance &p, int x, int
  * row ``footRow``, below its middle). Without a region, every square; with one, what the game drew unlit other than a figure (a fire's
  * flames) is never lit.
  */
-bool InDynamicLightRegion(const HdImage &img, const PixelProvenance &p, int x, int y, int footRow)
+uint8_t DynamicLightRegionMode(const HdImage &img, const PixelProvenance &p, int x, int y, int footRow)
 {
 	const DynamicLightSnapshot &dl = *Src.dynLight;
-	if (dl.regionGrid.empty()) return true;
-	if (p.shade == ShadeUnlit && !img.figure) return false; // (a fire's flames, a missile: their own light; a hero drawn fully lit is lit)
+	if (dl.regionGrid.empty()) return 1;
+	if (p.shade == ShadeUnlit && !img.figure) return 0; // (a fire's flames, a missile: their own light; a hero drawn fully lit is lit)
 	float sx = static_cast<float>(x) + 0.5f;
 	float sy = static_cast<float>(y) + 0.5f;
 	if (p.floor == 0) {
@@ -5306,8 +5310,8 @@ bool InDynamicLightRegion(const HdImage &img, const PixelProvenance &p, int x, i
 	const float dy = sy - dl.camCy;
 	const int tx = static_cast<int>(std::floor(dl.camTx + dx * (1.0f / 64.0f) + dy * (1.0f / 32.0f)));
 	const int ty = static_cast<int>(std::floor(dl.camTy - dx * (1.0f / 64.0f) + dy * (1.0f / 32.0f)));
-	if (tx < 0 || ty < 0 || tx >= dl.regionW || ty >= dl.regionH) return false;
-	return dl.regionGrid[static_cast<size_t>(ty) * dl.regionW + tx] != 0;
+	if (tx < 0 || ty < 0 || tx >= dl.regionW || ty >= dl.regionH) return 0;
+	return dl.regionGrid[static_cast<size_t>(ty) * dl.regionW + tx];
 }
 
 /**
@@ -5401,8 +5405,9 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	const auto sampleOne = [&](const HdImage &im, const PixelProvenance &pr, const PixelProvenance *planePtr, const uint8_t *idxPtr,
 	                           int x, int y, uint8_t idxByte, SDL_Color col, Grade &sc, GradeCache &gc, uint32_t *outPtr, int stride,
 	                           const uint32_t *underPtr, FloorCache &fc, OutlineCache &oc, GradedPaletteCache &pc) -> bool {
-		if (ShouldDynamicLight(im, pr, x, y, idxByte) && InDynamicLightRegion(im, pr, x, y, FootRowOf(im, pr, fc))) {
-			if (!SampleBlockDynamicLit(im, pr, x, y, col, outPtr, stride, underPtr, FloorFactorOf(pr, fc), FootRowOf(im, pr, fc), live, &oc)) return false;
+		const uint8_t regionMode = ShouldDynamicLight(im, pr, x, y, idxByte) ? DynamicLightRegionMode(im, pr, x, y, FootRowOf(im, pr, fc)) : 0;
+		if (regionMode != 0) {
+			if (!SampleBlockDynamicLit(im, pr, x, y, col, outPtr, stride, underPtr, FloorFactorOf(pr, fc), FootRowOf(im, pr, fc), live, &oc, regionMode == 2)) return false;
 			CycleBlock(im, pr, x, y, outPtr, stride, live);
 			return true;
 		}

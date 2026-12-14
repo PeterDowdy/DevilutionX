@@ -1270,18 +1270,20 @@ TEST_F(CustomTownSaves, RisingSunsInsideIsLitByItsOwnLightsInHd)
 
 	stand({ 53, 68 }, 1000);
 	ASSERT_FALSE(inside.Contains(MyPlayer->position.tile));
-	EXPECT_TRUE(TownDynamicLightRegion(region.data())) << "from the street, only the open-air forge yard receives dynamic forge firelight";
+	EXPECT_TRUE(TownDynamicLightRegion(region.data())) << "from the street, only the open-air forge yard receives additive daylight forge firelight";
 	for (int y = 0; y < MAXDUNY; y++) {
 		for (int x = 0; x < MAXDUNX; x++)
-			ASSERT_EQ(region[static_cast<size_t>(y) * MAXDUNX + x], inExteriorLight({ x, y }) ? 1 : 0) << Point(x, y);
+			ASSERT_EQ(region[static_cast<size_t>(y) * MAXDUNX + x], inExteriorLight({ x, y }) ? 2 : 0) << Point(x, y);
 	}
 
 	stand({ 53, 62 }, 2000);
 	ASSERT_TRUE(inside.Contains(MyPlayer->position.tile));
 	ASSERT_TRUE(TownDynamicLightRegion(region.data()));
 	for (int y = 0; y < MAXDUNY; y++) {
-		for (int x = 0; x < MAXDUNX; x++)
-			ASSERT_EQ(region[static_cast<size_t>(y) * MAXDUNX + x], (inside.Contains({ x, y }) || inExteriorLight({ x, y })) ? 1 : 0) << Point(x, y);
+		for (int x = 0; x < MAXDUNX; x++) {
+			const uint8_t expected = inside.Contains({ x, y }) ? 1 : (inExteriorLight({ x, y }) ? 2 : 0);
+			ASSERT_EQ(region[static_cast<size_t>(y) * MAXDUNX + x], expected) << Point(x, y);
+		}
 	}
 
 	// its lights: each on a square of the inside, the fires flickering in firelight

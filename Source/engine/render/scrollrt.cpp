@@ -1064,8 +1064,15 @@ void DrawTownShelfItems(const Surface &out)
 		Rectangle dest {};
 		bool drawn = false;
 		if (hd::Enabled()) {
-			char shelfPath[64];
-			std::snprintf(shelfPath, sizeof(shelfPath), "sprite/shelf/c%03d.png", item->_iCurs);
+			char shelfPath[80];
+			shelfPath[0] = '\0';
+			if (item->_itype == ItemType::Sword && entry.category == ShelfCategory::Premium) {
+				std::snprintf(shelfPath, sizeof(shelfPath), "sprite/shelf/c%03d_table.png", item->_iCurs);
+				if (!hd::HasPackImage(shelfPath))
+					shelfPath[0] = '\0';
+			}
+			if (shelfPath[0] == '\0')
+				std::snprintf(shelfPath, sizeof(shelfPath), "sprite/shelf/c%03d.png", item->_iCurs);
 			drawn = hd::DrawShelfSprite(out, shelfPath, anchor, q.lightTableIndex,
 			    LightTables[0].data(), NumLightingLevels, isHovered, outlineColor, dest);
 		}

@@ -138,7 +138,7 @@ towns.addInterior(0, {
     { category = "bow",     squares = { { 66, 60 }, { 67, 60 } }, offsetY = -28 },
     { category = "shield",  squares = { { 69, 60 }, { 70, 60 } }, offsetY = -28 },
     { category = "helm",    squares = { { 68, 62 }, { 69, 62 } }, offsetY = -26 },
-    { category = "premium", squares = { { 71, 57 }, { 71, 58 }, { 71, 59 } }, offsetY = -30 },
+    { category = "premium", squares = { { 71, 57 }, { 71, 58 }, { 71, 59 }, { 71, 60 } }, offsetY = -30 },
   },
   ledgers = {
     { x = 64, y = 56, offsetX = 6,  offsetY = -44, premium = false, sprite = "sprite/shelf/parchment_basic.png",
