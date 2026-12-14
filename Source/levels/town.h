@@ -14,13 +14,17 @@
 #include <utility>
 #include <vector>
 
+#include "DiabloUI/ui_flags.hpp"
 #include "engine/clx_sprite.hpp"
 #include "engine/lighting_defs.hpp"
+#include "engine/rectangle.hpp"
 #include "interfac.h"
 #include "levels/gendung.h"
 #include "levels/town_data.h"
 
 namespace devilution {
+
+struct Item;
 
 namespace hd {
 struct DynamicLight;
@@ -179,5 +183,65 @@ uint8_t TownInteriorAmbientAt(Point position, uint8_t outside);
  * (a town in daylight with its roofs on, or not a lit town): the dynamic lights then light nothing.
  */
 bool TownDynamicLightRegion(uint8_t *squares);
+
+// ---- Live-Item Shelf Shop (TownInterior::shelves) ----
+
+/** @brief A live Griswold item placed on a shelf square for the current frame. */
+struct ShelfDisplayItem {
+	Point tile;
+	int16_t offsetX = 0;
+	int16_t offsetY = 0;
+	bool isPremium = false;
+	int itemIndex = -1;
+	ShelfCategory category = ShelfCategory::Sword;
+};
+
+/** @brief Screen-space hit record for a rendered shelf item. */
+struct RenderedShelfItem {
+	Rectangle bounds;
+	bool isPremium = false;
+	int itemIndex = -1;
+	ShelfCategory category = ShelfCategory::Sword;
+};
+
+/** @brief One formatted line in a shelf item's hover tooltip. */
+struct ShelfTooltipLine {
+	std::string text;
+	UiFlags color = UiFlags::ColorWhite;
+};
+
+/** @brief Complete hover tooltip data (name, stats, price) for a shelf item. */
+struct ShelfTooltipData {
+	std::string title;
+	UiFlags titleColor = UiFlags::ColorWhite;
+	std::vector<ShelfTooltipLine> lines;
+	int price = 0;
+	bool canAfford = true;
+};
+
+/** @brief Maps live SmithItems and PremiumItems onto the interior's configured shelf rows (overflowing cleanly so no item is dropped). */
+std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interior);
+/** @brief Returns the live Item in PremiumItems or SmithItems, or nullptr if out of bounds or empty. */
+const Item *GetShelfItem(bool isPremium, int itemIndex);
+/** @brief Clears frame-level shelf hitboxes and hover state (called on level/interior rebuild). */
+void ClearTownShelfState();
+/** @brief Starts a render frame: clears previous hitboxes and builds live shelf items for all visible interiors. */
+void BeginTownShelfFrame();
+/** @brief Live shelf display items for the current frame (across all open interiors). */
+const std::vector<ShelfDisplayItem> &GetFrameShelfItems();
+/** @brief Records the screen-space bounding box of a shelf item drawn this frame. */
+void RecordRenderedShelfItem(const Rectangle &screenBounds, bool isPremium, int itemIndex, ShelfCategory category);
+/** @brief Hit-tests a screen position against this frame's rendered shelf items (front-most wins). */
+std::optional<RenderedShelfItem> HitTestShelfItem(Point screenPos);
+/** @brief Updates the hovered shelf item from the given screen position. */
+void UpdateHoveredShelfItem(Point screenPos);
+/** @brief Clears the currently hovered shelf item. */
+void ClearHoveredShelfItem();
+/** @brief Returns the currently hovered shelf item, if any. */
+const std::optional<RenderedShelfItem> &GetHoveredShelfItem();
+/** @brief Returns true if the given live shelf item is currently hovered. */
+bool IsShelfItemHovered(bool isPremium, int itemIndex);
+/** @brief Builds the name, stat lines, and price tooltip data for a shelf item. */
+ShelfTooltipData BuildShelfTooltipData(const Item &item);
 
 } // namespace devilution

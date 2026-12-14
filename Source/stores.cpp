@@ -23,6 +23,7 @@
 #include "engine/render/text_render.hpp"
 #include "engine/trn.hpp"
 #include "game_mode.hpp"
+#include "levels/town.h"
 #include "lua/lua_event.hpp"
 #include "minitext.h"
 #include "multi.h"
@@ -196,6 +197,14 @@ int PreviousScrollPos;
 int8_t CountdownScrollUp;
 /** Countdown for the push state of the scroll down button */
 int8_t CountdownScrollDown;
+
+/** Pending live-shelf purchase context while TalkID::Confirm is open. */
+struct ShelfBuyContext {
+	bool active = false;
+	bool isPremium = false;
+	int itemIndex = -1;
+};
+ShelfBuyContext ShelfBuyPending;
 
 constexpr int PaddingTop = 32;
 
@@ -568,6 +577,10 @@ void StoreNoMoney()
 	IsTextFullSize = true;
 	RenderGold = true;
 	ClearSText(5, 23);
+	if (OldActiveStore == TalkID::None) {
+		AddSText(20, 1, _("Griswold's Smithy"), UiFlags::ColorWhitegold, false);
+		AddSLine(3);
+	}
 	AddSText(0, 14, _("You do not have enough gold"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
 }
 
@@ -576,6 +589,12 @@ void StoreNoRoom()
 	StartStore(OldActiveStore);
 	HasScrollbar = false;
 	ClearSText(5, 23);
+	if (OldActiveStore == TalkID::None) {
+		IsTextFullSize = true;
+		RenderGold = true;
+		AddSText(20, 1, _("Griswold's Smithy"), UiFlags::ColorWhitegold, false);
+		AddSLine(3);
+	}
 	AddSText(0, 14, _("You do not have enough room in inventory"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
 }
 
@@ -585,23 +604,32 @@ void StoreConfirm(Item &item)
 	HasScrollbar = false;
 	ClearSText(5, 23);
 
+	std::string_view prompt;
+
+	if (OldActiveStore == TalkID::None && ShelfBuyPending.active) {
+		IsTextFullSize = true;
+		RenderGold = true;
+		AddSText(20, 1, _("Griswold's Smithy"), UiFlags::ColorWhitegold, false);
+		AddSLine(3);
+		prompt = _("Are you sure you want to buy this item?");
+	} else {
+		switch (OldActiveStore) {
+		case TalkID::StorytellerIdentify:
+			prompt = _("Are you sure you want to identify this item?");
+			break;
+		case TalkID::WitchRecharge:
+			prompt = _("Are you sure you want to recharge this item?");
+			break;
+		default:
+			app_fatal(StrCat("Unknown store dialog ", static_cast<int>(OldActiveStore)));
+		}
+	}
+
 	const UiFlags itemColor = item.getTextColorWithStatCheck();
 	AddSText(20, 8, item.getName(), itemColor, false);
 	AddSTextVal(8, item._iIvalue);
 	PrintStoreItem(item, 9, itemColor);
 
-	std::string_view prompt;
-
-	switch (OldActiveStore) {
-	case TalkID::StorytellerIdentify:
-		prompt = _("Are you sure you want to identify this item?");
-		break;
-	case TalkID::WitchRecharge:
-		prompt = _("Are you sure you want to recharge this item?");
-		break;
-	default:
-		app_fatal(StrCat("Unknown store dialog ", static_cast<int>(OldActiveStore)));
-	}
 	AddSText(0, 15, prompt, UiFlags::ColorWhite | UiFlags::AlignCenter, false);
 	AddSText(0, 18, _("Yes"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
 	AddSText(0, 20, _("No"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
@@ -1023,6 +1051,43 @@ void StorytellerIdentifyItem(Item &item)
 
 void ConfirmEnter(Item &item)
 {
+	if (OldActiveStore == TalkID::None && ShelfBuyPending.active) {
+		const bool isPremium = ShelfBuyPending.isPremium;
+		const int idx = ShelfBuyPending.itemIndex;
+		ShelfBuyPending = {};
+		if (CurrentTextLine == 18 && MyPlayer != nullptr && idx >= 0) {
+			Item *srcItem = nullptr;
+			if (isPremium) {
+				if (static_cast<size_t>(idx) < PremiumItems.size() && !PremiumItems[idx].isEmpty())
+					srcItem = &PremiumItems[idx];
+			} else {
+				if (static_cast<size_t>(idx) < SmithItems.size() && !SmithItems[idx].isEmpty())
+					srcItem = &SmithItems[idx];
+			}
+			if (srcItem != nullptr) {
+				const int price = srcItem->_iIdentified ? srcItem->_iIvalue : srcItem->_ivalue;
+				if (!PlayerCanAfford(price)) {
+					StartStore(TalkID::NoMoney);
+					return;
+				}
+				if (!StoreAutoPlace(*srcItem, false)) {
+					StartStore(TalkID::NoRoom);
+					return;
+				}
+				TakePlrsMoney(price);
+				StoreAutoPlace(*srcItem, true);
+				PlaySFX(SfxID::ItemGold);
+				if (isPremium) {
+					ReplacePremium(*MyPlayer, idx);
+				} else {
+					SmithItems.erase(SmithItems.begin() + idx);
+				}
+			}
+		}
+		StartStore(TalkID::None);
+		return;
+	}
+
 	if (CurrentTextLine == 18) {
 		switch (OldActiveStore) {
 		case TalkID::WitchRecharge:
@@ -1269,6 +1334,7 @@ void InitStores()
 	ActiveStore = TalkID::None;
 	IsTextFullSize = false;
 	HasScrollbar = false;
+	ShelfBuyPending = {};
 	PremiumItemCount = 0;
 	PremiumItemLevel = 1;
 
@@ -1305,6 +1371,7 @@ void SetupTownStores()
 void FreeStoreMem()
 {
 	ActiveStore = TalkID::None;
+	ShelfBuyPending = {};
 	for (STextStruct &entry : TextLine) {
 		entry.text.clear();
 		entry.text.shrink_to_fit();
@@ -1558,6 +1625,7 @@ void StoreESC()
 	case TalkID::NoMoney:
 	case TalkID::NoRoom:
 	case TalkID::Confirm:
+		ShelfBuyPending = {};
 		StartStore(OldActiveStore);
 		CurrentTextLine = OldTextLine;
 		ScrollPos = OldScrollPos;
@@ -1895,6 +1963,59 @@ bool WitchWillBuy(const Item &item)
 		rv = false;
 
 	return rv;
+}
+
+bool OpenShelfBuyConfirm(bool isPremium, int itemIndex)
+{
+	if (MyPlayer == nullptr || itemIndex < 0)
+		return false;
+
+	Item *item = nullptr;
+	if (isPremium) {
+		if (static_cast<size_t>(itemIndex) >= PremiumItems.size() || PremiumItems[itemIndex].isEmpty())
+			return false;
+		item = &PremiumItems[itemIndex];
+	} else {
+		if (static_cast<size_t>(itemIndex) >= SmithItems.size() || SmithItems[itemIndex].isEmpty())
+			return false;
+		item = &SmithItems[itemIndex];
+	}
+
+	item->_iStatFlag = MyPlayer->CanUseItem(*item);
+	const int price = item->_iIdentified ? item->_iIvalue : item->_ivalue;
+
+	OldActiveStore = TalkID::None;
+	OldTextLine = 0;
+	OldScrollPos = 0;
+
+	if (!PlayerCanAfford(price)) {
+		ShelfBuyPending = {};
+		StartStore(TalkID::NoMoney);
+		return true;
+	}
+
+	TempItem = *item;
+	TempItem._iIvalue = price;
+	ShelfBuyPending = { true, isPremium, itemIndex };
+	StartStore(TalkID::Confirm);
+	return true;
+}
+
+bool TryClickShelfItem(Point mousePos)
+{
+	if (leveltype != DTYPE_TOWN || !HasTownInteriors())
+		return false;
+	if (IsPlayerInStore() || IsVisualStoreOpen || IsStashOpen || qtextflag)
+		return false;
+	if (MyPlayer == nullptr || !MyPlayer->HoldItem.isEmpty() || pcurs != CURSOR_HAND)
+		return false;
+
+	const std::optional<RenderedShelfItem> hit = HitTestShelfItem(mousePos);
+	if (!hit.has_value())
+		return false;
+
+	ClearHoveredShelfItem();
+	return OpenShelfBuyConfirm(hit->isPremium, hit->itemIndex);
 }
 
 } // namespace devilution

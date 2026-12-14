@@ -201,6 +201,29 @@ struct TownRect {
 	[[nodiscard]] bool Contains(Point p) const { return p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y; }
 };
 
+/** @brief Item class displayed on a live shop shelf row (TownShelf). */
+enum class ShelfCategory : uint8_t {
+	Sword,
+	Axe,
+	Mace,
+	Bow,
+	Shield,
+	Helm,
+	Armor,
+	Premium,
+};
+
+/**
+ * @brief A row of display shelf squares inside a town interior (Griswold's showroom):
+ * live items from SmithItems (by class) or PremiumItems are drawn on these squares,
+ * hoverable for name/stats/price, and clickable to purchase with confirmation.
+ */
+struct TownShelf {
+	ShelfCategory category = ShelfCategory::Sword;
+	std::vector<Point> squares;
+	int16_t offsetY = -10;
+};
+
 /**
  * @brief A building's inside within a town (the tavern in Tristram): squares that are part of the town's map like any other (its pieces,
  * solidity, paths, NPCs and items are the same for every player), with a roof each player's view puts over them or takes away.
@@ -222,6 +245,8 @@ struct TownInterior {
 	std::optional<uint8_t> ambientLight;
 	/** the colour of the inside's light (its fires and candles), applied as its squares get darker; unset: neutral */
 	std::optional<std::array<uint8_t, 3>> tint;
+	/** live shop shelves displaying Griswold's SmithItems/PremiumItems on their squares */
+	std::vector<TownShelf> shelves;
 
 	[[nodiscard]] bool Contains(Point p) const
 	{

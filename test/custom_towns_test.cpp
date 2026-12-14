@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -48,7 +49,9 @@
 #include "pfile.h"
 #include "player.h"
 #include "portal.h"
+#include "qol/stash.h"
 #include "quests.h"
+#include "stores.h"
 #include "tables/itemdat.h"
 #include "tables/misdat.h"
 #include "tables/monstdat.h"
@@ -1434,5 +1437,301 @@ TEST(RisingSunMod, TheGameAlwaysBuildsTheTavernIntoTristram)
 	LuaShutdown();
 }
 #endif
+
+// ------------------------------------------------------------------ live-item shelf shop (TownInterior::shelves)
+
+namespace {
+
+Item MakeTestShelfItem(ItemType type, item_class cls, const char *name, int price, int minDam = 0, int maxDam = 0, int ac = 0, int maxDur = 40, _item_indexes idIdx = IDI_WARRIOR)
+{
+	Item item = {};
+	item.IDidx = idIdx;
+	item._itype = type;
+	item._iClass = cls;
+	item._iLoc = ILOC_ONEHAND;
+	item._iCurs = ICURS_LONG_SWORD;
+	std::strncpy(item._iName, name, sizeof(item._iName) - 1);
+	std::strncpy(item._iIName, name, sizeof(item._iIName) - 1);
+	item._iIdentified = true;
+	item._ivalue = price;
+	item._iIvalue = price;
+	item._iMinDam = minDam;
+	item._iMaxDam = maxDam;
+	item._iAC = ac;
+	item._iDurability = maxDur;
+	item._iMaxDur = maxDur;
+	item._iStatFlag = true;
+	item._iMagical = ITEM_QUALITY_NORMAL;
+	item._iPrePower = IPL_INVALID;
+	item._iSufPower = IPL_INVALID;
+	return item;
+}
+
+TownInterior MakeSmithyInterior()
+{
+	TownInterior interior;
+	interior.name = "Griswold's Smithy";
+	interior.squares = { { { 64, 55 }, { 72, 63 } } };
+	interior.shelves = {
+		{ ShelfCategory::Armor, { { 65, 56 }, { 66, 56 }, { 67, 56 }, { 68, 56 } }, -14 },
+		{ ShelfCategory::Sword, { { 69, 56 }, { 70, 56 } }, -14 },
+		{ ShelfCategory::Axe, { { 66, 58 }, { 67, 58 } }, -10 },
+		{ ShelfCategory::Mace, { { 69, 58 }, { 70, 58 } }, -10 },
+		{ ShelfCategory::Bow, { { 66, 60 }, { 67, 60 } }, -10 },
+		{ ShelfCategory::Shield, { { 69, 60 }, { 70, 60 } }, -10 },
+		{ ShelfCategory::Helm, { { 68, 62 }, { 69, 62 } }, -10 },
+		{ ShelfCategory::Premium, { { 71, 57 }, { 71, 58 }, { 71, 59 } }, -10 },
+	};
+	return interior;
+}
+
+} // namespace
+
+TEST_F(CustomTowns, LuaAddInteriorParsesAllEightShelfCategories)
+{
+	BuiltInTownAdditions = false;
+	LuaInitialize();
+	GetTownRegistry().ResetModTowns();
+	InitializeTristram();
+
+	{
+		sol::environment sandbox = CreateLuaSandbox();
+		const char *script = R"(
+local towns = require("devilutionx.towns")
+local ok = towns.addInterior(0, {
+  name = "Griswold's Smithy",
+  squares = { { x0 = 64, y0 = 55, x1 = 72, y1 = 63 } },
+  shelves = {
+    { category = "armor",   squares = { { 65, 56 }, { 66, 56 }, { 67, 56 }, { 68, 56 } }, offsetY = -14 },
+    { category = "sword",   squares = { { 69, 56 }, { 70, 56 } }, offsetY = -14 },
+    { category = "axe",     squares = { { 66, 58 }, { 67, 58 } }, offsetY = -10 },
+    { category = "mace",    squares = { { 69, 58 }, { 70, 58 } }, offsetY = -10 },
+    { category = "bow",     squares = { { 66, 60 }, { 67, 60 } }, offsetY = -10 },
+    { category = "shield",  squares = { { 69, 60 }, { 70, 60 } }, offsetY = -10 },
+    { category = "helm",    squares = { { 68, 62 }, { 69, 62 } }, offsetY = -10 },
+    { category = "premium", squares = { { 71, 57 }, { 71, 58 }, { 71, 59 } }, offsetY = -12 },
+    { category = "unknown_bogus", squares = { { 65, 57 } } },
+  },
+})
+assert(ok)
+)";
+		ASSERT_TRUE(GetLuaState().safe_script(script, sandbox).valid());
+	}
+	InitializeTristram();
+
+	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+	ASSERT_EQ(tristram.interiors.size(), 1U);
+	const auto &shelves = tristram.interiors[0].shelves;
+	ASSERT_EQ(shelves.size(), 8U) << "all 8 valid categories parsed, unknown ignored";
+	EXPECT_EQ(shelves[0].category, ShelfCategory::Armor);
+	EXPECT_EQ(shelves[0].squares.size(), 4U);
+	EXPECT_EQ(shelves[0].offsetY, -14);
+	EXPECT_EQ(shelves[1].category, ShelfCategory::Sword);
+	EXPECT_EQ(shelves[2].category, ShelfCategory::Axe);
+	EXPECT_EQ(shelves[3].category, ShelfCategory::Mace);
+	EXPECT_EQ(shelves[4].category, ShelfCategory::Bow);
+	EXPECT_EQ(shelves[5].category, ShelfCategory::Shield);
+	EXPECT_EQ(shelves[6].category, ShelfCategory::Helm);
+	EXPECT_EQ(shelves[7].category, ShelfCategory::Premium);
+	EXPECT_EQ(shelves[7].squares.size(), 3U);
+	EXPECT_EQ(shelves[7].offsetY, -12);
+
+	GetTownRegistry().ResetModTowns();
+	InitializeTristram();
+	LuaShutdown();
+	BuiltInTownAdditions = true;
+}
+
+TEST(LiveItemShelfShop, MapsAllClassesAndKeepsAll26ItemsWithZeroDrops)
+{
+	InitStores();
+	const TownInterior interior = MakeSmithyInterior();
+
+	// First check: 4 armors get 1 centered slot on each of the 4 North-wall armor squares.
+	SmithItems.push_back(MakeTestShelfItem(ItemType::LightArmor, ICLASS_ARMOR, "Quilted Armor", 200, 0, 0, 7));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::MediumArmor, ICLASS_ARMOR, "Chain Mail", 1250, 0, 0, 20));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::HeavyArmor, ICLASS_ARMOR, "Plate Mail", 4600, 0, 0, 45));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::HeavyArmor, ICLASS_ARMOR, "Field Plate", 5800, 0, 0, 42));
+	{
+		const std::vector<ShelfDisplayItem> placed = BuildShelfDisplayItems(interior);
+		ASSERT_EQ(placed.size(), 4U);
+		for (size_t i = 0; i < 4; i++) {
+			EXPECT_EQ(placed[i].tile, Point(65 + static_cast<int>(i), 56));
+			EXPECT_EQ(placed[i].offsetX, 0) << "each armor centered on its own 64px square";
+			EXPECT_EQ(placed[i].category, ShelfCategory::Armor);
+		}
+	}
+
+	// Now fill Griswold with 20 basic items (including 7 armors + 7 swords + 1 each of axe/mace/bow/shield/helm + 1 extra)
+	// AND 6 premium items = 26 items total.
+	SmithItems.clear();
+	for (int i = 0; i < 7; i++) {
+		const ItemType t = i < 2 ? ItemType::LightArmor : (i < 4 ? ItemType::MediumArmor : ItemType::HeavyArmor);
+		SmithItems.push_back(MakeTestShelfItem(t, ICLASS_ARMOR, "Armor", 500 + i * 100, 0, 0, 15 + i));
+	}
+	for (int i = 0; i < 7; i++) {
+		SmithItems.push_back(MakeTestShelfItem(ItemType::Sword, ICLASS_WEAPON, "Sword", 300 + i * 50, 2, 10 + i));
+	}
+	SmithItems.push_back(MakeTestShelfItem(ItemType::Axe, ICLASS_WEAPON, "Axe", 450, 4, 12));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::Mace, ICLASS_WEAPON, "Mace", 350, 3, 9));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::Bow, ICLASS_WEAPON, "Bow", 400, 2, 8));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::Shield, ICLASS_ARMOR, "Shield", 300, 0, 0, 8));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::Helm, ICLASS_ARMOR, "Helm", 250, 0, 0, 6));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::Mace, ICLASS_WEAPON, "Morning Star", 600, 4, 14));
+	ASSERT_EQ(SmithItems.size(), 20U);
+
+	for (int i = 0; i < 6; i++) {
+		Item prem = MakeTestShelfItem(ItemType::Ring, ICLASS_MISC, "Magic Ring", 2500 + i * 500);
+		prem._iMagical = ITEM_QUALITY_MAGIC;
+		PremiumItems.push_back(prem);
+	}
+	ASSERT_EQ(PremiumItems.size(), 6U);
+
+	const std::vector<ShelfDisplayItem> placed = BuildShelfDisplayItems(interior);
+	ASSERT_EQ(placed.size(), 26U) << "ALL 20 basic + 6 premium items must be placed with zero drops";
+
+	std::set<int> basicSeen;
+	std::set<int> premiumSeen;
+	for (const ShelfDisplayItem &entry : placed) {
+		if (entry.isPremium) {
+			premiumSeen.insert(entry.itemIndex);
+			EXPECT_EQ(entry.tile.x, 71) << "premium items sit on the premium column";
+		} else {
+			basicSeen.insert(entry.itemIndex);
+		}
+	}
+	EXPECT_EQ(basicSeen.size(), 20U);
+	EXPECT_EQ(premiumSeen.size(), 6U);
+	InitStores();
+}
+
+TEST(LiveItemShelfShop, HoverHitTestAndTooltipProduceNameStatsAndPrice)
+{
+	LoadCoreArchives();
+	LoadItemData();
+	InitStores();
+	Players.resize(1);
+	MyPlayerId = 0;
+	MyPlayer = &Players[0];
+	*MyPlayer = {};
+	MyPlayer->_pStrength = 30;
+	MyPlayer->_pDexterity = 20;
+	MyPlayer->_pMagic = 15;
+	MyPlayer->_pGold = 1000;
+	Stash.gold = 0;
+
+	Item sword = MakeTestShelfItem(ItemType::Sword, ICLASS_WEAPON, "Short Sword", 2500, 6, 15, 0, 60, IDI_WARRIOR);
+	sword._iMagical = ITEM_QUALITY_MAGIC;
+	sword._iMinStr = 50; // exceeds player's 30 Str
+	sword._iPrePower = IPL_TOHIT;
+	sword._iPLToHit = 25;
+	SmithItems.push_back(sword);
+
+	Item shield = MakeTestShelfItem(ItemType::Shield, ICLASS_ARMOR, "Buckler", 400, 0, 0, 12, 40, IDI_WARRSHLD);
+	SmithItems.push_back(shield);
+
+	// Tooltip checks for unaffordable magic sword with unmet Str requirement
+	const ShelfTooltipData swordTip = BuildShelfTooltipData(SmithItems[0]);
+	EXPECT_FALSE(swordTip.title.empty());
+	EXPECT_EQ(swordTip.titleColor, UiFlags::ColorBlue);
+	EXPECT_EQ(swordTip.price, 2500);
+	EXPECT_FALSE(swordTip.canAfford);
+	bool sawDamage = false;
+	bool sawRequiredRed = false;
+	bool sawMagicLine = false;
+	for (const ShelfTooltipLine &line : swordTip.lines) {
+		if (line.text.find("Damage: 6-15") != std::string::npos && line.text.find("Dur: 60/60") != std::string::npos)
+			sawDamage = true;
+		if (line.text.find("Required:") != std::string::npos && line.text.find("50 Str") != std::string::npos && line.color == UiFlags::ColorRed)
+			sawRequiredRed = true;
+		if (line.color == UiFlags::ColorBlue && !line.text.empty())
+			sawMagicLine = true;
+	}
+	EXPECT_TRUE(sawDamage);
+	EXPECT_TRUE(sawRequiredRed);
+	EXPECT_TRUE(sawMagicLine);
+
+	// Tooltip checks for affordable shield
+	const ShelfTooltipData shieldTip = BuildShelfTooltipData(SmithItems[1]);
+	EXPECT_FALSE(shieldTip.title.empty());
+	EXPECT_EQ(shieldTip.price, 400);
+	EXPECT_TRUE(shieldTip.canAfford);
+	ASSERT_FALSE(shieldTip.lines.empty());
+	EXPECT_NE(shieldTip.lines[0].text.find("Armor: 12"), std::string::npos);
+
+	// Hit-testing (front-most drawn wins on overlap)
+	ClearTownShelfState();
+	RecordRenderedShelfItem({ { 100, 100 }, { 28, 56 } }, false, 0, ShelfCategory::Sword);
+	RecordRenderedShelfItem({ { 110, 100 }, { 28, 56 } }, false, 1, ShelfCategory::Shield);
+	const auto hitLeft = HitTestShelfItem({ 105, 120 });
+	ASSERT_TRUE(hitLeft.has_value());
+	EXPECT_EQ(hitLeft->itemIndex, 0);
+	const auto hitOverlap = HitTestShelfItem({ 115, 120 });
+	ASSERT_TRUE(hitOverlap.has_value());
+	EXPECT_EQ(hitOverlap->itemIndex, 1) << "front-most item wins overlap";
+	EXPECT_FALSE(HitTestShelfItem({ 200, 200 }).has_value());
+
+	UpdateHoveredShelfItem({ 105, 120 });
+	EXPECT_TRUE(IsShelfItemHovered(false, 0));
+	EXPECT_FALSE(IsShelfItemHovered(false, 1));
+	ClearTownShelfState();
+	InitStores();
+}
+
+TEST(LiveItemShelfShop, ClickToBuyConfirmApproveRejectAndNoMoney)
+{
+	HeadlessMode = true;
+	LoadCoreArchives();
+	LoadItemData();
+	InitStores();
+	Players.resize(1);
+	MyPlayerId = 0;
+	MyPlayer = &Players[0];
+	*MyPlayer = {};
+	MyPlayer->_pClass = HeroClass::Warrior;
+	MyPlayer->_pStrength = 50;
+	MyPlayer->_pDexterity = 50;
+	MyPlayer->_pMagic = 50;
+	MyPlayer->_pGold = 0;
+	Stash.gold = 2000;
+
+	SmithItems.push_back(MakeTestShelfItem(ItemType::Sword, ICLASS_WEAPON, "Short Sword", 750, 4, 12, 0, 50, IDI_WARRIOR));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::Mace, ICLASS_WEAPON, "Club", 5000, 10, 25, 0, 60, IDI_WARRCLUB));
+
+	// 1. Unaffordable item opens TalkID::NoMoney and leaves gold/shelf unchanged
+	ASSERT_TRUE(OpenShelfBuyConfirm(false, 1));
+	EXPECT_EQ(ActiveStore, TalkID::NoMoney);
+	StoreEnter();
+	EXPECT_EQ(ActiveStore, TalkID::None);
+	EXPECT_EQ(Stash.gold, 2000);
+	EXPECT_EQ(SmithItems.size(), 2U);
+
+	// 2. Affordable item opens TalkID::Confirm; choosing No leaves gold/shelf unchanged and closes store
+	ASSERT_TRUE(OpenShelfBuyConfirm(false, 0));
+	EXPECT_EQ(ActiveStore, TalkID::Confirm);
+	EXPECT_EQ(TempItem.IDidx, IDI_WARRIOR);
+	EXPECT_EQ(TempItem._iIvalue, 750);
+	CurrentTextLine = 20; // No
+	StoreEnter();
+	EXPECT_EQ(ActiveStore, TalkID::None);
+	EXPECT_EQ(Stash.gold, 2000);
+	EXPECT_EQ(SmithItems.size(), 2U);
+	EXPECT_EQ(MyPlayer->_pNumInv, 0);
+
+	// 3. Approving Confirm deducts gold, places item in player inventory (or equipment), removes from SmithItems, closes store
+	ASSERT_TRUE(OpenShelfBuyConfirm(false, 0));
+	EXPECT_EQ(ActiveStore, TalkID::Confirm);
+	CurrentTextLine = 18; // Yes
+	StoreEnter();
+	EXPECT_EQ(ActiveStore, TalkID::None);
+	EXPECT_EQ(Stash.gold, 1250);
+	EXPECT_EQ(SmithItems.size(), 1U) << "purchased basic item removed from shelf";
+	EXPECT_EQ(SmithItems[0].IDidx, IDI_WARRCLUB);
+	const bool hasItem = MyPlayer->_pNumInv > 0 || !MyPlayer->InvBody[INVLOC_HAND_LEFT].isEmpty();
+	EXPECT_TRUE(hasItem) << "purchased item placed in player inventory or hand";
+
+	InitStores();
+	Stash.gold = 0;
+}
 
 } // namespace

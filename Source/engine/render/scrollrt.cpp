@@ -40,6 +40,7 @@
 #include "engine/render/hd.hpp"
 #include "engine/render/hd_perf.hpp"
 #include "engine/render/light_render.hpp"
+#include "engine/render/primitive_render.hpp"
 #include "engine/render/text_render.hpp"
 #include "engine/trn.hpp"
 #include "engine/world_tile.hpp"
@@ -77,7 +78,10 @@
 #include "towners.h"
 #include "utils/attributes.h"
 #include "utils/display.h"
+#include "utils/format.hpp"
+#include "utils/format_int.hpp"
 #include "utils/is_of.hpp"
+#include "utils/language.h"
 #include "utils/log.hpp"
 #include "utils/palette_blending.hpp"
 #include "utils/sdl_compat.h"
@@ -1011,6 +1015,36 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 			else
 				ClxDraw(out, position, sprite);
 		}
+
+		// Live shop shelf items anchored to this tile (TownInterior::shelves)
+		for (const ShelfDisplayItem &entry : GetFrameShelfItems()) {
+			if (entry.tile != tilePosition)
+				continue;
+			const Item *item = GetShelfItem(entry.isPremium, entry.itemIndex);
+			if (item == nullptr)
+				continue;
+			const ClxSprite sprite = GetInvItemSprite(item->_iCurs + CURSOR_FIRSTITEM);
+			const Point drawPos { targetBufferPosition.x + 32 + entry.offsetX - sprite.width() / 2, targetBufferPosition.y - 16 + entry.offsetY };
+			const Rectangle bufBounds { { drawPos.x, drawPos.y - sprite.height() + 1 }, { sprite.width(), sprite.height() } };
+			Rectangle screenBounds = bufBounds;
+			if (ZoomView) {
+				const int viewportOffsetX = (CanPanelsCoverView() && IsLeftPanelOpen()) ? SidePanelSize.width : 0;
+				screenBounds = {
+					{ viewportOffsetX + bufBounds.position.x * 2, bufBounds.position.y * 2 },
+					{ bufBounds.size.width * 2, bufBounds.size.height * 2 },
+				};
+			}
+			RecordRenderedShelfItem(screenBounds, entry.isPremium, entry.itemIndex, entry.category);
+
+			const hd::ItemGraphic itemGraphic = HdItemGraphic(*item, false);
+			const bool isHovered = IsShelfItemHovered(entry.isPremium, entry.itemIndex);
+			const uint8_t outlineColor = isHovered ? GetOutlineColor(*item, false) : 0;
+			const hd::OutlineScope hdOutline(out, sprite, isHovered, outlineColor, /*skipShadow=*/false);
+			if (isHovered && !hdOutline.active()) {
+				ClxDrawOutline(out, outlineColor, drawPos, sprite);
+			}
+			ClxDraw(out, drawPos, sprite);
+		}
 	}
 
 	const int8_t bDead = dCorpse[tilePosition.x][tilePosition.y];
@@ -1882,6 +1916,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 
 	// the roofs of a town's interiors as the local hero's view has them now (TownInterior), and the light the squares are drawn with
 	UpdateTownInteriorViews(GetMillisecondsSinceStartup());
+	BeginTownShelfFrame();
 	PrepareRenderLights();
 
 	Lightmap lightmap = Lightmap::build(position, Point {} + offset,
@@ -1920,6 +1955,89 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 		pos.y += 16;
 	}
 #endif
+}
+
+void DrawShelfItemTooltip(const Surface &out)
+{
+	const bool canHoverShelf = leveltype == DTYPE_TOWN
+	    && HasTownInteriors()
+	    && !IsPlayerInStore()
+	    && !IsVisualStoreOpen
+	    && !IsStashOpen
+	    && !qtextflag
+	    && !gmenu_is_active()
+	    && !HelpFlag
+	    && !ChatLogFlag
+	    && !SpellSelectFlag
+	    && MyPlayer != nullptr
+	    && MyPlayer->HoldItem.isEmpty()
+	    && pcurs == CURSOR_HAND
+	    && !GetMainPanel().contains(MousePosition)
+	    && !(IsLeftPanelOpen() && GetLeftPanel().contains(MousePosition))
+	    && !(IsRightPanelOpen() && GetRightPanel().contains(MousePosition));
+	if (!canHoverShelf) {
+		ClearHoveredShelfItem();
+		return;
+	}
+
+	UpdateHoveredShelfItem(MousePosition);
+	const std::optional<RenderedShelfItem> &hovered = GetHoveredShelfItem();
+	if (!hovered.has_value())
+		return;
+
+	const Item *item = GetShelfItem(hovered->isPremium, hovered->itemIndex);
+	if (item == nullptr)
+		return;
+
+	const ShelfTooltipData tooltip = BuildShelfTooltipData(*item);
+	const std::string priceText = FormatRuntime(_("Price: {:s} gold"), FormatInteger(tooltip.price));
+	const std::string_view hintText = _("Click to buy");
+
+	const int lineHeight = IsSmallFontTall() ? 18 : 14;
+	constexpr int PadX = 10;
+	constexpr int PadY = 6;
+	constexpr int PriceGap = 4;
+
+	int maxTextWidth = std::max({ GetLineWidth(tooltip.title), GetLineWidth(priceText), GetLineWidth(hintText), 120 });
+	for (const ShelfTooltipLine &line : tooltip.lines) {
+		maxTextWidth = std::max(maxTextWidth, GetLineWidth(line.text));
+	}
+
+	const int boxW = std::min(maxTextWidth + PadX * 2, std::max(140, gnScreenWidth - 16));
+	const int totalLines = 1 + static_cast<int>(tooltip.lines.size()) + 2;
+	const int boxH = PadY * 2 + totalLines * lineHeight + PriceGap;
+
+	int boxX = hovered->bounds.position.x + hovered->bounds.size.width / 2 - boxW / 2;
+	int boxY = hovered->bounds.position.y - boxH - 8;
+	if (boxY < 4) {
+		boxY = hovered->bounds.position.y + hovered->bounds.size.height + 8;
+	}
+	boxX = std::clamp(boxX, 4, std::max(4, gnScreenWidth - boxW - 4));
+	boxY = std::clamp(boxY, 4, std::max(4, gnViewportHeight - boxH - 4));
+
+	const Rectangle box { { boxX, boxY }, { boxW, boxH } };
+	DrawHalfTransparentRectTo(out, box.position.x, box.position.y, box.size.width, box.size.height);
+	DrawHalfTransparentRectTo(out, box.position.x, box.position.y, box.size.width, box.size.height);
+	UnsafeDrawBorder2px(out, box, PAL8_YELLOW + 2);
+
+	const int textX = box.position.x + PadX;
+	const int textW = box.size.width - PadX * 2;
+	int curY = box.position.y + PadY;
+
+	DrawString(out, tooltip.title, { { textX, curY }, { textW, lineHeight } }, { .flags = tooltip.titleColor | UiFlags::AlignCenter });
+	curY += lineHeight;
+
+	for (const ShelfTooltipLine &line : tooltip.lines) {
+		DrawString(out, line.text, { { textX, curY }, { textW, lineHeight } }, { .flags = line.color | UiFlags::AlignCenter });
+		curY += lineHeight;
+	}
+
+	curY += PriceGap;
+	const UiFlags priceColor = tooltip.canAfford ? UiFlags::ColorGold : UiFlags::ColorRed;
+	DrawString(out, priceText, { { textX, curY }, { textW, lineHeight } }, { .flags = priceColor | UiFlags::AlignCenter });
+	curY += lineHeight;
+
+	DrawString(out, hintText, { { textX, curY }, { textW, lineHeight } }, { .flags = UiFlags::ColorWhitegold | UiFlags::AlignCenter });
 }
 
 /**
@@ -2007,6 +2125,7 @@ void DrawView(const Surface &out, Point startPosition)
 	}
 #endif
 	DrawItemNameLabels(out);
+	DrawShelfItemTooltip(out);
 	DrawMonsterHealthBar(out);
 	DrawFloatingNumbers(out, startPosition, offset);
 

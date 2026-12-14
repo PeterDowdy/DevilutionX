@@ -36,15 +36,18 @@
 #include "inv.h"
 #include "levels/town.h"
 #include "levels/trigs.h"
+#include "minitext.h"
 #include "missiles.h"
 #include "options.h"
 #include "qol/itemlabels.h"
 #include "qol/stash.h"
 #include "qol/visual_store.h"
+#include "stores.h"
 #include "towners.h"
 #include "track.h"
 #include "utils/attributes.h"
 #include "utils/format.hpp"
+#include "utils/format_int.hpp"
 #include "utils/is_of.hpp"
 #include "utils/language.h"
 #include "utils/palette_blending.hpp"
@@ -787,6 +790,30 @@ bool CheckPanelsAndFlags(Rectangle mainPanel)
 	return false;
 }
 
+bool CheckShelfItemHover(Point mousePos)
+{
+	if (leveltype != DTYPE_TOWN || !HasTownInteriors())
+		return false;
+	if (IsPlayerInStore() || IsVisualStoreOpen || IsStashOpen || qtextflag || pcurs != CURSOR_HAND)
+		return false;
+	if (MyPlayer == nullptr || !MyPlayer->HoldItem.isEmpty())
+		return false;
+
+	const std::optional<RenderedShelfItem> hit = HitTestShelfItem(mousePos);
+	if (!hit.has_value())
+		return false;
+
+	const Item *item = GetShelfItem(hit->isPremium, hit->itemIndex);
+	if (item == nullptr)
+		return false;
+
+	const int price = item->_iIdentified ? item->_iIvalue : item->_ivalue;
+	InfoString = FormatRuntime(_("{:s} - {:s} gold"), std::string_view(item->getName()), FormatInteger(price));
+	InfoColor = PlayerCanAfford(price) ? item->getTextColor() : UiFlags::ColorRed;
+	UpdateHoveredShelfItem(mousePos);
+	return true;
+}
+
 bool SelectUnderCursor(const Point currentTile, bool flipflag);
 
 bool CheckCursorActions(const Point currentTile, bool flipflag)
@@ -876,7 +903,7 @@ void CheckCursMove()
 
 	ResetCursorInfo();
 
-	if (CheckPlayerState(currentTile, myPlayer) || CheckPanelsAndFlags(mainPanel) || CheckCursorActions(currentTile, flipflag)) return;
+	if (CheckPlayerState(currentTile, myPlayer) || CheckPanelsAndFlags(mainPanel) || CheckShelfItemHover(MousePosition) || CheckCursorActions(currentTile, flipflag)) return;
 
 	// update cursor position
 	cursPosition = currentTile;

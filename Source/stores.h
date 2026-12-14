@@ -196,4 +196,18 @@ bool SmithWillBuy(const Item &item);
  */
 bool WitchWillBuy(const Item &item);
 
+/**
+ * @brief Opens Griswold's native confirm-purchase dialog (or NoMoney if unaffordable) for a live shelf item.
+ * @param isPremium True for PremiumItems[itemIndex], false for SmithItems[itemIndex].
+ * @param itemIndex Index into PremiumItems or SmithItems.
+ * @return true if the dialog was opened.
+ */
+bool OpenShelfBuyConfirm(bool isPremium, int itemIndex);
+
+/**
+ * @brief Attempts to purchase a hovered live shelf item at mousePos (opens confirm dialog).
+ * @return true if a shelf item was clicked and handled.
+ */
+bool TryClickShelfItem(Point mousePos);
+
 } // namespace devilution

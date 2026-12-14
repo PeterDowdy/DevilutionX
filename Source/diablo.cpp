@@ -412,6 +412,8 @@ void LeftMouseDown(uint16_t modState)
 					}
 				}
 			} else {
+				if (TryClickShelfItem(MousePosition))
+					return;
 				CheckLevelButton();
 				if (!LevelButtonDown)
 					LeftMouseCmd(isShiftHeld);

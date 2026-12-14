@@ -612,6 +612,65 @@ bool LuaSetAutomap(int townId, const sol::table &automap)
 	return true;
 }
 
+std::optional<ShelfCategory> ParseShelfCategory(std::string_view name)
+{
+	if (name == "sword")
+		return ShelfCategory::Sword;
+	if (name == "axe")
+		return ShelfCategory::Axe;
+	if (name == "mace")
+		return ShelfCategory::Mace;
+	if (name == "bow")
+		return ShelfCategory::Bow;
+	if (name == "shield")
+		return ShelfCategory::Shield;
+	if (name == "helm")
+		return ShelfCategory::Helm;
+	if (name == "armor")
+		return ShelfCategory::Armor;
+	if (name == "premium")
+		return ShelfCategory::Premium;
+	return std::nullopt;
+}
+
+std::optional<TownShelf> ParseTownShelf(const sol::table &t)
+{
+	sol::optional<std::string> catStr = t["category"];
+	if (!catStr.has_value()) {
+		LogError("towns.addInterior: shelves[] needs category");
+		return std::nullopt;
+	}
+	std::optional<ShelfCategory> category = ParseShelfCategory(*catStr);
+	if (!category.has_value()) {
+		LogError("towns.addInterior: unknown shelves[].category '{}' (expected sword, axe, mace, bow, shield, helm, armor, or premium)", *catStr);
+		return std::nullopt;
+	}
+	TownShelf shelf;
+	shelf.category = *category;
+	shelf.offsetY = static_cast<int16_t>(std::clamp(t["offsetY"].get_or(-10), -256, 256));
+	if (sol::optional<sol::table> squares = t["squares"]) {
+		for (const auto &kv : *squares) {
+			const sol::table p = kv.second.as<sol::table>();
+			sol::optional<int> x = p["x"];
+			sol::optional<int> y = p["y"];
+			if (!x || !y) {
+				x = p[1];
+				y = p[2];
+			}
+			if (!x || !y || !InDungeonBounds({ *x, *y })) {
+				LogError("towns.addInterior: shelves[].squares has a square that is not x, y on the map");
+				return std::nullopt;
+			}
+			shelf.squares.push_back({ *x, *y });
+		}
+	}
+	if (shelf.squares.empty()) {
+		LogError("towns.addInterior: shelves[] '{}' has no squares", *catStr);
+		return std::nullopt;
+	}
+	return shelf;
+}
+
 bool LuaAddInterior(int townId, const sol::table &config)
 {
 	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId) {
@@ -670,6 +729,12 @@ bool LuaAddInterior(int townId, const sol::table &config)
 		for (const auto &kv : *list) {
 			if (std::optional<TownQuestPiece> qp = ParseTownQuestPiece(kv.second.as<sol::table>()))
 				questPieces.push_back(*qp);
+		}
+	}
+	if (sol::optional<sol::table> list = config["shelves"]) {
+		for (const auto &kv : *list) {
+			if (std::optional<TownShelf> shelf = ParseTownShelf(kv.second.as<sol::table>()))
+				interior.shelves.push_back(std::move(*shelf));
 		}
 	}
 	GetTownRegistry().AddInterior(static_cast<uint8_t>(townId), interior, lights, decorations, questPieces);
@@ -792,7 +857,8 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "open or close (250). From outside, nothing standing on the squares is drawn or can be clicked (players, NPCs, items).\n"
 	    "ambient: 0..15, the inside's own light where no light reaches (the town around stays as it is); tint = { r, g, b }: the\n"
 	    "colour of its light, given to its squares as they get darker (firelight); lights, decorations, questPieces: as register's,\n"
-	    "added to the town's. Kept when the town is registered again; in Tristram not in a Hellfire game.",
+	    "added to the town's; shelves: array of { category, squares = { { x, y }, ... }, offsetY? } displaying live Griswold shop\n"
+	    "items (sword, axe, mace, bow, shield, helm, armor, premium). Kept when the town is registered again; in Tristram not in a Hellfire game.",
 	    LuaAddInterior);
 
 	LuaSetDocFn(table, "current", "() -> integer|nil",
