@@ -493,19 +493,25 @@ TEST_F(CustomTownSaves, RisingSunLightsItsInsideAndTristramStaysFullyLit)
 	InitializeTristram();
 	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
 	EXPECT_FALSE(tristram.ambientLight.has_value()) << "Tristram stays fully lit";
-	ASSERT_EQ(tristram.interiors.size(), 1U);
+	ASSERT_EQ(tristram.interiors.size(), 2U);
 	const TownInterior &inside = tristram.interiors[0];
+	const TownInterior &smithy = tristram.interiors[1];
+	EXPECT_EQ(inside.name, "The Rising Sun");
+	EXPECT_EQ(smithy.name, "Griswold's Smithy");
+	EXPECT_EQ(smithy.shelves.size(), 8U);
 	ASSERT_TRUE(inside.ambientLight.has_value());
 	EXPECT_GE(*inside.ambientLight, 6) << "the tavern is dark";
 	EXPECT_TRUE(inside.tint.has_value()) << "firelight";
-	EXPECT_EQ(tristram.lights.size(), 6U) << "the fire, a candle pair on each table, the bar lantern, the kitchen hearth, the daylight at the door";
+	ASSERT_TRUE(smithy.ambientLight.has_value());
+	EXPECT_TRUE(smithy.tint.has_value());
+	EXPECT_EQ(tristram.lights.size(), 14U) << "6 tavern lights + 8 smithy lights";
 	int fires = 0;
 	for (const TownLight &light : tristram.lights) {
-		EXPECT_TRUE(inside.Contains(light.position)) << light.position;
+		EXPECT_TRUE(inside.Contains(light.position) || smithy.Contains(light.position) || light.position == Point(62, 60)) << light.position;
 		fires += light.flicker == TownLightFlicker::Fire ? 1 : 0;
 	}
-	EXPECT_EQ(fires, 2) << "the hall's fireplace and the kitchen hearth";
-	ASSERT_EQ(tristram.decorations.size(), 5U) << "the flames, the kitchen hearth and three patrons";
+	EXPECT_EQ(fires, 4) << "the hall's fireplace, kitchen hearth, exterior forge, and smithy quarters hearth";
+	ASSERT_EQ(tristram.decorations.size(), 6U) << "the flames, the kitchen hearth, three patrons, and the smithy forge fire";
 	EXPECT_EQ(tristram.decorations[0].position, Point(54, 57)) << "the flames, on the fire's square";
 	EXPECT_EQ(tristram.decorations[0].spritePath, "levels\\risingsun\\firetown") << "the flames in town.pal's colours";
 	EXPECT_EQ(tristram.decorations[0].width, 96);
@@ -1243,8 +1249,9 @@ TEST_F(CustomTownSaves, RisingSunsInsideIsLitByItsOwnLightsInHd)
 	ASSERT_TRUE(LoadGameLevel(false, ENTRY_MAIN).has_value());
 	ASSERT_TRUE(IsTownLit()) << "the tavern's inside is dark";
 	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
-	ASSERT_EQ(tristram.interiors.size(), 1U);
+	ASSERT_EQ(tristram.interiors.size(), 2U);
 	const TownInterior &inside = tristram.interiors[0];
+	const TownInterior &smithy = tristram.interiors[1];
 	const auto stand = [](Point p, uint32_t nowMs) {
 		MyPlayer->position.tile = MyPlayer->position.future = MyPlayer->position.old = p;
 		SettleTownInteriorViews();
@@ -1271,7 +1278,7 @@ TEST_F(CustomTownSaves, RisingSunsInsideIsLitByItsOwnLightsInHd)
 	EXPECT_EQ(lit.size(), tristram.lights.size()) << "every one of them lit (none waits for a quest)";
 	int fires = 0;
 	for (const LitTownLight &light : lit) {
-		EXPECT_TRUE(inside.Contains(light.light->position)) << light.light->position;
+		EXPECT_TRUE(inside.Contains(light.light->position) || smithy.Contains(light.light->position) || light.light->position == Point(62, 60)) << light.light->position;
 		EXPECT_NE(light.lightId, NO_LIGHT);
 		const hd::DynamicLight dl = TownHdLight(*light.light, light.index, light.intensity);
 		EXPECT_GE(dl.radius, light.light->radius + 1.0f);
@@ -1333,6 +1340,12 @@ TEST(RisingSunMod, OgdenLeansAtHisBarInTristram)
 			continue;
 		}
 		EXPECT_EQ(e.walk, nullptr);
+		if (e.type == TOWN_SMITH) { // Griswold stands beside his forge & anvil in the open-air Forge Yard
+			EXPECT_EQ(e.position, Point(62, 62));
+			EXPECT_EQ(e.animPath, tristramBefore[i].animPath);
+			EXPECT_FALSE(e.drawAfter.has_value());
+			continue;
+		}
 		if (e.type != TOWN_TAVERN) {
 			EXPECT_EQ(e.position, tristramBefore[i].position);
 			EXPECT_EQ(e.animPath, tristramBefore[i].animPath);
@@ -1425,13 +1438,15 @@ TEST(RisingSunMod, TheGameAlwaysBuildsTheTavernIntoTristram)
 	LuaInitialize();
 	InitializeTristram(); // as every game does
 	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
-	ASSERT_EQ(tristram.interiors.size(), 1U);
+	ASSERT_EQ(tristram.interiors.size(), 2U);
 	EXPECT_EQ(tristram.interiors[0].name, "The Rising Sun");
+	EXPECT_EQ(tristram.interiors[1].name, "Griswold's Smithy");
+	EXPECT_EQ(tristram.interiors[1].shelves.size(), 8U);
 	ASSERT_TRUE(tristram.assets.added.has_value());
 	EXPECT_EQ(tristram.assets.added->firstPiece, 1258);
 	LuaReloadActiveMods(); // (the mods' list changed): once again, not twice
 	InitializeTristram();
-	EXPECT_EQ(GetTownRegistry().GetTown(TristramTownId).interiors.size(), 1U);
+	EXPECT_EQ(GetTownRegistry().GetTown(TristramTownId).interiors.size(), 2U);
 	GetTownRegistry().ResetModTowns();
 	InitializeTristram();
 	LuaShutdown();

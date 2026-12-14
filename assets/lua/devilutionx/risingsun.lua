@@ -104,3 +104,41 @@ towns.setNpc(0, { role = "barmaid", x = 46, y = 62,
 -- its own, 2: the loft): such a game loads in Tristram, at the tavern's door.
 towns.addEntry(0, { type = "townswitch", fromTown = 1, x = 53, y = 64 })
 towns.addEntry(0, { type = "townswitch", fromTown = 2, x = 53, y = 64 })
+
+-- Griswold's Smithy: open-air Forge Yard on the southwest, Personal Quarters behind the stone chimney, and the Armory Showroom
+-- displaying live SmithItems and PremiumItems across 8 shelf rows.
+towns.addSector(0, { path = "levels\\risingsun\\smithy_town.dun", x = 60, y = 56 })
+
+towns.addInterior(0, {
+  name = "Griswold's Smithy",
+  squares = { { x0 = 60, y0 = 56, x1 = 71, y1 = 59 }, { x0 = 65, y0 = 60, x1 = 71, y1 = 62 } },
+  roof = { path = "levels\\risingsun\\smithy_roof.dun", x = 60, y = 56 },
+  fade = 250,
+  ambient = 11,
+  tint = { 255, 192, 134 },
+  lights = {
+    { x = 62, y = 60, radius = 8, intensity = 15, flicker = "fire" },          -- exterior forge
+    { x = 62, y = 59, radius = 5, intensity = 13, flicker = "fire" },          -- quarters chimney hearth
+    { x = 62, y = 56, radius = 3, intensity = 10, flicker = "candle" },        -- quarters candle
+    { x = 67, y = 57, radius = 5, intensity = 13, flicker = "candle" },        -- armory north lantern
+    { x = 69, y = 59, radius = 5, intensity = 13, flicker = "candle" },        -- armory south lantern
+    { x = 71, y = 58, radius = 3, intensity = 11, color = { 255, 200, 150 } }, -- premium counter accent
+    { x = 67, y = 62, radius = 3, intensity = 8, color = { 200, 214, 235 } },  -- door D2 (daylight)
+    { x = 65, y = 61, radius = 3, intensity = 9, color = { 255, 180, 120 } },  -- door D1 (forge glow)
+  },
+  decorations = {
+    { x = 62, y = 60, sprite = "levels\\risingsun\\smithy_fire", width = 96, delay = 2, offsetX = -32, offsetY = 0 },
+  },
+  shelves = {
+    { category = "armor",   squares = { { 65, 56 }, { 66, 56 }, { 67, 56 }, { 68, 56 } }, offsetY = -14 },
+    { category = "sword",   squares = { { 69, 56 }, { 70, 56 } }, offsetY = -14 },
+    { category = "axe",     squares = { { 66, 58 }, { 67, 58 } }, offsetY = -10 },
+    { category = "mace",    squares = { { 69, 58 }, { 70, 58 } }, offsetY = -10 },
+    { category = "bow",     squares = { { 66, 60 }, { 67, 60 } }, offsetY = -10 },
+    { category = "shield",  squares = { { 69, 60 }, { 70, 60 } }, offsetY = -10 },
+    { category = "helm",    squares = { { 68, 62 }, { 69, 62 } }, offsetY = -10 },
+    { category = "premium", squares = { { 71, 57 }, { 71, 58 }, { 71, 59 } }, offsetY = -10 },
+  },
+})
+
+towns.setNpc(0, { role = "smith", x = 62, y = 62 })
