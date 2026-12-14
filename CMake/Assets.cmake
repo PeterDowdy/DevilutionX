@@ -188,6 +188,11 @@ set(devilutionx_assets
   plrgfx/warrior/whu/whuqm.trn
   sfx/towners/garda01.wav
   towners/garda/garda.cel
+  towners/smith/smith_bellows.cel
+  towners/smith/smith_hammer.cel
+  towners/smith/smith_nails.cel
+  towners/smith/smith_quench.cel
+  towners/smith/smithw.cl2
   towners/townwmn1/wmnw.cl2
   towners/twnf/twnflean.cel
   txtdata/Experience.tsv

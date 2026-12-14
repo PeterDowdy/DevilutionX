@@ -1352,13 +1352,17 @@ TEST(RisingSunMod, OgdenLeansAtHisBarInTristram)
 			EXPECT_EQ(e.walk, nullptr);
 			continue;
 		}
-		EXPECT_EQ(e.walk, nullptr);
-		if (e.type == TOWN_SMITH) { // Griswold stands beside his forge & anvil in the open-air Forge Yard
+		if (e.type == TOWN_SMITH) { // Griswold works his 5-station Forge Yard routine (hammer, rest, quench, nails, bellows)
 			EXPECT_EQ(e.position, Point(62, 62));
 			EXPECT_EQ(e.animPath, tristramBefore[i].animPath);
 			EXPECT_FALSE(e.drawAfter.has_value());
+			ASSERT_NE(e.walk, nullptr);
+			EXPECT_EQ(e.walk->animPath, "towners\\smith\\smithw");
+			EXPECT_EQ(e.walk->path.front(), e.position);
+			EXPECT_EQ(e.walk->pauses.size(), 5U);
 			continue;
 		}
+		EXPECT_EQ(e.walk, nullptr);
 		if (e.type != TOWN_TAVERN) {
 			EXPECT_EQ(e.position, tristramBefore[i].position);
 			EXPECT_EQ(e.animPath, tristramBefore[i].animPath);
@@ -1426,8 +1430,44 @@ towns.setNpc(0, { role = "barmaid", x = 60, y = 60, walk = { anim = "towners\\to
 	EXPECT_EQ(good->animDelay, 3);
 	EXPECT_EQ(good->path, (std::vector<Point> { { 60, 60 }, { 61, 60 }, { 61, 61 }, { 60, 61 } }));
 	ASSERT_EQ(good->pauses.size(), 1U);
-	EXPECT_EQ(good->pauses[0].first, Point(61, 61));
-	EXPECT_EQ(good->pauses[0].second, 40);
+	EXPECT_EQ(good->pauses[0].position, Point(61, 61));
+	EXPECT_EQ(good->pauses[0].ticks, 40);
+	EXPECT_FALSE(good->pauses[0].animPath.has_value());
+	EXPECT_FALSE(good->pauses[0].animFrames.has_value());
+	EXPECT_FALSE(good->pauses[0].animDelay.has_value());
+	EXPECT_FALSE(good->pauses[0].animOrder.has_value());
+	EXPECT_EQ(good->pauses[0].offset, Displacement(0, 0));
+
+	// Named and hybrid pause tables with station-specific animations, frame order, and offsets
+	const std::shared_ptr<const TownNpcWalk> stations = walkOf(R"(local towns = require("devilutionx.towns")
+towns.setNpc(0, { role = "barmaid", x = 60, y = 60, walk = { anim = "towners\\townwmn1\\wmnw", frames = 8, delay = 2,
+  path = { { 60, 60 }, { 61, 60 }, { 61, 61 }, { 60, 61 } },
+  pauses = {
+    { 60, 60, 30 },
+    { x = 61, y = 60, ticks = 120, anim = "towners\\smith\\smith_bellows", frames = 16, delay = 3, order = { 0, 2, 4, 2 }, offsetX = -4, offsetY = 6 },
+    { 61, 61, 80, anim = "towners\\smith\\smith_hammer", frames = 12, delay = 2 },
+  } } }))");
+	ASSERT_NE(stations, nullptr);
+	ASSERT_EQ(stations->pauses.size(), 3U);
+	EXPECT_EQ(stations->pauses[0].position, Point(60, 60));
+	EXPECT_EQ(stations->pauses[0].ticks, 30);
+	EXPECT_FALSE(stations->pauses[0].animPath.has_value());
+
+	EXPECT_EQ(stations->pauses[1].position, Point(61, 60));
+	EXPECT_EQ(stations->pauses[1].ticks, 120);
+	EXPECT_EQ(stations->pauses[1].animPath, std::optional<std::string>("towners\\smith\\smith_bellows"));
+	EXPECT_EQ(stations->pauses[1].animFrames, std::optional<uint8_t>(16));
+	EXPECT_EQ(stations->pauses[1].animDelay, std::optional<int16_t>(3));
+	EXPECT_EQ(stations->pauses[1].animOrder, (std::optional<std::vector<uint8_t>>({ 0, 2, 4, 2 })));
+	EXPECT_EQ(stations->pauses[1].offset, Displacement(-4, 6));
+
+	EXPECT_EQ(stations->pauses[2].position, Point(61, 61));
+	EXPECT_EQ(stations->pauses[2].ticks, 80);
+	EXPECT_EQ(stations->pauses[2].animPath, std::optional<std::string>("towners\\smith\\smith_hammer"));
+	EXPECT_EQ(stations->pauses[2].animFrames, std::optional<uint8_t>(12));
+	EXPECT_EQ(stations->pauses[2].animDelay, std::optional<int16_t>(2));
+	EXPECT_FALSE(stations->pauses[2].animOrder.has_value());
+	EXPECT_EQ(stations->pauses[2].offset, Displacement(0, 0));
 	// a jump of two squares, or a last square not next to the first: no walk (the NPC stands where it is placed)
 	EXPECT_EQ(walkOf(R"(require("devilutionx.towns").setNpc(0, { role = "barmaid", x = 60, y = 60,
   walk = { anim = "w", path = { { 60, 60 }, { 62, 60 } } } }))"),
@@ -1441,6 +1481,159 @@ towns.setNpc(0, { role = "barmaid", x = 60, y = 60, walk = { anim = "towners\\to
 	InitializeTristram();
 	LuaShutdown();
 	BuiltInTownAdditions = true;
+}
+
+TEST_F(CustomTownSaves, WalkPauseStationTransitionsAndHoldBehavior)
+{
+	sol::environment sandbox = CreateLuaSandbox();
+	const char *script = R"(
+local towns = require("devilutionx.towns")
+local ok = towns.setNpc(0, {
+  role = "smith",
+  x = 60,
+  y = 60,
+  walk = {
+    anim = "towners\\townwmn1\\wmnw",
+    frames = 8,
+    delay = 2,
+    path = { { 60, 60 }, { 61, 60 }, { 61, 61 }, { 60, 61 } },
+    pauses = {
+      { x = 61, y = 60, ticks = 12, anim = "towners\\twnf\\twnflean", frames = 16, delay = 2, order = { 2, 5, 8 }, offsetX = -3, offsetY = 5 },
+      { 61, 61, 8, anim = "levels\\risingsun\\firetown", frames = 8, delay = 2 },
+      { 60, 61, 6 },
+    },
+  },
+})
+assert(ok)
+)";
+	ASSERT_TRUE(GetLuaState().safe_script(script, sandbox).valid());
+	ASSERT_TRUE(LoadGame(true).has_value());
+	FreeGameMem();
+	GetTownRegistry().SetCurrentTown(TristramTownId);
+	MyPlayer->_pCurrentTownId = TristramTownId;
+	setlevel = false;
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	MyPlayer->setLevel(0);
+	ASSERT_TRUE(LoadGameLevel(false, ENTRY_MAIN).has_value());
+
+	Towner *const smith = GetTowner(TOWN_SMITH);
+	ASSERT_NE(smith, nullptr);
+	ASSERT_NE(smith->walk, nullptr);
+	ASSERT_EQ(smith->walkPauseSprites.size(), 3U);
+	EXPECT_TRUE(smith->walkPauseSprites[0].has_value()) << ".cel station pause loaded";
+	EXPECT_TRUE(smith->walkPauseSprites[1].has_value()) << ".cl2 station pause loaded";
+	EXPECT_FALSE(smith->walkPauseSprites[2].has_value()) << "idle pause uses standing anim";
+
+	const size_t smithIdx = static_cast<size_t>(smith - Towners.data());
+	pcursmonst = -1;
+	qtextflag = false;
+	SetTalkingTowner(std::nullopt);
+	MyPlayer->destAction = ACTION_NONE;
+	// Ensure no player blocks the 4-square test loop
+	MyPlayer->position.tile = { 75, 68 };
+	memset(dPlayer, 0, sizeof(dPlayer));
+
+	const int step = TownerStepTicks(*smith);
+	EXPECT_EQ(step, 16);
+
+	// 1. First tick begins walking from (60, 60) -> (61, 60)
+	ProcessTowners();
+	EXPECT_EQ(smith->position, Point(61, 60));
+	EXPECT_EQ(smith->walkFrom, Point(60, 60));
+	EXPECT_TRUE(smith->walkShown);
+	EXPECT_FALSE(smith->activePauseIndex.has_value());
+
+	// 2. Complete the step to (61, 60): enters station pause 0 (.cel, order = {2, 5, 8}, delay = 2)
+	for (int t = 1; t <= step; t++)
+		ProcessTowners();
+	EXPECT_EQ(smith->position, Point(61, 60));
+	EXPECT_EQ(smith->walkFrom, Point(61, 60));
+	EXPECT_FALSE(smith->walkShown);
+	EXPECT_EQ(smith->activePauseIndex, std::optional<size_t>(0));
+	EXPECT_EQ(smith->_tAnimLen, 16);
+	EXPECT_EQ(smith->_tAnimDelay, 2);
+	EXPECT_EQ(TownerWalkOffset(*smith), Displacement(-3, 5));
+	EXPECT_EQ(smith->_tAnimFrame, 2);
+	EXPECT_EQ(smith->walkWait, 11);
+
+	// Advance 1 more tick: _tAnimCnt hits delay (2) -> advances to order[1] == 5
+	ProcessTowners();
+	EXPECT_EQ(smith->_tAnimFrame, 5);
+	EXPECT_EQ(smith->walkWait, 10);
+
+	// 3. Hovering during station pause freezes walkWait and keeps station animation (no hover-flicker)
+	pcursmonst = static_cast<int>(smithIdx);
+	for (int t = 0; t < 5; t++)
+		ProcessTowners();
+	EXPECT_EQ(smith->activePauseIndex, std::optional<size_t>(0));
+	EXPECT_EQ(smith->walkWait, 10);
+	EXPECT_EQ(TownerWalkOffset(*smith), Displacement(-3, 5));
+
+	// 4. Actively talking during station pause freezes walkWait and switches to standing idle animation
+	SetTalkingTowner(smithIdx);
+	qtextflag = true;
+	ProcessTowners();
+	EXPECT_FALSE(smith->walkShown);
+	EXPECT_FALSE(smith->activePauseIndex.has_value());
+	EXPECT_EQ(smith->_tAnimLen, smith->standLen);
+	EXPECT_EQ(smith->_tAnimDelay, smith->standDelay);
+	EXPECT_EQ(TownerWalkOffset(*smith), Displacement(0, 0));
+	EXPECT_EQ(smith->walkWait, 10);
+
+	// 5. Ending talk resumes station pause 0 for remaining ticks
+	qtextflag = false;
+	SetTalkingTowner(std::nullopt);
+	pcursmonst = -1;
+	ProcessTowners();
+	EXPECT_EQ(smith->activePauseIndex, std::optional<size_t>(0));
+	EXPECT_EQ(TownerWalkOffset(*smith), Displacement(-3, 5));
+	EXPECT_EQ(smith->walkWait, 9);
+
+	// Finish remaining 9 ticks of station pause 0, then 1 tick to start walking to (61, 61)
+	for (int t = 0; t < 9; t++)
+		ProcessTowners();
+	EXPECT_EQ(smith->walkWait, 0);
+	EXPECT_EQ(smith->activePauseIndex, std::optional<size_t>(0));
+
+	ProcessTowners();
+	EXPECT_EQ(smith->position, Point(61, 61));
+	EXPECT_EQ(smith->walkFrom, Point(61, 60));
+	EXPECT_TRUE(smith->walkShown);
+	EXPECT_FALSE(smith->activePauseIndex.has_value());
+
+	// 6. Complete step to (61, 61): enters station pause 1 (.cl2)
+	for (int t = 1; t <= step; t++)
+		ProcessTowners();
+	EXPECT_EQ(smith->position, Point(61, 61));
+	EXPECT_EQ(smith->walkFrom, Point(61, 61));
+	EXPECT_FALSE(smith->walkShown);
+	EXPECT_EQ(smith->activePauseIndex, std::optional<size_t>(1));
+	EXPECT_EQ(smith->_tAnimLen, 8);
+	EXPECT_EQ(smith->_tAnimDelay, 2);
+	EXPECT_TRUE(smith->animOrder.empty());
+	EXPECT_EQ(TownerWalkOffset(*smith), Displacement(0, 0));
+	EXPECT_EQ(smith->walkWait, 7);
+
+	// 7. Finish pause 1 and walk to (60, 61): enters idle pause 2 (no station anim)
+	for (int t = 0; t < 7 + 1 + step; t++)
+		ProcessTowners();
+	EXPECT_EQ(smith->position, Point(60, 61));
+	EXPECT_EQ(smith->walkFrom, Point(60, 61));
+	EXPECT_FALSE(smith->walkShown);
+	EXPECT_FALSE(smith->activePauseIndex.has_value());
+	EXPECT_EQ(smith->_tAnimLen, smith->standLen);
+	EXPECT_EQ(smith->_tAnimDelay, smith->standDelay);
+	EXPECT_EQ(TownerWalkOffset(*smith), Displacement(0, 0));
+	EXPECT_EQ(smith->walkWait, 5);
+
+	// 8. Finish idle pause 2 and resume walking back toward (60, 60)
+	for (int t = 0; t < 5 + 1; t++)
+		ProcessTowners();
+	EXPECT_EQ(smith->position, Point(60, 60));
+	EXPECT_EQ(smith->walkFrom, Point(60, 61));
+	EXPECT_TRUE(smith->walkShown);
+	EXPECT_FALSE(smith->activePauseIndex.has_value());
 }
 
 /** The Rising Sun is part of the game: every (re)load of the mods builds it into Tristram, whatever mods are on. */

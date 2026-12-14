@@ -306,7 +306,31 @@ std::shared_ptr<const TownNpcWalk> ParseTownNpcWalk(const sol::table &t)
 				LogError("towns: an NPC's walk pause needs x, y and ticks");
 				continue;
 			}
-			walk->pauses.emplace_back(*at, static_cast<uint16_t>(std::min(*ticks, 65535)));
+			TownNpcWalk::Pause pause;
+			pause.position = *at;
+			pause.ticks = static_cast<uint16_t>(std::min(*ticks, 65535));
+			if (sol::optional<std::string> pauseAnim = p["anim"]; pauseAnim && !pauseAnim->empty())
+				pause.animPath = std::move(*pauseAnim);
+			if (sol::optional<int> v = p["frames"])
+				pause.animFrames = static_cast<uint8_t>(std::clamp(*v, 1, 255));
+			if (sol::optional<int> v = p["delay"])
+				pause.animDelay = static_cast<int16_t>(std::clamp(*v, 1, 100));
+			if (sol::optional<sol::table> order = p["order"]) {
+				std::vector<uint8_t> frames;
+				const size_t n = order->size();
+				frames.reserve(n);
+				for (size_t i = 1; i <= n; i++) {
+					if (sol::optional<int> frame = (*order)[i]; frame && *frame >= 0)
+						frames.push_back(static_cast<uint8_t>(std::min(*frame, 255)));
+				}
+				if (!frames.empty())
+					pause.animOrder = std::move(frames);
+			}
+			pause.offset = {
+				std::clamp(p["offsetX"].get_or(0), -256, 256),
+				std::clamp(p["offsetY"].get_or(0), -256, 256),
+			};
+			walk->pauses.push_back(std::move(pause));
 		}
 	}
 	return walk;
@@ -867,7 +891,7 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	LuaSetDocFn(table, "setNpc", "(townId: integer, npc: table) -> boolean",
 	    "Moves the NPC of npc.role in a town, Tristram (0) included, to npc.x, npc.y, with the optional fields of register's npcs\n"
 	    "(name, anim, frames, delay, order, drawAfter, gossip, walk): e.g. Ogden leaning on the bar of a tavern built into Tristram;\n"
-	    "walk = { anim, frames, delay, path = { {x, y}, ... }, pauses = { {x, y, ticks}, ... } } has it walk a round (cosmetic, local).\n"
+	    "walk = { anim, frames, delay, path = { {x, y}, ... }, pauses = { {x, y, ticks, anim?, frames?, delay?, order?, offsetX?, offsetY?}, ... } } has it walk a round (cosmetic, local).\n"
 	    "Kept when the town is registered again. In Tristram not in a Hellfire game (its map has no such building).",
 	    LuaSetNpc);
 

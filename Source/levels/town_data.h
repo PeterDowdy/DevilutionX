@@ -99,6 +99,27 @@ struct TownNpcPlacement {
  * the round when the town is built (entering it, a loaded game).
  */
 struct TownNpcWalk {
+	/**
+	 * @brief A square of the round where the NPC pauses for `ticks` game ticks.
+	 *
+	 * Without `animPath`, the NPC shows its standing animation. With `animPath`, it switches to that
+	 * station-specific single-direction `.cel` or `.cl2` animation for the duration of the pause.
+	 */
+	struct Pause {
+		Point position;
+		uint16_t ticks = 0;
+		/** Optional station animation path without extension (`.cel` or `.cl2`), e.g. "towners\\smith\\smith_bellows". */
+		std::optional<std::string> animPath;
+		/** Optional frame count for the station animation (defaults to loaded sprite count). */
+		std::optional<uint8_t> animFrames;
+		/** Optional ticks per frame for the station animation (defaults to NPC's standing delay). */
+		std::optional<int16_t> animDelay;
+		/** Optional 0-based frame sequence for the station animation (empty/unset plays 0..frames-1). */
+		std::optional<std::vector<uint8_t>> animOrder;
+		/** Optional screen pixel offset applied while this station animation is active. */
+		Displacement offset = { 0, 0 };
+	};
+
 	/** the walk: a sprite sheet of 8 directions (Direction order, as a monster's walk), e.g. "towners\\townwmn1\\wmnw" */
 	std::string animPath;
 	/** frames per direction: one loop of them is one step (a square, as a hero's walk) */
@@ -107,8 +128,8 @@ struct TownNpcWalk {
 	int16_t animDelay = 2;
 	/** the round (at least 2 squares) */
 	std::vector<Point> path;
-	/** squares of the round where the NPC stands (its own animation) for some game ticks */
-	std::vector<std::pair<Point, uint16_t>> pauses;
+	/** squares of the round where the NPC pauses (standing or playing a station animation) for some game ticks */
+	std::vector<Pause> pauses;
 };
 
 struct TownNpc {

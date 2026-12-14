@@ -124,6 +124,8 @@ struct Towner {
 	std::shared_ptr<const TownNpcWalk> walk;
 	/** the walk's frames, 8 directions */
 	OptionalOwnedClxSpriteSheet walkSprites;
+	/** Optional station pause animations indexed parallel to `walk->pauses` (nullopt when a pause uses the standing animation). */
+	std::vector<OptionalOwnedClxSpriteList> walkPauseSprites;
 	/** its standing animation (`ownedAnim`), shown when it stands, with its frame count, frame time and frame order */
 	uint8_t standLen = 0;
 	int16_t standDelay = 0;
@@ -133,7 +135,9 @@ struct Towner {
 	int16_t walkTick = 0;
 	uint16_t walkWait = 0;
 	uint16_t walkIndex = 0;
-	/** whether the walk sheet is shown (else the standing animation) */
+	/** Index into `walk->pauses` of the currently active station pause animation, or nullopt when walking or showing the standing animation. */
+	std::optional<size_t> activePauseIndex;
+	/** whether the walk sheet is shown (else the standing or station pause animation) */
 	bool walkShown = false;
 
 	[[nodiscard]] ClxSprite currentSprite() const

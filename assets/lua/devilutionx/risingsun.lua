@@ -148,4 +148,33 @@ towns.addInterior(0, {
   },
 })
 
-towns.setNpc(0, { role = "smith", x = 62, y = 62 })
+-- Griswold works his Forge Yard routine: Hammer Blade (62,62) -> Stand/Rest (63,62) -> Quench Blade (63,61) ->
+-- Make Nails & Toss (62,61) -> Pump Bellows (61,61), stowing his tools cleanly on each intro/outro transition.
+towns.setNpc(0, { role = "smith", x = 62, y = 62,
+  walk = { anim = "towners\\smith\\smithw", frames = 8, delay = 3,
+    path = { { 62, 62 }, { 63, 62 }, { 63, 61 }, { 62, 61 }, { 61, 61 } },
+    pauses = {
+      { x = 62, y = 62, ticks = 144, anim = "towners\\smith\\smith_hammer", frames = 20, delay = 3,
+        order = { 0, 1, 2,
+          3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+          3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+          3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+          17, 18, 19 } },
+      { x = 63, y = 62, ticks = 90 },
+      { x = 63, y = 61, ticks = 102, anim = "towners\\smith\\smith_quench", frames = 20, delay = 3,
+        order = { 0, 1, 2,
+          3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+          3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+          17, 18, 19 } },
+      { x = 62, y = 61, ticks = 126, anim = "towners\\smith\\smith_nails", frames = 24, delay = 3,
+        order = { 0, 1, 2,
+          3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+          3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+          21, 22, 23 } },
+      { x = 61, y = 61, ticks = 120, anim = "towners\\smith\\smith_bellows", frames = 16, delay = 3,
+        order = { 0, 1,
+          2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+          2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+          2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+          14, 15 } },
+    } } })

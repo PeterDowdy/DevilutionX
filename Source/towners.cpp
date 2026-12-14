@@ -114,6 +114,16 @@ void InitTownerInfo(Towner &towner, const TownerData &townerData, const TownerDa
 	}
 }
 
+OptionalOwnedClxSpriteList LoadTownerPauseAnim(const char *path, uint16_t width)
+{
+	if (OptionalOwnedClxSpriteList cel = LoadOptionalCel(path, width))
+		return cel;
+	if (auto cl2 = LoadCl2WithStatus(path, width); cl2.has_value())
+		return std::move(*cl2);
+	LogError("Towner walk pause animation '{}' not found as .cel or .cl2", path);
+	return std::nullopt;
+}
+
 void LoadTownerAnimations(Towner &towner, const char *path, int frames, int delay)
 {
 	towner.ownedAnim = std::nullopt;
@@ -143,9 +153,19 @@ void InitTownerFromData(Towner &towner, const TownerDataEntry &entry)
 	// a walking NPC (TownNpcWalk): its walk sheet beside its standing animation; it stands on its first square of the round
 	towner.walk = nullptr;
 	towner.walkSprites = std::nullopt;
+	towner.walkPauseSprites.clear();
+	towner.activePauseIndex = std::nullopt;
 	if (entry.walk != nullptr && entry.walk->path.size() >= 2 && towner.ownedAnim) {
 		towner.walk = entry.walk;
 		towner.walkSprites.emplace(LoadCl2Sheet(entry.walk->animPath.c_str(), towner._tAnimWidth));
+		towner.walkPauseSprites.reserve(entry.walk->pauses.size());
+		for (const TownNpcWalk::Pause &pause : entry.walk->pauses) {
+			if (pause.animPath.has_value() && !pause.animPath->empty()) {
+				towner.walkPauseSprites.push_back(LoadTownerPauseAnim(pause.animPath->c_str(), towner._tAnimWidth));
+			} else {
+				towner.walkPauseSprites.emplace_back(std::nullopt);
+			}
+		}
 		towner.standLen = towner._tAnimLen;
 		towner.standDelay = towner._tAnimDelay;
 		towner.standOrder = towner.animOrder;
@@ -1053,20 +1073,29 @@ void FreeTownerGFX()
 {
 	for (Towner &towner : Towners) {
 		towner.ownedAnim = std::nullopt;
+		towner.walkSprites = std::nullopt;
+		towner.walkPauseSprites.clear();
+		towner.activePauseIndex = std::nullopt;
 	}
 	CowSprites = std::nullopt;
 }
 
 namespace {
 
-/** Ticks a walker stands on this square of its round (TownNpcWalk::pauses), 0 for none. */
-uint16_t WalkPauseAt(const TownNpcWalk &walk, Point square)
+/** Index into `walk.pauses` for this square, or nullopt when the walker does not pause here. */
+std::optional<size_t> WalkPauseIndexAt(const TownNpcWalk &walk, Point square)
 {
-	for (const auto &[at, ticks] : walk.pauses) {
-		if (at == square)
-			return ticks;
+	for (size_t i = 0; i < walk.pauses.size(); i++) {
+		if (walk.pauses[i].position == square)
+			return i;
 	}
-	return 0;
+	return std::nullopt;
+}
+
+/** Is the local player currently talking to the walker `index` (dialog text or store open)? */
+bool IsWalkerTalking(size_t index)
+{
+	return TalkingTownerIndex == index && (qtextflag || IsPlayerInStore());
 }
 
 /** Does the local player hold the walker `index` still: pointing at it, walking up to talk to it, or talking to it (its text, its store)? */
@@ -1076,20 +1105,53 @@ bool IsWalkerHeld(size_t index)
 		return true;
 	if (MyPlayer != nullptr && MyPlayer->destAction == ACTION_TALK && MyPlayer->destParam1 == static_cast<int>(index))
 		return true;
-	return TalkingTownerIndex == index && (qtextflag || IsPlayerInStore());
+	return IsWalkerTalking(index);
 }
 
 void WalkerStand(Towner &towner)
 {
-	if (!towner.walkShown)
+	if (!towner.walkShown && !towner.activePauseIndex.has_value())
 		return;
 	towner.walkShown = false;
+	towner.activePauseIndex = std::nullopt;
 	towner.anim.emplace(*towner.ownedAnim);
 	towner._tAnimLen = towner.standLen;
 	towner._tAnimDelay = towner.standDelay;
 	towner.animOrder = towner.standOrder;
-	towner._tAnimFrame = 0;
 	towner._tAnimFrameCnt = 0;
+	towner._tAnimFrame = !towner.animOrder.empty() ? towner.animOrder[0] : 0;
+	towner._tAnimCnt = 0;
+}
+
+void WalkerPause(Towner &towner, size_t pauseIndex)
+{
+	if (pauseIndex >= towner.walk->pauses.size()
+	    || pauseIndex >= towner.walkPauseSprites.size()
+	    || !towner.walkPauseSprites[pauseIndex].has_value()) {
+		WalkerStand(towner);
+		return;
+	}
+	if (!towner.walkShown && towner.activePauseIndex == pauseIndex)
+		return;
+	const TownNpcWalk::Pause &pause = towner.walk->pauses[pauseIndex];
+	const ClxSpriteList sprites = *towner.walkPauseSprites[pauseIndex];
+	const uint8_t spriteCount = static_cast<uint8_t>(std::clamp<size_t>(sprites.numSprites(), 1, 255));
+	towner.walkShown = false;
+	towner.activePauseIndex = pauseIndex;
+	towner.anim.emplace(sprites);
+	towner._tAnimLen = pause.animFrames.has_value()
+	    ? std::min(*pause.animFrames, spriteCount)
+	    : spriteCount;
+	towner._tAnimDelay = std::max<int16_t>(pause.animDelay.value_or(towner.standDelay), 1);
+	if (pause.animOrder.has_value() && !pause.animOrder->empty()) {
+		towner.animOrder = *pause.animOrder;
+	} else {
+		towner.animOrder = {};
+	}
+	towner._tAnimFrameCnt = 0;
+	towner._tAnimFrame = !towner.animOrder.empty()
+	    ? std::min<uint8_t>(towner.animOrder[0], spriteCount - 1)
+	    : 0;
 	towner._tAnimCnt = 0;
 }
 
@@ -1099,6 +1161,7 @@ void WalkerStep(Towner &towner, Point next)
 	const ClxSpriteList sprites = (*towner.walkSprites)[static_cast<size_t>(dir)];
 	const bool walking = towner.walkShown;
 	towner.walkShown = true;
+	towner.activePauseIndex = std::nullopt;
 	towner.anim.emplace(sprites);
 	towner._tAnimLen = towner.walk->animFrames;
 	towner._tAnimDelay = towner.walk->animDelay;
@@ -1122,11 +1185,25 @@ void ProcessWalker(Towner &towner, size_t index)
 			return;
 		towner.walkFrom = towner.position;
 		towner.walkTick = 0;
-		towner.walkWait = WalkPauseAt(walk, towner.position);
+		if (std::optional<size_t> pauseIdx = WalkPauseIndexAt(walk, towner.position)) {
+			towner.walkWait = walk.pauses[*pauseIdx].ticks;
+		} else {
+			towner.walkWait = 0;
+		}
 	}
 	if (towner.walkWait > 0) {
-		towner.walkWait--;
-		WalkerStand(towner);
+		if (IsWalkerTalking(index)) {
+			WalkerStand(towner);
+			return;
+		}
+		if (!IsWalkerHeld(index)) {
+			towner.walkWait--;
+		}
+		if (std::optional<size_t> pauseIdx = WalkPauseIndexAt(walk, towner.position)) {
+			WalkerPause(towner, *pauseIdx);
+		} else {
+			WalkerStand(towner);
+		}
 		return;
 	}
 	const size_t nextIndex = (towner.walkIndex + 1u) % walk.path.size();
@@ -1160,8 +1237,13 @@ Point TownerDrawSquare(const Towner &towner)
 
 Displacement TownerWalkOffset(const Towner &towner)
 {
-	if (towner.walk == nullptr || towner.walkFrom == towner.position)
+	if (towner.walk == nullptr)
 		return {};
+	if (towner.walkFrom == towner.position) {
+		if (towner.activePauseIndex.has_value() && *towner.activePauseIndex < towner.walk->pauses.size())
+			return towner.walk->pauses[*towner.activePauseIndex].offset;
+		return {};
+	}
 	const Point square = TownerDrawSquare(towner);
 	const int total = TownerStepTicks(towner);
 	const int t = std::clamp<int>(towner.walkTick, 0, total);
