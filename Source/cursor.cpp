@@ -800,18 +800,29 @@ bool CheckShelfItemHover(Point mousePos)
 		return false;
 
 	const std::optional<RenderedShelfItem> hit = HitTestShelfItem(mousePos);
-	if (!hit.has_value())
-		return false;
+	if (hit.has_value()) {
+		const Item *item = GetShelfItem(hit->isPremium, hit->itemIndex);
+		if (item == nullptr)
+			return false;
 
-	const Item *item = GetShelfItem(hit->isPremium, hit->itemIndex);
-	if (item == nullptr)
-		return false;
+		const int price = item->_iIdentified ? item->_iIvalue : item->_ivalue;
+		InfoString = FormatRuntime(_("{:s} - {:s} gold"), std::string_view(item->getName()), FormatInteger(price));
+		InfoColor = PlayerCanAfford(price) ? item->getTextColor() : UiFlags::ColorRed;
+		UpdateHoveredShelfItem(mousePos);
+		ClearHoveredTownLedger();
+		return true;
+	}
 
-	const int price = item->_iIdentified ? item->_iIvalue : item->_ivalue;
-	InfoString = FormatRuntime(_("{:s} - {:s} gold"), std::string_view(item->getName()), FormatInteger(price));
-	InfoColor = PlayerCanAfford(price) ? item->getTextColor() : UiFlags::ColorRed;
-	UpdateHoveredShelfItem(mousePos);
-	return true;
+	const std::optional<RenderedTownLedger> ledgerHit = HitTestTownLedger(mousePos);
+	if (ledgerHit.has_value()) {
+		InfoString = ledgerHit->config.title;
+		InfoColor = ledgerHit->config.isPremium ? UiFlags::ColorGold : UiFlags::ColorWhite;
+		ClearHoveredShelfItem();
+		UpdateHoveredTownLedger(mousePos);
+		return true;
+	}
+
+	return false;
 }
 
 bool SelectUnderCursor(const Point currentTile, bool flipflag);

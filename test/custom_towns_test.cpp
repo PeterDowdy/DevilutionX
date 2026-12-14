@@ -50,6 +50,7 @@
 #include "player.h"
 #include "portal.h"
 #include "qol/stash.h"
+#include "qol/visual_store.h"
 #include "quests.h"
 #include "stores.h"
 #include "tables/itemdat.h"
@@ -1851,6 +1852,102 @@ TEST(LiveItemShelfShop, ReturnItemRefunds100PercentUntilDungeonEntry)
 
 	InitStores();
 	Stash.gold = 0;
+}
+
+TEST(LiveItemShelfShop, WallLedgersParseHoverClickOpenVisualStoreAndRecordReturns)
+{
+	HeadlessMode = true;
+	LoadCoreArchives();
+	LoadItemData();
+	BuiltInTownAdditions = false;
+	LuaInitialize();
+	GetTownRegistry().ResetModTowns();
+	InitializeTristram();
+
+	{
+		sol::environment sandbox = CreateLuaSandbox();
+		const char *script = R"(
+local towns = require("devilutionx.towns")
+local ok = towns.addInterior(0, {
+  name = "Griswold's Smithy",
+  squares = { { x0 = 64, y0 = 55, x1 = 72, y1 = 63 } },
+  ledgers = {
+    { x = 64, y = 56, offsetX = 6,  offsetY = -44, premium = false, sprite = "sprite/shelf/parchment_basic.png",
+      title = "Griswold's Stock Ledger",   hint = "Click to browse regular items" },
+    { x = 71, y = 56, offsetX = -4, offsetY = -44, premium = true,  sprite = "sprite/shelf/parchment_premium.png",
+      title = "Griswold's Premium Ledger", hint = "Click to browse premium items" },
+  },
+})
+assert(ok)
+)";
+		ASSERT_TRUE(GetLuaState().safe_script(script, sandbox).valid());
+	}
+	InitializeTristram();
+
+	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+	ASSERT_EQ(tristram.interiors.size(), 1U);
+	const auto &ledgers = tristram.interiors[0].ledgers;
+	ASSERT_EQ(ledgers.size(), 2U);
+	EXPECT_EQ(ledgers[0].square, Point(64, 56));
+	EXPECT_FALSE(ledgers[0].isPremium);
+	EXPECT_EQ(ledgers[0].sprite, "sprite/shelf/parchment_basic.png");
+	EXPECT_EQ(ledgers[0].title, "Griswold's Stock Ledger");
+	EXPECT_EQ(ledgers[1].square, Point(71, 56));
+	EXPECT_TRUE(ledgers[1].isPremium);
+	EXPECT_EQ(ledgers[1].sprite, "sprite/shelf/parchment_premium.png");
+	EXPECT_EQ(ledgers[1].title, "Griswold's Premium Ledger");
+
+	// Set up active town interior, player, and rendered ledger hitboxes
+	leveltype = DTYPE_TOWN;
+	BuildTownInteriors(tristram);
+	SetTownInteriorOpennessForTest(0, 1.F);
+	InitStores();
+	Players.resize(1);
+	MyPlayerId = 0;
+	MyPlayer = &Players[0];
+	*MyPlayer = {};
+	MyPlayer->_pClass = HeroClass::Warrior;
+	pcurs = CURSOR_HAND;
+	qtextflag = false;
+	IsStashOpen = false;
+	CloseVisualStore();
+
+	ClearTownShelfState();
+	RecordRenderedTownLedger({ { 120, 80 }, { 40, 56 } }, ledgers[0]);
+	RecordRenderedTownLedger({ { 420, 80 }, { 40, 56 } }, ledgers[1]);
+
+	// Hover hit-test
+	UpdateHoveredTownLedger({ 135, 100 });
+	EXPECT_TRUE(IsTownLedgerHovered({ 64, 56 }, false));
+	EXPECT_FALSE(IsTownLedgerHovered({ 71, 56 }, true));
+
+	// Click regular parchment -> opens Visual Store on Smith Basic tab
+	ASSERT_TRUE(TryClickShelfItem({ 135, 100 }));
+	EXPECT_TRUE(IsVisualStoreOpen);
+	EXPECT_EQ(VisualStore.vendor, VisualStoreVendor::Smith);
+	EXPECT_EQ(VisualStore.activeTab, VisualStoreTab::Basic);
+	CloseVisualStore();
+
+	// Click premium parchment -> opens Visual Store on Smith Premium tab
+	ASSERT_TRUE(TryClickShelfItem({ 435, 100 }));
+	EXPECT_TRUE(IsVisualStoreOpen);
+	EXPECT_EQ(VisualStore.vendor, VisualStoreVendor::Smith);
+	EXPECT_EQ(VisualStore.activeTab, VisualStoreTab::Premium);
+	CloseVisualStore();
+
+	// Recording a Visual Store purchase adds to Griswold's Return item ledger
+	Item bought = MakeTestShelfItem(ItemType::Sword, ICLASS_WEAPON, "Short Sword", 900, 4, 12, 0, 50, IDI_WARRIOR);
+	bought._iSeed = 777;
+	RecordSmithReturnPurchase(bought, 900, true);
+	EXPECT_EQ(GetSmithReturnLedgerSize(), 1U);
+
+	ClearTownShelfState();
+	InitStores();
+	BuildTownInteriors(TownConfig {});
+	GetTownRegistry().ResetModTowns();
+	InitializeTristram();
+	LuaShutdown();
+	BuiltInTownAdditions = true;
 }
 
 } // namespace

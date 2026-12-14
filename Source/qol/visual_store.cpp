@@ -663,6 +663,7 @@ void CheckVisualStoreItem(Point mousePosition, bool isCtrlHeld, bool isShiftHeld
 	// Remove item from store (vendor-specific handling)
 	switch (VisualStore.vendor) {
 	case VisualStoreVendor::Smith: {
+		RecordSmithReturnPurchase(item, price, VisualStore.activeTab == VisualStoreTab::Premium);
 		if (VisualStore.activeTab == VisualStoreTab::Premium) {
 			// Premium items get replaced
 			PremiumItems[itemIndex].clear();

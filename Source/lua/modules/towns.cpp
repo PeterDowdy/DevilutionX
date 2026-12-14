@@ -671,6 +671,26 @@ std::optional<TownShelf> ParseTownShelf(const sol::table &t)
 	return shelf;
 }
 
+std::optional<TownLedger> ParseTownLedger(const sol::table &t)
+{
+	sol::optional<int> lx = t["x"];
+	sol::optional<int> ly = t["y"];
+	sol::optional<std::string> sprite = t["sprite"];
+	if (!lx || !ly || !sprite || sprite->empty() || !InDungeonBounds({ *lx, *ly })) {
+		LogError("towns.addInterior: ledgers[] needs x, y on the map and a sprite path");
+		return std::nullopt;
+	}
+	TownLedger ledger;
+	ledger.square = { *lx, *ly };
+	ledger.offsetX = static_cast<int16_t>(std::clamp(t["offsetX"].get_or(0), -256, 256));
+	ledger.offsetY = static_cast<int16_t>(std::clamp(t["offsetY"].get_or(-36), -256, 256));
+	ledger.isPremium = t["premium"].get_or(false);
+	ledger.sprite = *sprite;
+	ledger.title = t["title"].get_or<std::string>(ledger.isPremium ? "Griswold's Premium Ledger" : "Griswold's Stock Ledger");
+	ledger.hint = t["hint"].get_or<std::string>(ledger.isPremium ? "Click to browse premium items" : "Click to browse regular items");
+	return ledger;
+}
+
 bool LuaAddInterior(int townId, const sol::table &config)
 {
 	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId) {
@@ -735,6 +755,12 @@ bool LuaAddInterior(int townId, const sol::table &config)
 		for (const auto &kv : *list) {
 			if (std::optional<TownShelf> shelf = ParseTownShelf(kv.second.as<sol::table>()))
 				interior.shelves.push_back(std::move(*shelf));
+		}
+	}
+	if (sol::optional<sol::table> list = config["ledgers"]) {
+		for (const auto &kv : *list) {
+			if (std::optional<TownLedger> ledger = ParseTownLedger(kv.second.as<sol::table>()))
+				interior.ledgers.push_back(std::move(*ledger));
 		}
 	}
 	if (sol::optional<sol::table> extLight = config["exteriorLightSquares"]) {

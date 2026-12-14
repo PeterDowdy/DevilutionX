@@ -225,6 +225,20 @@ struct TownShelf {
 };
 
 /**
+ * @brief An interactive hanging wall parchment/ledger inside a town interior (Griswold's Stock / Premium Ledger):
+ * rendered in world space with dynamic lighting, hoverable for title/hint, and clickable to open the Visual Store.
+ */
+struct TownLedger {
+	Point square;
+	int16_t offsetX = 0;
+	int16_t offsetY = -36;
+	bool isPremium = false;
+	std::string sprite;
+	std::string title;
+	std::string hint;
+};
+
+/**
  * @brief A building's inside within a town (the tavern in Tristram): squares that are part of the town's map like any other (its pieces,
  * solidity, paths, NPCs and items are the same for every player), with a roof each player's view puts over them or takes away.
  *
@@ -247,6 +261,8 @@ struct TownInterior {
 	std::optional<std::array<uint8_t, 3>> tint;
 	/** live shop shelves displaying Griswold's SmithItems/PremiumItems on their squares */
 	std::vector<TownShelf> shelves;
+	/** interactive hanging wall parchments/ledgers opening Griswold's Visual Store (regular or premium tab) */
+	std::vector<TownLedger> ledgers;
 	/** exterior squares around this building that always receive dynamic HD light (e.g. open-air forge yard) */
 	std::vector<TownRect> exteriorLightSquares;
 

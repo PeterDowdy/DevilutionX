@@ -213,6 +213,9 @@ bool OpenShelfBuyConfirm(bool isPremium, int itemIndex);
  */
 bool TryClickShelfItem(Point mousePos);
 
+/** @brief Records a Griswold purchase (from shelves or Visual Store) in the session return ledger. */
+void RecordSmithReturnPurchase(const Item &item, int price, bool isPremium);
+
 /** @brief Clears Griswold's session-only return ledger (called when entering a dungeon or starting/loading a game). */
 void ClearSmithReturnLedger();
 

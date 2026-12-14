@@ -244,4 +244,25 @@ bool IsShelfItemHovered(bool isPremium, int itemIndex);
 /** @brief Builds the name, stat lines, and price tooltip data for a shelf item. */
 ShelfTooltipData BuildShelfTooltipData(const Item &item);
 
+/** @brief Screen-space hit record for a rendered interactive wall ledger. */
+struct RenderedTownLedger {
+	Rectangle bounds;
+	TownLedger config;
+};
+
+/** @brief Interactive wall ledgers for the current frame (across all open interiors). */
+const std::vector<TownLedger> &GetFrameTownLedgers();
+/** @brief Records the screen-space bounding box of a wall ledger drawn this frame. */
+void RecordRenderedTownLedger(const Rectangle &screenBounds, const TownLedger &config);
+/** @brief Hit-tests a screen position against this frame's rendered wall ledgers. */
+std::optional<RenderedTownLedger> HitTestTownLedger(Point screenPos);
+/** @brief Updates the hovered wall ledger from the given screen position. */
+void UpdateHoveredTownLedger(Point screenPos);
+/** @brief Clears the currently hovered wall ledger. */
+void ClearHoveredTownLedger();
+/** @brief Returns the currently hovered wall ledger, if any. */
+const std::optional<RenderedTownLedger> &GetHoveredTownLedger();
+/** @brief Returns true if the given wall ledger is currently hovered. */
+bool IsTownLedgerHovered(Point square, bool isPremium);
+
 } // namespace devilution

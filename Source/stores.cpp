@@ -2406,11 +2406,28 @@ bool TryClickShelfItem(Point mousePos)
 		return false;
 
 	const std::optional<RenderedShelfItem> hit = HitTestShelfItem(mousePos);
-	if (!hit.has_value())
-		return false;
+	if (hit.has_value()) {
+		ClearHoveredShelfItem();
+		ClearHoveredTownLedger();
+		return OpenShelfBuyConfirm(hit->isPremium, hit->itemIndex);
+	}
 
-	ClearHoveredShelfItem();
-	return OpenShelfBuyConfirm(hit->isPremium, hit->itemIndex);
+	const std::optional<RenderedTownLedger> ledgerHit = HitTestTownLedger(mousePos);
+	if (ledgerHit.has_value()) {
+		ClearHoveredShelfItem();
+		ClearHoveredTownLedger();
+		OpenVisualStore(VisualStoreVendor::Smith);
+		if (ledgerHit->config.isPremium)
+			SetVisualStoreTab(VisualStoreTab::Premium);
+		return true;
+	}
+
+	return false;
+}
+
+void RecordSmithReturnPurchase(const Item &item, int price, bool isPremium)
+{
+	RecordSmithPurchase(item, price, isPremium);
 }
 
 void ClearSmithReturnLedger()

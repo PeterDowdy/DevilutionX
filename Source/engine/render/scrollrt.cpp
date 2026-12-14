@@ -1008,8 +1008,40 @@ struct QueuedShelfDraw {
 };
 std::vector<QueuedShelfDraw> QueuedShelfDraws;
 
+struct QueuedLedgerDraw {
+	TownLedger config;
+	Point targetBufferPosition;
+	int lightTableIndex = 0;
+};
+std::vector<QueuedLedgerDraw> QueuedLedgerDraws;
+
 void DrawTownShelfItems(const Surface &out)
 {
+	// Draw interactive hanging wall ledgers first (mounted on walls behind shelf stands)
+	for (const QueuedLedgerDraw &q : QueuedLedgerDraws) {
+		const TownLedger &ledger = q.config;
+		const Point anchor { q.targetBufferPosition.x + 32 + ledger.offsetX, q.targetBufferPosition.y - 16 + ledger.offsetY };
+		const bool isHovered = IsTownLedgerHovered(ledger.square, ledger.isPremium);
+		const uint8_t outlineColor = ledger.isPremium ? ICOL_YELLOW : ICOL_WHITE;
+
+		Rectangle dest { { anchor.x - 16, anchor.y - 40 }, { 32, 40 } };
+		if (hd::Enabled()) {
+			hd::DrawShelfSprite(out, ledger.sprite, anchor, q.lightTableIndex,
+			    LightTables[0].data(), NumLightingLevels, isHovered, outlineColor, dest);
+		}
+
+		Rectangle screenBounds = dest;
+		if (ZoomView) {
+			const int viewportOffsetX = (CanPanelsCoverView() && IsLeftPanelOpen()) ? SidePanelSize.width : 0;
+			screenBounds = {
+				{ viewportOffsetX + dest.position.x * 2, dest.position.y * 2 },
+				{ dest.size.width * 2, dest.size.height * 2 },
+			};
+		}
+		RecordRenderedTownLedger(screenBounds, ledger);
+	}
+	QueuedLedgerDraws.clear();
+
 	if (QueuedShelfDraws.empty())
 		return;
 	// Draw back-to-front by screen Y (anchor.y) so nearer stands naturally overlap farther ones on the same table/counter,
@@ -1086,11 +1118,16 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 				ClxDraw(out, position, sprite);
 		}
 
-		// Queue live shop shelf items anchored to this tile (drawn in DrawTownShelfItems after DrawTileContent so adjacent tables/walls never clip stands)
+		// Queue live shop shelf items and interactive wall ledgers anchored to this tile
 		for (const ShelfDisplayItem &entry : GetFrameShelfItems()) {
 			if (entry.tile != tilePosition)
 				continue;
 			QueuedShelfDraws.push_back({ entry, targetBufferPosition, lightTableIndex });
+		}
+		for (const TownLedger &ledger : GetFrameTownLedgers()) {
+			if (ledger.square != tilePosition)
+				continue;
+			QueuedLedgerDraws.push_back({ ledger, targetBufferPosition, lightTableIndex });
 		}
 	}
 
@@ -1965,6 +2002,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	UpdateTownInteriorViews(GetMillisecondsSinceStartup());
 	BeginTownShelfFrame();
 	QueuedShelfDraws.clear();
+	QueuedLedgerDraws.clear();
 	PrepareRenderLights();
 
 	Lightmap lightmap = Lightmap::build(position, Point {} + offset,
@@ -2027,13 +2065,44 @@ void DrawShelfItemTooltip(const Surface &out)
 	    && !(IsRightPanelOpen() && GetRightPanel().contains(MousePosition));
 	if (!canHoverShelf) {
 		ClearHoveredShelfItem();
+		ClearHoveredTownLedger();
 		return;
 	}
 
 	UpdateHoveredShelfItem(MousePosition);
 	const std::optional<RenderedShelfItem> &hovered = GetHoveredShelfItem();
-	if (!hovered.has_value())
+	if (!hovered.has_value()) {
+		UpdateHoveredTownLedger(MousePosition);
+		const std::optional<RenderedTownLedger> &hoveredLedger = GetHoveredTownLedger();
+		if (!hoveredLedger.has_value())
+			return;
+		const TownLedger &ledger = hoveredLedger->config;
+		const int lineHeight = IsSmallFontTall() ? 18 : 14;
+		constexpr int PadX = 10;
+		constexpr int PadY = 6;
+		const int maxTextWidth = std::max({ GetLineWidth(ledger.title), GetLineWidth(ledger.hint), 140 });
+		const int boxW = std::min(maxTextWidth + PadX * 2, std::max(140, gnScreenWidth - 16));
+		const int boxH = PadY * 2 + 2 * lineHeight;
+		int boxX = hoveredLedger->bounds.position.x + hoveredLedger->bounds.size.width / 2 - boxW / 2;
+		int boxY = hoveredLedger->bounds.position.y - boxH - 8;
+		if (boxY < 4)
+			boxY = hoveredLedger->bounds.position.y + hoveredLedger->bounds.size.height + 8;
+		boxX = std::clamp(boxX, 4, std::max(4, gnScreenWidth - boxW - 4));
+		boxY = std::clamp(boxY, 4, std::max(4, gnViewportHeight - boxH - 4));
+
+		const Rectangle box { { boxX, boxY }, { boxW, boxH } };
+		DrawHalfTransparentRectTo(out, box.position.x, box.position.y, box.size.width, box.size.height);
+		DrawHalfTransparentRectTo(out, box.position.x, box.position.y, box.size.width, box.size.height);
+		UnsafeDrawBorder2px(out, box, PAL8_YELLOW + 2);
+
+		const int textX = box.position.x + PadX;
+		const int textW = box.size.width - PadX * 2;
+		const UiFlags titleColor = ledger.isPremium ? UiFlags::ColorGold : UiFlags::ColorWhite;
+		DrawString(out, ledger.title, { { textX, box.position.y + PadY }, { textW, lineHeight } }, { .flags = titleColor | UiFlags::AlignCenter });
+		DrawString(out, ledger.hint, { { textX, box.position.y + PadY + lineHeight }, { textW, lineHeight } }, { .flags = UiFlags::ColorWhitegold | UiFlags::AlignCenter });
 		return;
+	}
+	ClearHoveredTownLedger();
 
 	const Item *item = GetShelfItem(hovered->isPremium, hovered->itemIndex);
 	if (item == nullptr)

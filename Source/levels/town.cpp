@@ -971,6 +971,9 @@ namespace {
 std::vector<ShelfDisplayItem> FrameShelfItems;
 std::vector<RenderedShelfItem> RenderedShelfItems;
 std::optional<RenderedShelfItem> HoveredShelfItem;
+std::vector<TownLedger> FrameTownLedgers;
+std::vector<RenderedTownLedger> RenderedTownLedgers;
+std::optional<RenderedTownLedger> HoveredTownLedger;
 
 bool MatchesBasicShelfCategory(const Item &item, ShelfCategory category)
 {
@@ -1199,24 +1202,37 @@ void ClearTownShelfState()
 	FrameShelfItems.clear();
 	RenderedShelfItems.clear();
 	HoveredShelfItem.reset();
+	FrameTownLedgers.clear();
+	RenderedTownLedgers.clear();
+	HoveredTownLedger.reset();
 }
 
 void BeginTownShelfFrame()
 {
 	FrameShelfItems.clear();
 	RenderedShelfItems.clear();
+	FrameTownLedgers.clear();
+	RenderedTownLedgers.clear();
 	if (leveltype != DTYPE_TOWN || Interiors.empty()) {
 		HoveredShelfItem.reset();
+		HoveredTownLedger.reset();
 		return;
 	}
 	for (size_t i = 0; i < Interiors.size(); i++) {
-		if (Interiors[i].shelves.empty() || TownInteriorOpenness(static_cast<int>(i)) <= 0.F)
+		if (TownInteriorOpenness(static_cast<int>(i)) <= 0.F)
 			continue;
-		std::vector<ShelfDisplayItem> items = BuildShelfDisplayItems(Interiors[i]);
-		FrameShelfItems.insert(FrameShelfItems.end(), items.begin(), items.end());
+		if (!Interiors[i].shelves.empty()) {
+			std::vector<ShelfDisplayItem> items = BuildShelfDisplayItems(Interiors[i]);
+			FrameShelfItems.insert(FrameShelfItems.end(), items.begin(), items.end());
+		}
+		if (!Interiors[i].ledgers.empty()) {
+			FrameTownLedgers.insert(FrameTownLedgers.end(), Interiors[i].ledgers.begin(), Interiors[i].ledgers.end());
+		}
 	}
 	if (FrameShelfItems.empty())
 		HoveredShelfItem.reset();
+	if (FrameTownLedgers.empty())
+		HoveredTownLedger.reset();
 }
 
 const std::vector<ShelfDisplayItem> &GetFrameShelfItems()
@@ -1322,6 +1338,47 @@ ShelfTooltipData BuildShelfTooltipData(const Item &item)
 	}
 
 	return data;
+}
+
+const std::vector<TownLedger> &GetFrameTownLedgers()
+{
+	return FrameTownLedgers;
+}
+
+void RecordRenderedTownLedger(const Rectangle &screenBounds, const TownLedger &config)
+{
+	RenderedTownLedgers.push_back({ screenBounds, config });
+}
+
+std::optional<RenderedTownLedger> HitTestTownLedger(Point screenPos)
+{
+	for (auto it = RenderedTownLedgers.rbegin(); it != RenderedTownLedgers.rend(); ++it) {
+		if (it->bounds.contains(screenPos))
+			return *it;
+	}
+	return std::nullopt;
+}
+
+void UpdateHoveredTownLedger(Point screenPos)
+{
+	HoveredTownLedger = HitTestTownLedger(screenPos);
+}
+
+void ClearHoveredTownLedger()
+{
+	HoveredTownLedger.reset();
+}
+
+const std::optional<RenderedTownLedger> &GetHoveredTownLedger()
+{
+	return HoveredTownLedger;
+}
+
+bool IsTownLedgerHovered(Point square, bool isPremium)
+{
+	return HoveredTownLedger.has_value()
+	    && HoveredTownLedger->config.square == square
+	    && HoveredTownLedger->config.isPremium == isPremium;
 }
 
 } // namespace devilution

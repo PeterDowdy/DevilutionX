@@ -140,6 +140,12 @@ towns.addInterior(0, {
     { category = "helm",    squares = { { 68, 62 }, { 69, 62 } }, offsetY = -26 },
     { category = "premium", squares = { { 71, 57 }, { 71, 58 }, { 71, 59 } }, offsetY = -30 },
   },
+  ledgers = {
+    { x = 64, y = 56, offsetX = 6,  offsetY = -44, premium = false, sprite = "sprite/shelf/parchment_basic.png",
+      title = "Griswold's Stock Ledger",   hint = "Click to browse regular items" },
+    { x = 71, y = 56, offsetX = -4, offsetY = -44, premium = true,  sprite = "sprite/shelf/parchment_premium.png",
+      title = "Griswold's Premium Ledger", hint = "Click to browse premium items" },
+  },
 })
 
 towns.setNpc(0, { role = "smith", x = 62, y = 62 })
