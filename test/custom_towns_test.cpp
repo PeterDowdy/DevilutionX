@@ -1749,4 +1749,98 @@ TEST(LiveItemShelfShop, ClickToBuyConfirmApproveRejectAndNoMoney)
 	Stash.gold = 0;
 }
 
+TEST(LiveItemShelfShop, GriswoldMenuHasTalkRepairSellReturnAndNoBuy)
+{
+	HeadlessMode = true;
+	LoadCoreArchives();
+	InitStores();
+	Players.resize(1);
+	MyPlayerId = 0;
+	MyPlayer = &Players[0];
+	*MyPlayer = {};
+
+	StartStore(TalkID::Smith);
+	EXPECT_EQ(ActiveStore, TalkID::Smith);
+	EXPECT_EQ(GetStoreLineTextForTest(10), "Talk to Griswold");
+	EXPECT_EQ(GetStoreLineTextForTest(12), "Repair items");
+	EXPECT_EQ(GetStoreLineTextForTest(14), "Sell items");
+	EXPECT_EQ(GetStoreLineTextForTest(16), "Return item");
+	EXPECT_EQ(GetStoreLineTextForTest(18), "Leave the shop");
+
+	for (int line = 0; line < NumStoreLines; line++) {
+		const std::string_view text = GetStoreLineTextForTest(line);
+		EXPECT_EQ(text.find("Buy"), std::string_view::npos) << "purchases belong on shelves, not in Griswold's menu";
+		EXPECT_EQ(text.find("Trade"), std::string_view::npos) << "purchases belong on shelves, not in Griswold's menu";
+	}
+
+	InitStores();
+}
+
+TEST(LiveItemShelfShop, ReturnItemRefunds100PercentUntilDungeonEntry)
+{
+	HeadlessMode = true;
+	LoadCoreArchives();
+	LoadItemData();
+	InitStores();
+	Players.resize(1);
+	MyPlayerId = 0;
+	MyPlayer = &Players[0];
+	*MyPlayer = {};
+	MyPlayer->_pClass = HeroClass::Warrior;
+	MyPlayer->_pStrength = 50;
+	MyPlayer->_pDexterity = 50;
+	MyPlayer->_pMagic = 50;
+	MyPlayer->_pGold = 0;
+	Stash.gold = 2000;
+
+	Item sword = MakeTestShelfItem(ItemType::Sword, ICLASS_WEAPON, "Short Sword", 750, 4, 12, 0, 50, IDI_WARRIOR);
+	sword._iSeed = 123456;
+	sword._iCreateInfo = 6 | CF_SMITH;
+	SmithItems.push_back(sword);
+
+	// 1. Buy the sword from the shelf -> recorded in return ledger
+	ASSERT_TRUE(OpenShelfBuyConfirm(false, 0));
+	CurrentTextLine = 18; // Yes
+	StoreEnter();
+	EXPECT_EQ(ActiveStore, TalkID::None);
+	EXPECT_EQ(MyPlayer->_pGold + Stash.gold, 1250);
+	EXPECT_EQ(SmithItems.size(), 0U);
+	EXPECT_EQ(GetSmithReturnLedgerSize(), 1U);
+
+	// 2. Open Griswold's Return item menu -> shows the bought sword at 100% refund price (750)
+	StartStore(TalkID::SmithReturn);
+	EXPECT_EQ(ActiveStore, TalkID::SmithReturn);
+	EXPECT_EQ(CurrentItemIndex, 1);
+	EXPECT_EQ(PlayerItems[0]._iIvalue, 750);
+
+	// 3. Select the item -> opens Confirm; confirm Yes -> 100% refund, removed from player, restored to shelf
+	StoreEnter();
+	EXPECT_EQ(ActiveStore, TalkID::Confirm);
+	CurrentTextLine = 18; // Yes
+	StoreEnter();
+	EXPECT_EQ(MyPlayer->_pGold + Stash.gold, 2000) << "100% refund restored";
+	EXPECT_EQ(GetSmithReturnLedgerSize(), 0U);
+	EXPECT_EQ(SmithItems.size(), 1U) << "returned item restored to Griswold's shelf";
+	EXPECT_EQ(SmithItems[0]._iSeed, 123456);
+	EXPECT_TRUE(MyPlayer->InvBody[INVLOC_HAND_LEFT].isEmpty());
+	for (int i = 0; i < MyPlayer->_pNumInv; i++) {
+		EXPECT_EQ(MyPlayer->InvList[i]._itype, ItemType::Gold) << "only the refunded gold pile remains in inventory";
+	}
+
+	// 4. Buy again, then enter the dungeon -> return ledger cleared, nothing left to return
+	StartStore(TalkID::None);
+	ASSERT_TRUE(OpenShelfBuyConfirm(false, 0));
+	CurrentTextLine = 18; // Yes
+	StoreEnter();
+	EXPECT_EQ(GetSmithReturnLedgerSize(), 1U);
+
+	ClearSmithReturnLedger();
+	EXPECT_EQ(GetSmithReturnLedgerSize(), 0U);
+	StartStore(TalkID::SmithReturn);
+	EXPECT_EQ(GetStoreLineTextForTest(1), "You have nothing to return.");
+
+	InitStores();
+	Stash.gold = 0;
+}
+
 } // namespace

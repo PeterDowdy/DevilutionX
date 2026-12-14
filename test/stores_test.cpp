@@ -32,6 +32,9 @@ TEST(Stores, TownerNameForTalkID_subPagesReturnNull)
 {
 	// Sub-pages (recharge, identify, gossip) should not fire StoreOpened
 	EXPECT_EQ(TownerNameForTalkID(TalkID::None), nullptr);
+	EXPECT_EQ(TownerNameForTalkID(TalkID::SmithRepair), nullptr);
+	EXPECT_EQ(TownerNameForTalkID(TalkID::SmithSell), nullptr);
+	EXPECT_EQ(TownerNameForTalkID(TalkID::SmithReturn), nullptr);
 	EXPECT_EQ(TownerNameForTalkID(TalkID::WitchRecharge), nullptr);
 	EXPECT_EQ(TownerNameForTalkID(TalkID::Gossip), nullptr);
 	EXPECT_EQ(TownerNameForTalkID(TalkID::StorytellerIdentify), nullptr);

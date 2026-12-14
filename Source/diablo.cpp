@@ -3509,6 +3509,9 @@ std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 	const _music_id neededTrack = GetLevelMusic(leveltype);
 
 	ClearFloatingNumbers();
+	if (firstflag || lvldir == ENTRY_LOAD || currlevel != 0 || setlevel) {
+		ClearSmithReturnLedger();
+	}
 	LoadGameLevelStopMusic(neededTrack);
 	LoadGameLevelResetCursor();
 	SetRndSeedForDungeonLevel();

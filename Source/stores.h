@@ -44,6 +44,9 @@ constexpr int NumStoreLines = 104;
 enum class TalkID : uint8_t {
 	None,
 	Smith,
+	SmithRepair,
+	SmithSell,
+	SmithReturn,
 	Witch,
 	WitchRecharge,
 	NoMoney,
@@ -209,5 +212,14 @@ bool OpenShelfBuyConfirm(bool isPremium, int itemIndex);
  * @return true if a shelf item was clicked and handled.
  */
 bool TryClickShelfItem(Point mousePos);
+
+/** @brief Clears Griswold's session-only return ledger (called when entering a dungeon or starting/loading a game). */
+void ClearSmithReturnLedger();
+
+/** @brief Number of items currently eligible for return in Griswold's session return ledger. */
+size_t GetSmithReturnLedgerSize();
+
+/** @brief Returns the text of a store dialog line (for unit testing). */
+std::string_view GetStoreLineTextForTest(int line);
 
 } // namespace devilution

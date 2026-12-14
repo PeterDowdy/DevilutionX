@@ -23,6 +23,7 @@
 #include "engine/render/text_render.hpp"
 #include "engine/trn.hpp"
 #include "game_mode.hpp"
+#include "inv.h"
 #include "levels/town.h"
 #include "lua/lua_event.hpp"
 #include "minitext.h"
@@ -205,6 +206,43 @@ struct ShelfBuyContext {
 	int itemIndex = -1;
 };
 ShelfBuyContext ShelfBuyPending;
+
+/** Session-only ledger of items bought from Griswold in town (cleared on entering a dungeon). */
+struct SmithReturnEntry {
+	uint32_t seed = 0;
+	_item_indexes idIdx = IDI_NONE;
+	uint16_t createInfo = 0;
+	int price = 0;
+	bool isPremium = false;
+};
+std::vector<SmithReturnEntry> SmithReturnLedger;
+/** Maps each PlayerItems[i] row in TalkID::SmithReturn to its SmithReturnLedger index. */
+int SmithReturnLedgerIndexes[48];
+
+void GivePlayerGold(Player &player, int amount)
+{
+	if (amount <= 0)
+		return;
+	const int remainder = AddGoldToInventory(player, amount);
+	player._pGold = CalculateGold(player);
+	if (remainder > 0) {
+		Stash.gold += remainder;
+		Stash.dirty = true;
+	}
+}
+
+void RecordSmithPurchase(const Item &item, int price, bool isPremium)
+{
+	SmithReturnLedger.push_back({ item._iSeed, item.IDidx, item._iCreateInfo, price, isPremium });
+}
+
+bool MatchesReturnEntry(const Item &item, const SmithReturnEntry &entry)
+{
+	return !item.isEmpty()
+	    && item._iSeed == entry.seed
+	    && item.IDidx == entry.idIdx
+	    && item._iCreateInfo == entry.createInfo;
+}
 
 constexpr int PaddingTop = 32;
 
@@ -458,6 +496,11 @@ void ScrollVendorStore(std::span<Item> itemData, int storeLimit, int idx, int se
 	}
 }
 
+void ScrollSmithSell(int idx)
+{
+	ScrollVendorStore(PlayerItems, CurrentItemIndex, idx, false);
+}
+
 void StartSmith()
 {
 	IsTextFullSize = false;
@@ -466,20 +509,177 @@ void StartSmith()
 	AddSText(0, 3, _("Blacksmith's shop"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 7, _("Would you like to:"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddTalkMenuEntry(10, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_SMITH)));
-	AddMenuEntry(12, _("Trade / Repair"));
-	AddMenuEntry(14, _("Leave the shop"));
+	AddMenuEntry(12, _("Repair items"));
+	AddMenuEntry(14, _("Sell items"));
+	AddMenuEntry(16, _("Return item"));
+	AddMenuEntry(18, _("Leave the shop"));
 	AddSLine(5);
 	CurrentItemIndex = 20;
+}
+
+void AddStoreHoldRepair(Item itm, int8_t idx)
+{
+	const int cost = GetRepairCost(itm);
+	PlayerItems[CurrentItemIndex] = itm;
+	PlayerItems[CurrentItemIndex]._ivalue = cost;
+	PlayerItems[CurrentItemIndex]._iIvalue = cost;
+	PlayerItemIndexes[CurrentItemIndex] = idx;
+	CurrentItemIndex++;
+}
+
+void StartSmithRepair()
+{
+	IsTextFullSize = true;
+	CurrentItemIndex = 0;
+
+	for (auto &item : PlayerItems) {
+		item.clear();
+	}
+
+	const Player &myPlayer = *MyPlayer;
+	static constexpr std::array<std::pair<inv_body_loc, int8_t>, 4> RepairBodySlots = { {
+		{ INVLOC_HEAD, -1 },
+		{ INVLOC_CHEST, -2 },
+		{ INVLOC_HAND_LEFT, -3 },
+		{ INVLOC_HAND_RIGHT, -4 },
+	} };
+	for (const auto &[loc, idx] : RepairBodySlots) {
+		if (GetRepairCost(myPlayer.InvBody[loc]) > 0)
+			AddStoreHoldRepair(myPlayer.InvBody[loc], idx);
+	}
+	for (int i = 0; i < myPlayer._pNumInv; i++) {
+		if (CurrentItemIndex >= 48)
+			break;
+		if (GetRepairCost(myPlayer.InvList[i]) > 0)
+			AddStoreHoldRepair(myPlayer.InvList[i], static_cast<int8_t>(i));
+	}
+
+	if (CurrentItemIndex == 0) {
+		HasScrollbar = false;
+		RenderGold = true;
+		AddSText(20, 1, _("You have nothing to repair."), UiFlags::ColorWhitegold, false);
+		AddSLine(3);
+		AddItemListBackButton(/*selectable=*/true);
+		return;
+	}
+
+	HasScrollbar = true;
+	ScrollPos = 0;
+	NumTextLines = CurrentItemIndex;
+
+	RenderGold = true;
+	AddSText(20, 1, _("Repair which item?"), UiFlags::ColorWhitegold, false);
+	AddSLine(3);
+	ScrollSmithSell(ScrollPos);
+	AddItemListBackButton();
+}
+
+void StartSmithSell()
+{
+	IsTextFullSize = true;
+	CurrentItemIndex = 0;
+
+	for (auto &item : PlayerItems) {
+		item.clear();
+	}
+
+	const Player &myPlayer = *MyPlayer;
+	for (int i = 0; i < myPlayer._pNumInv; i++) {
+		if (CurrentItemIndex >= 48)
+			break;
+		const Item &item = myPlayer.InvList[i];
+		if (!SmithWillBuy(item))
+			continue;
+		const int baseVal = (item._iMagical != ITEM_QUALITY_NORMAL && item._iIdentified) ? item._iIvalue : item._ivalue;
+		const int sellPrice = std::max(baseVal / 4, 1);
+		PlayerItems[CurrentItemIndex] = item;
+		PlayerItems[CurrentItemIndex]._ivalue = sellPrice;
+		PlayerItems[CurrentItemIndex]._iIvalue = sellPrice;
+		PlayerItemIndexes[CurrentItemIndex] = static_cast<int8_t>(i);
+		CurrentItemIndex++;
+	}
+
+	if (CurrentItemIndex == 0) {
+		HasScrollbar = false;
+		RenderGold = true;
+		AddSText(20, 1, _("You have nothing to sell."), UiFlags::ColorWhitegold, false);
+		AddSLine(3);
+		AddItemListBackButton(/*selectable=*/true);
+		return;
+	}
+
+	HasScrollbar = true;
+	ScrollPos = 0;
+	NumTextLines = CurrentItemIndex;
+
+	RenderGold = true;
+	AddSText(20, 1, _("Which item is for sale?"), UiFlags::ColorWhitegold, false);
+	AddSLine(3);
+	ScrollSmithSell(ScrollPos);
+	AddItemListBackButton();
+}
+
+void StartSmithReturn()
+{
+	IsTextFullSize = true;
+	CurrentItemIndex = 0;
+
+	for (auto &item : PlayerItems) {
+		item.clear();
+	}
+	std::fill(std::begin(SmithReturnLedgerIndexes), std::end(SmithReturnLedgerIndexes), -1);
+
+	const Player &myPlayer = *MyPlayer;
+	std::vector<bool> ledgerUsed(SmithReturnLedger.size(), false);
+
+	const auto tryMatchItem = [&](const Item &item, int8_t slotIdx) {
+		if (CurrentItemIndex >= 48 || item.isEmpty())
+			return;
+		for (size_t li = 0; li < SmithReturnLedger.size(); li++) {
+			if (ledgerUsed[li] || !MatchesReturnEntry(item, SmithReturnLedger[li]))
+				continue;
+			ledgerUsed[li] = true;
+			PlayerItems[CurrentItemIndex] = item;
+			PlayerItems[CurrentItemIndex]._ivalue = SmithReturnLedger[li].price;
+			PlayerItems[CurrentItemIndex]._iIvalue = SmithReturnLedger[li].price;
+			PlayerItemIndexes[CurrentItemIndex] = slotIdx;
+			SmithReturnLedgerIndexes[CurrentItemIndex] = static_cast<int>(li);
+			CurrentItemIndex++;
+			break;
+		}
+	};
+
+	// Check inventory first, then equipped slots (in case AutoEquip equipped the bought item)
+	for (int i = 0; i < myPlayer._pNumInv; i++) {
+		tryMatchItem(myPlayer.InvList[i], static_cast<int8_t>(i));
+	}
+	for (int b = 0; b < NUM_INVLOC; b++) {
+		tryMatchItem(myPlayer.InvBody[b], static_cast<int8_t>(-1 - b));
+	}
+
+	if (CurrentItemIndex == 0) {
+		HasScrollbar = false;
+		RenderGold = true;
+		AddSText(20, 1, _("You have nothing to return."), UiFlags::ColorWhitegold, false);
+		AddSLine(3);
+		AddItemListBackButton(/*selectable=*/true);
+		return;
+	}
+
+	HasScrollbar = true;
+	ScrollPos = 0;
+	NumTextLines = CurrentItemIndex;
+
+	RenderGold = true;
+	AddSText(20, 1, _("Return which item?"), UiFlags::ColorWhitegold, false);
+	AddSLine(3);
+	ScrollSmithSell(ScrollPos);
+	AddItemListBackButton();
 }
 
 uint32_t TotalPlayerGold()
 {
 	return MyPlayer->_pGold + Stash.gold;
-}
-
-void ScrollSmithSell(int idx)
-{
-	ScrollVendorStore(PlayerItems, CurrentItemIndex, idx, false);
 }
 
 void StartWitch()
@@ -614,6 +814,15 @@ void StoreConfirm(Item &item)
 		prompt = _("Are you sure you want to buy this item?");
 	} else {
 		switch (OldActiveStore) {
+		case TalkID::SmithRepair:
+			prompt = _("Are you sure you want to repair this item?");
+			break;
+		case TalkID::SmithSell:
+			prompt = _("Are you sure you want to sell this item?");
+			break;
+		case TalkID::SmithReturn:
+			prompt = _("Are you sure you want to return this item?");
+			break;
 		case TalkID::StorytellerIdentify:
 			prompt = _("Are you sure you want to identify this item?");
 			break;
@@ -909,13 +1118,154 @@ void SmithEnter()
 		StartStore(TalkID::Gossip);
 		break;
 	case 12:
-		ActiveStore = TalkID::None;
-		OpenVisualStore(VisualStoreVendor::Smith);
+		StartStore(TalkID::SmithRepair);
 		break;
 	case 14:
+		StartStore(TalkID::SmithSell);
+		break;
+	case 16:
+		StartStore(TalkID::SmithReturn);
+		break;
+	case 18:
 		ActiveStore = TalkID::None;
 		break;
 	}
+}
+
+void SmithRepairItem(int price)
+{
+	const int idx = OldScrollPos + ((OldTextLine - PreviousScrollPos) / 4);
+	Player &myPlayer = *MyPlayer;
+	const int8_t slot = PlayerItemIndexes[idx];
+	if (slot < 0) {
+		static constexpr inv_body_loc Worn[] = { INVLOC_HEAD, INVLOC_CHEST, INVLOC_HAND_LEFT, INVLOC_HAND_RIGHT };
+		const int w = -slot - 1;
+		if (w >= 0 && w < 4) {
+			myPlayer.InvBody[Worn[w]]._iDurability = myPlayer.InvBody[Worn[w]]._iMaxDur;
+			NetSendCmdChItem(true, static_cast<uint8_t>(Worn[w]));
+		}
+	} else if (slot < myPlayer._pNumInv) {
+		myPlayer.InvList[slot]._iDurability = myPlayer.InvList[slot]._iMaxDur;
+		NetSyncInvItem(myPlayer, slot);
+	}
+	TakePlrsMoney(price);
+	PlaySFX(SfxID::ItemGold);
+	CalcPlrInv(myPlayer, true);
+}
+
+void SmithRepairEnter()
+{
+	if (CurrentTextLine == BackButtonLine()) {
+		StartStore(TalkID::Smith);
+		CurrentTextLine = 12;
+		return;
+	}
+
+	OldActiveStore = TalkID::SmithRepair;
+	OldTextLine = CurrentTextLine;
+	OldScrollPos = ScrollPos;
+
+	const int idx = ScrollPos + ((CurrentTextLine - PreviousScrollPos) / 4);
+	if (!PlayerCanAfford(PlayerItems[idx]._iIvalue)) {
+		StartStore(TalkID::NoMoney);
+		return;
+	}
+
+	TempItem = PlayerItems[idx];
+	StartStore(TalkID::Confirm);
+}
+
+void SmithSellItem(int price)
+{
+	const int idx = OldScrollPos + ((OldTextLine - PreviousScrollPos) / 4);
+	Player &myPlayer = *MyPlayer;
+	const int8_t slot = PlayerItemIndexes[idx];
+	if (slot >= 0 && slot < myPlayer._pNumInv) {
+		myPlayer.RemoveInvItem(slot);
+	}
+	GivePlayerGold(myPlayer, price);
+	PlaySFX(SfxID::ItemGold);
+	CalcPlrInv(myPlayer, true);
+}
+
+void SmithSellEnter()
+{
+	if (CurrentTextLine == BackButtonLine()) {
+		StartStore(TalkID::Smith);
+		CurrentTextLine = 14;
+		return;
+	}
+
+	OldActiveStore = TalkID::SmithSell;
+	OldTextLine = CurrentTextLine;
+	OldScrollPos = ScrollPos;
+
+	const int idx = ScrollPos + ((CurrentTextLine - PreviousScrollPos) / 4);
+	TempItem = PlayerItems[idx];
+	StartStore(TalkID::Confirm);
+}
+
+void SmithReturnItem()
+{
+	const int idx = OldScrollPos + ((OldTextLine - PreviousScrollPos) / 4);
+	const int ledgerIdx = SmithReturnLedgerIndexes[idx];
+	if (ledgerIdx < 0 || static_cast<size_t>(ledgerIdx) >= SmithReturnLedger.size())
+		return;
+
+	const SmithReturnEntry entry = SmithReturnLedger[static_cast<size_t>(ledgerIdx)];
+	Player &myPlayer = *MyPlayer;
+	const int8_t slot = PlayerItemIndexes[idx];
+
+	Item returnedItem = {};
+	if (slot < 0) {
+		const int bodyIdx = -slot - 1;
+		if (bodyIdx >= 0 && bodyIdx < NUM_INVLOC) {
+			returnedItem = myPlayer.InvBody[bodyIdx];
+			myPlayer.InvBody[bodyIdx].clear();
+		}
+	} else if (slot < myPlayer._pNumInv) {
+		returnedItem = myPlayer.InvList[slot];
+		myPlayer.RemoveInvItem(slot);
+	}
+
+	if (returnedItem.isEmpty())
+		return;
+
+	GivePlayerGold(myPlayer, entry.price);
+	PlaySFX(SfxID::ItemGold);
+	CalcPlrInv(myPlayer, true);
+
+	// Restore the returned item back onto Griswold's shelves
+	if (entry.isPremium) {
+		const size_t maxPremium = gbIsHellfire ? NumSmithItemsHf : NumSmithItems;
+		if (PremiumItems.size() < maxPremium)
+			PremiumItems.push_back(returnedItem);
+		else if (!PremiumItems.empty())
+			PremiumItems.back() = returnedItem;
+	} else {
+		const size_t maxBasic = gbIsHellfire ? NumSmithBasicItemsHf : NumSmithBasicItems;
+		if (SmithItems.size() < maxBasic)
+			SmithItems.push_back(returnedItem);
+	}
+
+	SmithReturnLedger.erase(SmithReturnLedger.begin() + ledgerIdx);
+}
+
+void SmithReturnEnter()
+{
+	if (CurrentTextLine == BackButtonLine()) {
+		StartStore(TalkID::Smith);
+		CurrentTextLine = 16;
+		return;
+	}
+
+	OldActiveStore = TalkID::SmithReturn;
+	OldTextLine = CurrentTextLine;
+	OldScrollPos = ScrollPos;
+
+	const int idx = ScrollPos + ((CurrentTextLine - PreviousScrollPos) / 4);
+	TempItem = PlayerItems[idx];
+	StartStore(TalkID::Confirm);
 }
 
 void WitchEnter()
@@ -1075,6 +1425,7 @@ void ConfirmEnter(Item &item)
 					return;
 				}
 				TakePlrsMoney(price);
+				RecordSmithPurchase(*srcItem, price, isPremium);
 				StoreAutoPlace(*srcItem, true);
 				PlaySFX(SfxID::ItemGold);
 				if (isPremium) {
@@ -1090,6 +1441,15 @@ void ConfirmEnter(Item &item)
 
 	if (CurrentTextLine == 18) {
 		switch (OldActiveStore) {
+		case TalkID::SmithRepair:
+			SmithRepairItem(item._iIvalue);
+			break;
+		case TalkID::SmithSell:
+			SmithSellItem(item._iIvalue);
+			break;
+		case TalkID::SmithReturn:
+			SmithReturnItem();
+			break;
 		case TalkID::WitchRecharge:
 			WitchRechargeItem(item._iIvalue);
 			break;
@@ -1335,6 +1695,7 @@ void InitStores()
 	IsTextFullSize = false;
 	HasScrollbar = false;
 	ShelfBuyPending = {};
+	ClearSmithReturnLedger();
 	PremiumItemCount = 0;
 	PremiumItemLevel = 1;
 
@@ -1372,6 +1733,7 @@ void FreeStoreMem()
 {
 	ActiveStore = TalkID::None;
 	ShelfBuyPending = {};
+	ClearSmithReturnLedger();
 	for (STextStruct &entry : TextLine) {
 		entry.text.clear();
 		entry.text.shrink_to_fit();
@@ -1461,6 +1823,15 @@ void StartStore(TalkID s)
 	switch (s) {
 	case TalkID::Smith:
 		StartSmith();
+		break;
+	case TalkID::SmithRepair:
+		StartSmithRepair();
+		break;
+	case TalkID::SmithSell:
+		StartSmithSell();
+		break;
+	case TalkID::SmithReturn:
+		StartSmithReturn();
 		break;
 	case TalkID::Witch:
 		StartWitch();
@@ -1561,6 +1932,9 @@ void DrawSText(const Surface &out)
 
 	if (HasScrollbar) {
 		switch (ActiveStore) {
+		case TalkID::SmithRepair:
+		case TalkID::SmithSell:
+		case TalkID::SmithReturn:
 		case TalkID::WitchRecharge:
 		case TalkID::StorytellerIdentify:
 			ScrollSmithSell(ScrollPos);
@@ -1610,6 +1984,18 @@ void StoreESC()
 	case TalkID::Gossip:
 		StartStore(OldActiveStore);
 		CurrentTextLine = OldTextLine;
+		break;
+	case TalkID::SmithRepair:
+		StartStore(TalkID::Smith);
+		CurrentTextLine = 12;
+		break;
+	case TalkID::SmithSell:
+		StartStore(TalkID::Smith);
+		CurrentTextLine = 14;
+		break;
+	case TalkID::SmithReturn:
+		StartStore(TalkID::Smith);
+		CurrentTextLine = 16;
 		break;
 	case TalkID::WitchRecharge:
 		StartStore(TalkID::Witch);
@@ -1781,6 +2167,15 @@ void StoreEnter()
 	switch (ActiveStore) {
 	case TalkID::Smith:
 		SmithEnter();
+		break;
+	case TalkID::SmithRepair:
+		SmithRepairEnter();
+		break;
+	case TalkID::SmithSell:
+		SmithSellEnter();
+		break;
+	case TalkID::SmithReturn:
+		SmithReturnEnter();
 		break;
 	case TalkID::Witch:
 		WitchEnter();
@@ -2016,6 +2411,23 @@ bool TryClickShelfItem(Point mousePos)
 
 	ClearHoveredShelfItem();
 	return OpenShelfBuyConfirm(hit->isPremium, hit->itemIndex);
+}
+
+void ClearSmithReturnLedger()
+{
+	SmithReturnLedger.clear();
+}
+
+size_t GetSmithReturnLedgerSize()
+{
+	return SmithReturnLedger.size();
+}
+
+std::string_view GetStoreLineTextForTest(int line)
+{
+	if (line < 0 || line >= NumStoreLines)
+		return {};
+	return TextLine[line].text;
 }
 
 } // namespace devilution
