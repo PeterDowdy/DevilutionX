@@ -880,6 +880,15 @@ void DrawProp(const Surface &out, const Prop &prop, Point pillarTopLeft, const u
     const uint8_t (*blend)[256] = nullptr);
 
 /**
+ * Draws a world-space 3D shelf sprite (e.g. "sprite/shelf/c057.png") with its companion 3D normal map ("normal/sprite/shelf/c057.png"),
+ * anchored with its bottom-center at ``anchor`` (in ``out`` coordinates), lit by ``lightLevel`` and the interior's dynamic lights,
+ * and optionally outlined with an HD-alpha silhouette outline in ``outlineColor``.
+ * Writes the drawn 1x bounding box (in ``out`` coordinates) to ``outBounds`` and returns true if the sprite exists in the pack.
+ */
+bool DrawShelfSprite(const Surface &out, std::string_view packPath, Point anchor, int lightLevel,
+    const uint8_t *lightTables, int numLevels, bool outline, uint8_t outlineColor, Rectangle &outBounds);
+
+/**
  * While it lives (inside the pillar's PillarScope), the pillar drawn at ``bottomLeft`` is drawn as its floor diamond alone (PropFloorOnly):
  * what its pieces draw outside the diamond in its bottom 32 rows is put back as it was, its HD art included; and the part of the diamond
  * its own pieces leave undrawn (the 1997 art had other pillars' pieces cover it, which are props' now) is drawn from its HD art, through

@@ -1019,19 +1019,46 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 				ClxDraw(out, position, sprite);
 		}
 
-		// Live shop shelf items anchored to this tile (TownInterior::shelves), scaled to ~0.45x so they sit proportionally on tables/racks
+		// Live shop shelf items anchored to this tile (TownInterior::shelves):
+		// Primary path: dedicated 3D world-space shelf sprite sprite/shelf/c<NNN>.png (+ normal/sprite/shelf/c<NNN>.png dynamic lighting).
+		// Fallback path: item's 3D isometric resting drop sprite (itemanims last frame) through the normal HD item pipeline.
 		for (const ShelfDisplayItem &entry : GetFrameShelfItems()) {
 			if (entry.tile != tilePosition)
 				continue;
 			const Item *item = GetShelfItem(entry.isPremium, entry.itemIndex);
 			if (item == nullptr)
 				continue;
-			const int cursId = item->_iCurs + CURSOR_FIRSTITEM;
-			const ClxSprite sprite = GetInvItemSprite(cursId);
-			const int targetW = std::max(12, sprite.width() * 45 / 100);
-			const int targetH = std::max(12, sprite.height() * 45 / 100);
-			const Point drawPos { targetBufferPosition.x + 32 + entry.offsetX - targetW / 2, targetBufferPosition.y - 16 + entry.offsetY };
-			const Rectangle dest { { drawPos.x, drawPos.y - targetH + 1 }, { targetW, targetH } };
+
+			const Point anchor { targetBufferPosition.x + 32 + entry.offsetX, targetBufferPosition.y - 8 + entry.offsetY };
+			const bool isHovered = IsShelfItemHovered(entry.isPremium, entry.itemIndex);
+			const uint8_t outlineColor = isHovered ? GetOutlineColor(*item, false) : 0;
+
+			Rectangle dest {};
+			bool drawn = false;
+			if (hd::Enabled()) {
+				char shelfPath[64];
+				std::snprintf(shelfPath, sizeof(shelfPath), "sprite/shelf/c%03d.png", item->_iCurs);
+				drawn = hd::DrawShelfSprite(out, shelfPath, anchor, lightTableIndex,
+				    LightTables[0].data(), NumLightingLevels, isHovered, outlineColor, dest);
+			}
+
+			if (!drawn) {
+				const std::optional<ClxSprite> dropSprite = GetItemRestingDropSprite(*item);
+				if (!dropSprite.has_value())
+					continue;
+				const Point drawPos { anchor.x - dropSprite->width() / 2, anchor.y };
+				const int hitW = std::min<int>(dropSprite->width(), 36);
+				const int hitH = std::min<int>(dropSprite->height(), 32);
+				dest = Rectangle { { anchor.x - hitW / 2, anchor.y - hitH + 1 }, { hitW, hitH } };
+
+				const hd::ItemGraphic itemGraphic = HdItemGraphic(*item, true);
+				const hd::OutlineScope hdOutline(out, *dropSprite, isHovered, outlineColor, /*skipShadow=*/true);
+				if (isHovered && !hdOutline.active()) {
+					ClxDrawOutlineSkipColorZero(out, outlineColor, drawPos, *dropSprite);
+				}
+				ClxDrawLight(out, drawPos, *dropSprite, lightTableIndex);
+			}
+
 			Rectangle screenBounds = dest;
 			if (ZoomView) {
 				const int viewportOffsetX = (CanPanelsCoverView() && IsLeftPanelOpen()) ? SidePanelSize.width : 0;
@@ -1041,63 +1068,6 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 				};
 			}
 			RecordRenderedShelfItem(screenBounds, entry.isPremium, entry.itemIndex, entry.category);
-
-			const bool isHovered = IsShelfItemHovered(entry.isPremium, entry.itemIndex);
-			const uint8_t outlineColor = isHovered ? GetOutlineColor(*item, false) : 0;
-
-			bool drawnHd = false;
-			if (hd::Enabled()) {
-				const int objcursFrame = cursId - 1;
-				std::string packPath;
-				if (item->_iMagical == ITEM_QUALITY_UNIQUE && item->_iUid >= 0 && static_cast<size_t>(item->_iUid) < UniqueItems.size()) {
-					const UniqueItem &unique = UniqueItems[item->_iUid];
-					if (item->_iIdentified || unique.UICurs != ICURS_DEFAULT) {
-						std::string slug;
-						bool gap = false;
-						for (const char c : std::string_view(unique.UIName)) {
-							if (std::isalnum(static_cast<unsigned char>(c)) == 0) {
-								gap = !slug.empty();
-								continue;
-							}
-							if (gap)
-								slug += '-';
-							gap = false;
-							slug += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-						}
-						char uniqueBuf[192];
-						std::snprintf(uniqueBuf, sizeof(uniqueBuf), "sprite/data/inv/objcurs@c%03d~%s/0.%d.png", item->_iCurs, slug.c_str(), objcursFrame);
-						if (hd::HasPackImage(uniqueBuf))
-							packPath = uniqueBuf;
-					}
-				}
-				if (packPath.empty()) {
-					char baseBuf[64];
-					std::snprintf(baseBuf, sizeof(baseBuf), "sprite/data/inv/objcurs/0.%d.png", objcursFrame);
-					packPath = baseBuf;
-				}
-				hd::PackImageOptions opts;
-				if (isHovered)
-					opts.brightness = 310;
-				drawnHd = hd::DrawPackImage(out, packPath, dest, opts);
-				if (drawnHd && isHovered) {
-					const Rectangle border { { dest.position.x - 1, dest.position.y - 1 }, { dest.size.width + 2, dest.size.height + 2 } };
-					if (border.position.x >= 0 && border.position.y >= 0
-					    && border.position.x + border.size.width <= out.w()
-					    && border.position.y + border.size.height <= out.h()) {
-						UnsafeDrawBorder2px(out, border, outlineColor);
-					}
-				}
-			}
-
-			if (!drawnHd) {
-				const Point fallbackPos { targetBufferPosition.x + 32 + entry.offsetX - sprite.width() / 2, targetBufferPosition.y - 16 + entry.offsetY };
-				const hd::ItemGraphic itemGraphic = HdItemGraphic(*item, false);
-				const hd::OutlineScope hdOutline(out, sprite, isHovered, outlineColor, /*skipShadow=*/false);
-				if (isHovered && !hdOutline.active()) {
-					ClxDrawOutline(out, outlineColor, fallbackPos, sprite);
-				}
-				ClxDraw(out, fallbackPos, sprite);
-			}
 		}
 	}
 

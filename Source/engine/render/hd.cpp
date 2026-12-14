@@ -9761,6 +9761,118 @@ void DrawProp(const Surface &out, const Prop &prop, Point pillarTopLeft, const u
 	}
 }
 
+bool DrawShelfSprite(const Surface &out, std::string_view packPath, Point anchor, int lightLevel,
+    const uint8_t *lightTables, int numLevels, bool outline, uint8_t outlineColor, Rectangle &outBounds)
+{
+	if (!Active || out.surface == nullptr || lightTables == nullptr || numLevels <= 0 || packPath.empty())
+		return false;
+	uint32_t image = 0;
+	{
+		const std::string file(packPath);
+		const std::lock_guard<std::mutex> lock(ImagesMutex);
+		const auto known = ImageIds.find(file);
+		if (known != ImageIds.end()) {
+			image = known->second;
+			if (image != 0 && !Images[image].resident) {
+				if (Images[image].failed || !Reload(image))
+					image = 0;
+			}
+		} else {
+			std::string palette;
+			if (PackImage(file, palette)) {
+				HdImage img = DescribeImage(file, palette, 0, 0);
+				if (LoadImage(file, palette, img)) {
+					if (img.loW <= 0)
+						img.loW = std::max(1, img.w / std::max(1, Scale));
+					if (img.loH <= 0)
+						img.loH = std::max(1, img.h / std::max(1, Scale));
+					img.spriteW = img.loW;
+					img.spriteH = img.loH;
+					image = AddImage(std::move(img));
+				}
+			}
+			if (image == 0)
+				ImageIds.emplace(file, 0);
+		}
+		if (image == 0 || Images[image].w == 0 || Images[image].loW <= 0 || Images[image].loH <= 0)
+			return false;
+		if (TileHeld.insert(image).second)
+			Hold(image);
+		if (Images[image].reach.empty())
+			ComputeReach(Images[image]);
+		if (Images[image].artSource.empty())
+			ComputeArtSource(Images[image]);
+		Images[image].lastUse = UseClock.load(std::memory_order_relaxed);
+		Images[image].untouched = false;
+	}
+
+	const HdImage &img = Images[image];
+	const int leftInOut = anchor.x - img.loW / 2;
+	const int topInOut = anchor.y - img.loH + 1;
+	outBounds = Rectangle { { leftInOut, topInOut }, { img.loW, img.loH } };
+
+	const int left = out.region.x + leftInOut;
+	const int top = out.region.y + topInOut;
+	const int x0 = std::max({ left, out.region.x, 0 });
+	const int y0 = std::max({ top, out.region.y, 0 });
+	const int x1 = std::min({ left + img.loW, out.region.x + out.region.w, out.surface->w });
+	const int y1 = std::min({ top + img.loH, out.region.y + out.region.h, out.surface->h });
+	if (x0 >= x1 || y0 >= y1)
+		return true;
+
+	const bool tracked = out.surface == Target && EnsurePlane();
+	if (tracked && BehindProv.size() != Plane.size()) {
+		BehindProv.assign(Plane.size(), PixelProvenance {});
+		BehindIdx.assign(Plane.size(), 0);
+		Behind2Prov.assign(Plane.size(), PixelProvenance {});
+		Behind2Idx.assign(Plane.size(), 0);
+	}
+	const uint32_t serial = tracked ? ++NextSerial : 0;
+	if (tracked) {
+		DrawFeet[serial] = static_cast<int16_t>(out.region.y + anchor.y);
+		if (outline)
+			DrawOutlines[serial] = { outlineColor, true };
+	}
+	const uint8_t shade = ShadeLevel;
+	const int clampedLevel = std::clamp(lightLevel, 0, numLevels - 1);
+	const uint8_t lightByte = static_cast<uint8_t>(std::min(clampedLevel, 15));
+	const uint8_t outlineBit = outline ? 1 : 0;
+	auto *pixels = static_cast<uint8_t *>(out.surface->pixels);
+	const int pitch = out.surface->pitch;
+	const uint8_t *artSrc = img.artSource.data();
+	for (int y = y0; y < y1; ++y) {
+		const uint8_t *reachRow = &img.reach[static_cast<size_t>(y - top) * img.loW];
+		const uint8_t *srcRow = artSrc + static_cast<size_t>(y - top) * img.loW;
+		for (int x = x0; x < x1; ++x) {
+			if (reachRow[x - left] == 0)
+				continue;
+			const size_t at = static_cast<size_t>(y) * pitch + x;
+			const uint8_t current = pixels[at];
+			const uint8_t srcIdx = srcRow[x - left];
+			const uint8_t lit = lightTables[static_cast<size_t>(clampedLevel) * 256 + srcIdx];
+			pixels[at] = lit;
+			if (!tracked)
+				continue;
+			PixelProvenance behind = Plane[at];
+			uint8_t index = current;
+			if (behind.blend != 0 && !IsTint(behind, index)) {
+				if (behind.image != 0 && behind.written == index && at < BlendLit.size())
+					index = behind.written = BlendLit[at];
+				behind.blend = 0;
+			}
+			if (behind.free != 0 && Behind2Prov.size() == Plane.size()) {
+				Behind2Prov[at] = BehindProv[at];
+				Behind2Idx[at] = BehindIdx[at];
+			}
+			BehindProv[at] = behind;
+			BehindIdx[at] = index;
+			Plane[at] = { image, static_cast<int16_t>(left), static_cast<int16_t>(top), srcIdx, lit, 2, 0, shade,
+				lightByte, 0, outlineBit, 0, serial };
+		}
+	}
+	return true;
+}
+
 bool InFloorDiamond(int x, int k)
 {
 	if (x < 0 || x >= 64 || k < 0 || k > 30) return false;
@@ -10400,6 +10512,11 @@ const Prop *PropAt(uint16_t /*pillar*/, Point /*tile*/, Displacement /*foot*/) {
 void DrawProp(const Surface & /*out*/, const Prop & /*prop*/, Point /*pillarTopLeft*/, const uint8_t * /*levels*/, const uint8_t * /*lightTables*/,
     int /*numLevels*/, const uint8_t (* /*blend*/)[256])
 {
+}
+bool DrawShelfSprite(const Surface & /*out*/, std::string_view /*packPath*/, Point /*anchor*/, int /*lightLevel*/,
+    const uint8_t * /*lightTables*/, int /*numLevels*/, bool /*outline*/, uint8_t /*outlineColor*/, Rectangle & /*outBounds*/)
+{
+	return false;
 }
 FloorOnlyScope::FloorOnlyScope(const Surface &out, Point /*bottomLeft*/, const uint8_t * /*tbl*/)
     : out_(out)

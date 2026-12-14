@@ -607,6 +607,10 @@ void UpdateHellfireFlag(Item &item, const char *identifiedItemName);
 
 extern int MaxGold;
 
+/** @brief Returns the resting (last-frame) 3D isometric drop sprite for an item, if loaded. */
+std::optional<ClxSprite> GetItemRestingDropSprite(const Item &item);
+
+/** @brief Maps an item's cursor graphic ID to its drop animation index in itemanims. */
 extern int8_t ItemCAnimTbl[];
 extern SfxID ItemInvSnds[];
 

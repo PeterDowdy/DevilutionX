@@ -3944,6 +3944,19 @@ void GetItemFrm(Item &item)
 		item.AnimInfo.sprites.emplace(*itemanims[it]);
 }
 
+std::optional<ClxSprite> GetItemRestingDropSprite(const Item &item)
+{
+	if (item.isEmpty())
+		return std::nullopt;
+	const int it = ItemCAnimTbl[item._iCurs];
+	if (it < 0 || it >= ITEMTYPES || !itemanims[it])
+		return std::nullopt;
+	const ClxSpriteList list = *itemanims[it];
+	if (list.numSprites() == 0)
+		return std::nullopt;
+	return list[list.numSprites() - 1];
+}
+
 void GetItemStr(Item &item)
 {
 	if (item._itype != ItemType::Gold) {
