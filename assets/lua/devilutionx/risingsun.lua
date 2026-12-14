@@ -107,7 +107,7 @@ towns.addEntry(0, { type = "townswitch", fromTown = 2, x = 53, y = 64 })
 
 -- Griswold's Smithy: open-air Forge Yard on the southwest, Personal Quarters behind the stone chimney, and the Armory Showroom
 -- displaying live SmithItems and PremiumItems across 8 shelf rows.
-towns.addSector(0, { path = "levels\\risingsun\\smithy_town.dun", x = 60, y = 56 })
+towns.addSector(0, { path = "levels\\risingsun\\smithy_town.dun", x = 58, y = 56 })
 
 towns.addInterior(0, {
   name = "Griswold's Smithy",
@@ -133,10 +133,10 @@ towns.addInterior(0, {
   shelves = {
     { category = "armor",   squares = { { 65, 56 }, { 66, 56 }, { 67, 56 }, { 68, 56 } }, offsetY = -18 },
     { category = "sword",   squares = { { 69, 56 }, { 70, 56 } }, offsetY = -31 },
-    { category = "axe",     squares = { { 66, 58 }, { 67, 58 } }, offsetY = -28 },
-    { category = "mace",    squares = { { 69, 58 }, { 70, 58 } }, offsetY = -28 },
-    { category = "bow",     squares = { { 66, 60 }, { 67, 60 } }, offsetY = -28 },
-    { category = "shield",  squares = { { 69, 60 }, { 70, 60 } }, offsetY = -28 },
+    { category = "axe",     squares = { { 66, 58 } }, offsetY = -28 },
+    { category = "mace",    squares = { { 68, 58 } }, offsetY = -28 },
+    { category = "bow",     squares = { { 66, 60 } }, offsetY = -28 },
+    { category = "shield",  squares = { { 68, 60 } }, offsetY = -28 },
     { category = "helm",    squares = { { 68, 62 }, { 69, 62 } }, offsetY = -26 },
     { category = "premium", squares = { { 71, 57 }, { 71, 58 }, { 71, 59 }, { 71, 60 } }, offsetY = -30 },
   },
