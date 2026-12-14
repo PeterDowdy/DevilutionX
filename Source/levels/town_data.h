@@ -247,6 +247,8 @@ struct TownInterior {
 	std::optional<std::array<uint8_t, 3>> tint;
 	/** live shop shelves displaying Griswold's SmithItems/PremiumItems on their squares */
 	std::vector<TownShelf> shelves;
+	/** exterior squares around this building that always receive dynamic HD light (e.g. open-air forge yard) */
+	std::vector<TownRect> exteriorLightSquares;
 
 	[[nodiscard]] bool Contains(Point p) const
 	{

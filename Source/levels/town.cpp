@@ -566,9 +566,9 @@ void PrepareTownLighting()
 {
 	const TownConfig *config = leveltype == DTYPE_TOWN ? GetCurrentTownConfig() : nullptr;
 	TownLit = config != nullptr && config->ambientLight.has_value();
-	// a town with a lit inside (TownInterior::ambientLight) is lit as a dungeon level too: dark in there, fully lit everywhere else
+	// a town with a lit inside (TownInterior::ambientLight or exteriorLightSquares) is lit as a dungeon level too: dark in there, fully lit everywhere else
 	for (size_t i = 0; config != nullptr && i < config->interiors.size(); i++)
-		TownLit = TownLit || config->interiors[i].ambientLight.has_value();
+		TownLit = TownLit || config->interiors[i].ambientLight.has_value() || !config->interiors[i].exteriorLightSquares.empty();
 	TownTicks = 0;
 	hd::SetLightTint(nullptr);
 	TownLightIds.clear();
@@ -945,6 +945,18 @@ bool TownDynamicLightRegion(uint8_t *squares)
 			bool lit = townIsDark;
 			if (interior != nullptr)
 				lit = (townIsDark || interior->ambientLight.has_value()) && TownRoofStageAt({ x, y }) == TownRoofStage::Open;
+			if (!lit) {
+				for (const TownInterior &in : Interiors) {
+					for (const TownRect &r : in.exteriorLightSquares) {
+						if (r.Contains({ x, y })) {
+							lit = true;
+							break;
+						}
+					}
+					if (lit)
+						break;
+				}
+			}
 			squares[static_cast<size_t>(y) * MAXDUNX + x] = lit ? 1 : 0;
 			any = any || lit;
 		}
@@ -983,27 +995,48 @@ bool MatchesBasicShelfCategory(const Item &item, ShelfCategory category)
 	return false;
 }
 
-std::pair<int16_t, int16_t> ShelfSlotOffset(size_t slotIndex, size_t countOnSquare)
+std::pair<int16_t, int16_t> ShelfSlotOffset(size_t slotIndex, size_t countOnSquare, bool northSouthAxis)
 {
 	if (countOnSquare <= 1)
 		return { 0, 0 };
+	if (northSouthAxis) {
+		// Isometric +v axis runs (-2, +1): line items cleanly along the N-S velvet counter centerline
+		if (countOnSquare == 2) {
+			static constexpr std::array<std::pair<int16_t, int16_t>, 2> TwoNS = { { { 10, -5 }, { -10, 5 } } };
+			return TwoNS[slotIndex % 2];
+		}
+		if (countOnSquare == 3) {
+			static constexpr std::array<std::pair<int16_t, int16_t>, 3> ThreeNS = { { { 12, -6 }, { 0, 0 }, { -12, 6 } } };
+			return ThreeNS[slotIndex % 3];
+		}
+		static constexpr std::array<std::pair<int16_t, int16_t>, 6> MultiNS = { {
+			{ 14, -7 },
+			{ 4, -2 },
+			{ -6, 3 },
+			{ -14, 7 },
+			{ 8, -9 },
+			{ -8, 1 },
+		} };
+		return MultiNS[slotIndex % MultiNS.size()];
+	}
+	// Isometric +u axis runs (+2, +1): line items cleanly along the E-W tabletop centerline
 	if (countOnSquare == 2) {
-		static constexpr std::array<std::pair<int16_t, int16_t>, 2> TwoSlots = { { { -16, -6 }, { 16, 4 } } };
-		return TwoSlots[slotIndex % 2];
+		static constexpr std::array<std::pair<int16_t, int16_t>, 2> TwoEW = { { { -12, -6 }, { 12, 6 } } };
+		return TwoEW[slotIndex % 2];
 	}
 	if (countOnSquare == 3) {
-		static constexpr std::array<std::pair<int16_t, int16_t>, 3> ThreeSlots = { { { -16, -12 }, { 16, -12 }, { 0, 4 } } };
-		return ThreeSlots[slotIndex % 3];
+		static constexpr std::array<std::pair<int16_t, int16_t>, 3> ThreeEW = { { { -14, -7 }, { 0, 0 }, { 14, 7 } } };
+		return ThreeEW[slotIndex % 3];
 	}
-	static constexpr std::array<std::pair<int16_t, int16_t>, 6> MultiSlots = { {
-		{ -18, -14 },
-		{ 0, -14 },
-		{ 18, -14 },
-		{ -14, 4 },
-		{ 14, 4 },
-		{ 0, 10 },
+	static constexpr std::array<std::pair<int16_t, int16_t>, 6> MultiEW = { {
+		{ -14, -7 },
+		{ -4, -2 },
+		{ 6, 3 },
+		{ 14, 7 },
+		{ -8, -11 },
+		{ 8, -3 },
 	} };
-	return MultiSlots[slotIndex % MultiSlots.size()];
+	return MultiEW[slotIndex % MultiEW.size()];
 }
 
 } // namespace
@@ -1116,19 +1149,21 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 			rowItems[*target].push_back(entry);
 	}
 
-	// 5. Distribute each row's items evenly across its squares with staggered offsets.
+	// 5. Distribute each row's items evenly across its squares with isometric axis-aligned offsets.
 	for (size_t r = 0; r < numRows; r++) {
 		const TownShelf &shelf = interior.shelves[r];
 		const auto &entries = rowItems[r];
 		if (shelf.squares.empty() || entries.empty())
 			continue;
+		const bool northSouthAxis = shelf.category == ShelfCategory::Premium
+		    || (shelf.squares.size() >= 2 && shelf.squares[0].x == shelf.squares[1].x);
 		const size_t numSquares = shelf.squares.size();
 		const size_t total = entries.size();
 		size_t cursor = 0;
 		for (size_t s = 0; s < numSquares && cursor < total; s++) {
 			const size_t count = (total / numSquares) + (s < (total % numSquares) ? 1 : 0);
 			for (size_t k = 0; k < count && cursor < total; k++, cursor++) {
-				const auto [dx, dy] = ShelfSlotOffset(k, count);
+				const auto [dx, dy] = ShelfSlotOffset(k, count, northSouthAxis);
 				result.push_back(ShelfDisplayItem {
 				    shelf.squares[s],
 				    dx,

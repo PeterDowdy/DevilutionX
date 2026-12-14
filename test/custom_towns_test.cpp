@@ -1259,18 +1259,28 @@ TEST_F(CustomTownSaves, RisingSunsInsideIsLitByItsOwnLightsInHd)
 	};
 	std::vector<uint8_t> region(static_cast<size_t>(MAXDUNX) * MAXDUNY, 7);
 
+	const auto inExteriorLight = [&](Point p) {
+		for (const TownRect &r : smithy.exteriorLightSquares) {
+			if (r.Contains(p))
+				return true;
+		}
+		return false;
+	};
+
 	stand({ 53, 68 }, 1000);
 	ASSERT_FALSE(inside.Contains(MyPlayer->position.tile));
-	EXPECT_FALSE(TownDynamicLightRegion(region.data())) << "on the street the roofs are on: the HD lights light nothing";
-	for (const uint8_t square : region)
-		ASSERT_EQ(square, 0);
+	EXPECT_TRUE(TownDynamicLightRegion(region.data())) << "from the street, only the open-air forge yard receives dynamic forge firelight";
+	for (int y = 0; y < MAXDUNY; y++) {
+		for (int x = 0; x < MAXDUNX; x++)
+			ASSERT_EQ(region[static_cast<size_t>(y) * MAXDUNX + x], inExteriorLight({ x, y }) ? 1 : 0) << Point(x, y);
+	}
 
 	stand({ 53, 62 }, 2000);
 	ASSERT_TRUE(inside.Contains(MyPlayer->position.tile));
 	ASSERT_TRUE(TownDynamicLightRegion(region.data()));
 	for (int y = 0; y < MAXDUNY; y++) {
 		for (int x = 0; x < MAXDUNX; x++)
-			ASSERT_EQ(region[static_cast<size_t>(y) * MAXDUNX + x], inside.Contains({ x, y }) ? 1 : 0) << "the inside's squares alone " << Point(x, y);
+			ASSERT_EQ(region[static_cast<size_t>(y) * MAXDUNX + x], (inside.Contains({ x, y }) || inExteriorLight({ x, y })) ? 1 : 0) << Point(x, y);
 	}
 
 	// its lights: each on a square of the inside, the fires flickering in firelight

@@ -9807,8 +9807,10 @@ bool DrawShelfSprite(const Surface &out, std::string_view packPath, Point anchor
 	}
 
 	const HdImage &img = Images[image];
+	// Shelf sprites (160x224 at 4x = 40x56 at 1x) have their stand foot at row 50 (6 px above the bottom edge).
+	const int footMargin = img.loH >= 32 ? (img.loH * 6 + 28) / 56 : 0;
 	const int leftInOut = anchor.x - img.loW / 2;
-	const int topInOut = anchor.y - img.loH + 1;
+	const int topInOut = anchor.y - (img.loH - footMargin) + 1;
 	outBounds = Rectangle { { leftInOut, topInOut }, { img.loW, img.loH } };
 
 	const int left = out.region.x + leftInOut;

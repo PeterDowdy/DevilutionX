@@ -112,32 +112,33 @@ towns.addSector(0, { path = "levels\\risingsun\\smithy_town.dun", x = 60, y = 56
 towns.addInterior(0, {
   name = "Griswold's Smithy",
   squares = { { x0 = 60, y0 = 56, x1 = 71, y1 = 59 }, { x0 = 65, y0 = 60, x1 = 71, y1 = 62 } },
+  exteriorLightSquares = { { x0 = 60, y0 = 59, x1 = 65, y1 = 64 } },
   roof = { path = "levels\\risingsun\\smithy_roof.dun", x = 60, y = 56 },
   fade = 250,
-  ambient = 11,
-  tint = { 255, 192, 134 },
+  ambient = 12,
+  tint = { 255, 174, 108 },
   lights = {
-    { x = 62, y = 60, radius = 8, intensity = 15, flicker = "fire" },          -- exterior forge
-    { x = 62, y = 59, radius = 5, intensity = 13, flicker = "fire" },          -- quarters chimney hearth
-    { x = 62, y = 56, radius = 3, intensity = 10, flicker = "candle" },        -- quarters candle
-    { x = 67, y = 57, radius = 5, intensity = 13, flicker = "candle" },        -- armory north lantern
-    { x = 69, y = 59, radius = 5, intensity = 13, flicker = "candle" },        -- armory south lantern
-    { x = 71, y = 58, radius = 3, intensity = 11, color = { 255, 200, 150 } }, -- premium counter accent
-    { x = 67, y = 62, radius = 3, intensity = 8, color = { 200, 214, 235 } },  -- door D2 (daylight)
-    { x = 65, y = 61, radius = 3, intensity = 9, color = { 255, 180, 120 } },  -- door D1 (forge glow)
+    { x = 62, y = 60, radius = 7, intensity = 15, flicker = "fire",   color = { 255, 118, 36 } }, -- deep forge-orange exterior hearth
+    { x = 62, y = 59, radius = 4, intensity = 11, flicker = "fire",   color = { 255, 130, 48 } }, -- quarters chimney hearth
+    { x = 62, y = 56, radius = 4, intensity = 9,  flicker = "candle", color = { 255, 168, 86 } }, -- quarters lantern/candle
+    { x = 67, y = 56, radius = 4, intensity = 10, flicker = "candle", color = { 255, 168, 86 } }, -- armory north wall lantern
+    { x = 64, y = 58, radius = 4, intensity = 9,  flicker = "candle", color = { 255, 168, 86 } }, -- armory west wall lantern
+    { x = 71, y = 58, radius = 4, intensity = 10, flicker = "candle", color = { 255, 168, 86 } }, -- armory east velvet counter lantern
+    { x = 67, y = 62, radius = 3, intensity = 7,  color = { 200, 214, 235 } },                    -- door D2 (subtle daylight)
+    { x = 65, y = 61, radius = 3, intensity = 8,  color = { 255, 132, 52 } },                     -- door D1 (warm forge spill)
   },
   decorations = {
     { x = 62, y = 60, sprite = "levels\\risingsun\\smithy_fire", width = 96, delay = 2, offsetX = -32, offsetY = 0 },
   },
   shelves = {
-    { category = "armor",   squares = { { 65, 56 }, { 66, 56 }, { 67, 56 }, { 68, 56 } }, offsetY = -14 },
-    { category = "sword",   squares = { { 69, 56 }, { 70, 56 } }, offsetY = -14 },
-    { category = "axe",     squares = { { 66, 58 }, { 67, 58 } }, offsetY = -10 },
-    { category = "mace",    squares = { { 69, 58 }, { 70, 58 } }, offsetY = -10 },
-    { category = "bow",     squares = { { 66, 60 }, { 67, 60 } }, offsetY = -10 },
-    { category = "shield",  squares = { { 69, 60 }, { 70, 60 } }, offsetY = -10 },
-    { category = "helm",    squares = { { 68, 62 }, { 69, 62 } }, offsetY = -10 },
-    { category = "premium", squares = { { 71, 57 }, { 71, 58 }, { 71, 59 } }, offsetY = -10 },
+    { category = "armor",   squares = { { 65, 56 }, { 66, 56 }, { 67, 56 }, { 68, 56 } }, offsetY = -18 },
+    { category = "sword",   squares = { { 69, 56 }, { 70, 56 } }, offsetY = -31 },
+    { category = "axe",     squares = { { 66, 58 }, { 67, 58 } }, offsetY = -28 },
+    { category = "mace",    squares = { { 69, 58 }, { 70, 58 } }, offsetY = -28 },
+    { category = "bow",     squares = { { 66, 60 }, { 67, 60 } }, offsetY = -28 },
+    { category = "shield",  squares = { { 69, 60 }, { 70, 60 } }, offsetY = -28 },
+    { category = "helm",    squares = { { 68, 62 }, { 69, 62 } }, offsetY = -26 },
+    { category = "premium", squares = { { 71, 57 }, { 71, 58 }, { 71, 59 } }, offsetY = -30 },
   },
 })
 

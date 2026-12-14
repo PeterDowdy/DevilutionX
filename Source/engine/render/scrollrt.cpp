@@ -1001,6 +1001,73 @@ void DrawTownLeaves(const Surface &out, Point tilePosition, Point targetBufferPo
 	}
 }
 
+struct QueuedShelfDraw {
+	ShelfDisplayItem entry;
+	Point targetBufferPosition;
+	int lightTableIndex = 0;
+};
+std::vector<QueuedShelfDraw> QueuedShelfDraws;
+
+void DrawTownShelfItems(const Surface &out)
+{
+	if (QueuedShelfDraws.empty())
+		return;
+	// Draw back-to-front by screen Y (anchor.y) so nearer stands naturally overlap farther ones on the same table/counter,
+	// and running after DrawTileContent prevents adjacent table squares or cutaway walls from slicing through stands.
+	std::stable_sort(QueuedShelfDraws.begin(), QueuedShelfDraws.end(), [](const QueuedShelfDraw &a, const QueuedShelfDraw &b) {
+		const int ay = a.targetBufferPosition.y - 16 + a.entry.offsetY;
+		const int by = b.targetBufferPosition.y - 16 + b.entry.offsetY;
+		return ay < by;
+	});
+	for (const QueuedShelfDraw &q : QueuedShelfDraws) {
+		const ShelfDisplayItem &entry = q.entry;
+		const Item *item = GetShelfItem(entry.isPremium, entry.itemIndex);
+		if (item == nullptr)
+			continue;
+
+		const Point anchor { q.targetBufferPosition.x + 32 + entry.offsetX, q.targetBufferPosition.y - 16 + entry.offsetY };
+		const bool isHovered = IsShelfItemHovered(entry.isPremium, entry.itemIndex);
+		const uint8_t outlineColor = isHovered ? GetOutlineColor(*item, false) : 0;
+
+		Rectangle dest {};
+		bool drawn = false;
+		if (hd::Enabled()) {
+			char shelfPath[64];
+			std::snprintf(shelfPath, sizeof(shelfPath), "sprite/shelf/c%03d.png", item->_iCurs);
+			drawn = hd::DrawShelfSprite(out, shelfPath, anchor, q.lightTableIndex,
+			    LightTables[0].data(), NumLightingLevels, isHovered, outlineColor, dest);
+		}
+
+		if (!drawn) {
+			const std::optional<ClxSprite> dropSprite = GetItemRestingDropSprite(*item);
+			if (!dropSprite.has_value())
+				continue;
+			const Point drawPos { anchor.x - dropSprite->width() / 2, anchor.y };
+			const int hitW = std::min<int>(dropSprite->width(), 36);
+			const int hitH = std::min<int>(dropSprite->height(), 32);
+			dest = Rectangle { { anchor.x - hitW / 2, anchor.y - hitH + 1 }, { hitW, hitH } };
+
+			const hd::ItemGraphic itemGraphic = HdItemGraphic(*item, true);
+			const hd::OutlineScope hdOutline(out, *dropSprite, isHovered, outlineColor, /*skipShadow=*/true);
+			if (isHovered && !hdOutline.active()) {
+				ClxDrawOutlineSkipColorZero(out, outlineColor, drawPos, *dropSprite);
+			}
+			ClxDrawLight(out, drawPos, *dropSprite, q.lightTableIndex);
+		}
+
+		Rectangle screenBounds = dest;
+		if (ZoomView) {
+			const int viewportOffsetX = (CanPanelsCoverView() && IsLeftPanelOpen()) ? SidePanelSize.width : 0;
+			screenBounds = {
+				{ viewportOffsetX + dest.position.x * 2, dest.position.y * 2 },
+				{ dest.size.width * 2, dest.size.height * 2 },
+			};
+		}
+		RecordRenderedShelfItem(screenBounds, entry.isPremium, entry.itemIndex, entry.category);
+	}
+	QueuedShelfDraws.clear();
+}
+
 /** What stands on a square (DrawDungeon): its decorations, corpses, objects, items, heroes, monsters or NPCs, missiles, and arches or leaves. */
 void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tilePosition, Point targetBufferPosition, int lightTableIndex)
 {
@@ -1019,55 +1086,11 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 				ClxDraw(out, position, sprite);
 		}
 
-		// Live shop shelf items anchored to this tile (TownInterior::shelves):
-		// Primary path: dedicated 3D world-space shelf sprite sprite/shelf/c<NNN>.png (+ normal/sprite/shelf/c<NNN>.png dynamic lighting).
-		// Fallback path: item's 3D isometric resting drop sprite (itemanims last frame) through the normal HD item pipeline.
+		// Queue live shop shelf items anchored to this tile (drawn in DrawTownShelfItems after DrawTileContent so adjacent tables/walls never clip stands)
 		for (const ShelfDisplayItem &entry : GetFrameShelfItems()) {
 			if (entry.tile != tilePosition)
 				continue;
-			const Item *item = GetShelfItem(entry.isPremium, entry.itemIndex);
-			if (item == nullptr)
-				continue;
-
-			const Point anchor { targetBufferPosition.x + 32 + entry.offsetX, targetBufferPosition.y - 8 + entry.offsetY };
-			const bool isHovered = IsShelfItemHovered(entry.isPremium, entry.itemIndex);
-			const uint8_t outlineColor = isHovered ? GetOutlineColor(*item, false) : 0;
-
-			Rectangle dest {};
-			bool drawn = false;
-			if (hd::Enabled()) {
-				char shelfPath[64];
-				std::snprintf(shelfPath, sizeof(shelfPath), "sprite/shelf/c%03d.png", item->_iCurs);
-				drawn = hd::DrawShelfSprite(out, shelfPath, anchor, lightTableIndex,
-				    LightTables[0].data(), NumLightingLevels, isHovered, outlineColor, dest);
-			}
-
-			if (!drawn) {
-				const std::optional<ClxSprite> dropSprite = GetItemRestingDropSprite(*item);
-				if (!dropSprite.has_value())
-					continue;
-				const Point drawPos { anchor.x - dropSprite->width() / 2, anchor.y };
-				const int hitW = std::min<int>(dropSprite->width(), 36);
-				const int hitH = std::min<int>(dropSprite->height(), 32);
-				dest = Rectangle { { anchor.x - hitW / 2, anchor.y - hitH + 1 }, { hitW, hitH } };
-
-				const hd::ItemGraphic itemGraphic = HdItemGraphic(*item, true);
-				const hd::OutlineScope hdOutline(out, *dropSprite, isHovered, outlineColor, /*skipShadow=*/true);
-				if (isHovered && !hdOutline.active()) {
-					ClxDrawOutlineSkipColorZero(out, outlineColor, drawPos, *dropSprite);
-				}
-				ClxDrawLight(out, drawPos, *dropSprite, lightTableIndex);
-			}
-
-			Rectangle screenBounds = dest;
-			if (ZoomView) {
-				const int viewportOffsetX = (CanPanelsCoverView() && IsLeftPanelOpen()) ? SidePanelSize.width : 0;
-				screenBounds = {
-					{ viewportOffsetX + dest.position.x * 2, dest.position.y * 2 },
-					{ dest.size.width * 2, dest.size.height * 2 },
-				};
-			}
-			RecordRenderedShelfItem(screenBounds, entry.isPremium, entry.itemIndex, entry.category);
+			QueuedShelfDraws.push_back({ entry, targetBufferPosition, lightTableIndex });
 		}
 	}
 
@@ -1941,6 +1964,7 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 	// the roofs of a town's interiors as the local hero's view has them now (TownInterior), and the light the squares are drawn with
 	UpdateTownInteriorViews(GetMillisecondsSinceStartup());
 	BeginTownShelfFrame();
+	QueuedShelfDraws.clear();
 	PrepareRenderLights();
 
 	Lightmap lightmap = Lightmap::build(position, Point {} + offset,
@@ -1953,8 +1977,10 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 		DrawFloor(out, lightmap, position, Point {} + offset, rows, columns);
 	}
 	DrawTileContent(out, lightmap, position, Point {} + offset, rows, columns);
-	if (HasTownInteriors())
+	if (HasTownInteriors()) {
+		DrawTownShelfItems(out);
 		DrawTownRoofs(out, lightmap, position, Point {} + offset, rows, columns);
+	}
 	DrawOOB(out, lightmap, position, Point {} + offset, rows, columns);
 
 	if (ZoomView) {

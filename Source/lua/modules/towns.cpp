@@ -737,6 +737,17 @@ bool LuaAddInterior(int townId, const sol::table &config)
 				interior.shelves.push_back(std::move(*shelf));
 		}
 	}
+	if (sol::optional<sol::table> extLight = config["exteriorLightSquares"]) {
+		for (const auto &kv : *extLight) {
+			sol::table r = kv.second.as<sol::table>();
+			sol::optional<int> x0 = r["x0"], y0 = r["y0"], x1 = r["x1"], y1 = r["y1"];
+			if (!x0 || !y0 || !x1 || !y1 || *x0 > *x1 || *y0 > *y1 || !InDungeonBounds({ *x0, *y0 }) || !InDungeonBounds({ *x1, *y1 })) {
+				LogError("towns.addInterior: exteriorLightSquares[] needs x0 <= x1, y0 <= y1 on the map");
+				continue;
+			}
+			interior.exteriorLightSquares.push_back({ { *x0, *y0 }, { *x1, *y1 } });
+		}
+	}
 	GetTownRegistry().AddInterior(static_cast<uint8_t>(townId), interior, lights, decorations, questPieces);
 	return true;
 }
