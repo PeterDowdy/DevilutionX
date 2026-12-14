@@ -107,7 +107,7 @@ towns.addEntry(0, { type = "townswitch", fromTown = 2, x = 53, y = 64 })
 
 -- Griswold's Smithy: open-air Forge Yard on the southwest, Personal Quarters behind the stone chimney, and the Armory Showroom
 -- displaying live SmithItems and PremiumItems across 8 shelf rows.
-towns.addSector(0, { path = "levels\\risingsun\\smithy_town.dun", x = 58, y = 56 })
+towns.addSector(0, { path = "levels\\risingsun\\smithy_town.dun", x = 56, y = 56 })
 
 towns.addInterior(0, {
   name = "Griswold's Smithy",

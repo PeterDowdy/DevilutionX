@@ -1237,11 +1237,21 @@ void SmithReturnItem()
 
 	// Restore the returned item back onto Griswold's shelves
 	if (entry.isPremium) {
-		const size_t maxPremium = gbIsHellfire ? NumSmithItemsHf : NumSmithItems;
-		if (PremiumItems.size() < maxPremium)
-			PremiumItems.push_back(returnedItem);
-		else if (!PremiumItems.empty())
-			PremiumItems.back() = returnedItem;
+		bool restored = false;
+		for (Item &slotItem : PremiumItems) {
+			if (slotItem.isEmpty()) {
+				slotItem = returnedItem;
+				restored = true;
+				break;
+			}
+		}
+		if (!restored) {
+			const size_t maxPremium = gbIsHellfire ? NumSmithItemsHf : NumSmithItems;
+			if (PremiumItems.size() < maxPremium)
+				PremiumItems.push_back(returnedItem);
+			else if (!PremiumItems.empty())
+				PremiumItems.back() = returnedItem;
+		}
 	} else {
 		const size_t maxBasic = gbIsHellfire ? NumSmithBasicItemsHf : NumSmithBasicItems;
 		if (SmithItems.size() < maxBasic)
