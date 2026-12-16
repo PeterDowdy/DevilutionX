@@ -37,6 +37,7 @@
 #include "controls/plrctrls.h"
 #include "controls/remap_keyboard.h"
 #include "diablo.h"
+#include "levels/warcamp.h"
 #include "diablo_msg.hpp"
 #include "discord/discord.h"
 #include "doom.h"
@@ -273,6 +274,31 @@ void LeftMouseCmd(bool bShift)
 	}
 
 	const Player &myPlayer = *MyPlayer;
+	if (warcamp::IsWarCampLevel()) {
+		const Monster *monUnderCursor = pcursmonst != -1 ? &Monsters[pcursmonst] : nullptr;
+		switch (warcamp::EvaluateLeftClick(bShift, monUnderCursor, ObjectUnderCursor)) {
+		case warcamp::LeftClickAction::Block:
+			return;
+		case warcamp::LeftClickAction::TalkWarleader:
+			NetSendCmdParam1(true, CMD_ATTACKID, pcursmonst);
+			return;
+		case warcamp::LeftClickAction::OperateProp:
+			LastPlayerAction = PlayerActionType::OperateObject;
+			NetSendCmdLoc(MyPlayerId, true, CMD_OPOBJXY, cursPosition);
+			return;
+		case warcamp::LeftClickAction::ProvokeAndAttackMonster:
+			warcamp::OnPlayerHitMonster(Monsters[pcursmonst]);
+			LastPlayerAction = PlayerActionType::Attack;
+			NetSendCmdLoc(MyPlayerId, true, myPlayer.UsesRangedWeapon() ? CMD_RATTACKXY : CMD_SATTACKXY, cursPosition);
+			return;
+		case warcamp::LeftClickAction::ProvokeAndAttackBarricade:
+			LastPlayerAction = PlayerActionType::Attack;
+			NetSendCmdLoc(MyPlayerId, true, myPlayer.UsesRangedWeapon() ? CMD_RATTACKXY : CMD_SATTACKXY, cursPosition);
+			return;
+		case warcamp::LeftClickAction::Normal:
+			break;
+		}
+	}
 	bNear = myPlayer.position.tile.WalkingDistance(cursPosition) < 2;
 	if (pcursitem != -1 && pcurs == CURSOR_HAND && !bShift) {
 		NetSendCmdLocParam1(true, invflag ? CMD_GOTOGETITEM : CMD_GOTOAGETITEM, cursPosition, pcursitem);

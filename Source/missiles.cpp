@@ -4,6 +4,7 @@
  * Implementation of missile functionality.
  */
 #include "missiles.h"
+#include "levels/warcamp.h"
 
 #include <algorithm>
 #include <array>
@@ -495,10 +496,15 @@ void CheckMissileCol(Missile &missile, DamageType damageType, int minDamage, int
 			            monster.isPlayerMinion() != Monsters[missile._misource].isPlayerMinion() //  the monsters are on opposing factions
 			            || (Monsters[missile._misource].flags & MFLAG_BERSERK) != 0              //  or the attacker is berserked
 			            || (monster.flags & MFLAG_BERSERK) != 0                                  //  or the target is berserked
+			            || warcamp::AreMonstersHostile(Monsters[missile._misource], monster)     //  or opposing War Camp clans
 			            ))) {
 				// then the missile can potentially hit this target
 				isMonsterHit = MonsterTrapHit(monster, minDamage, maxDamage, missile._midist, missile._mitype, damageType, isDamageShifted);
+				if (isMonsterHit && missile._micaster == TARGET_PLAYERS) {
+					warcamp::OnMonsterHitByMonster(Monsters[missile._misource], monster);
+				}
 			} else if (IsAnyOf(missile._micaster, TARGET_BOTH, TARGET_MONSTERS)) {
+				warcamp::OnPlayerHitMonster(monster);
 				isMonsterHit = MonsterMHit(*missile.sourcePlayer(), monster, minDamage, maxDamage, missile._midist, missile._mitype, missile.position.start, damageType, isDamageShifted, missile.passedAlliesMask);
 			}
 		}
@@ -548,8 +554,13 @@ void CheckMissileCol(Missile &missile, DamageType damageType, int minDamage, int
 
 	if (IsMissileBlockedByTile(position)) {
 		Object *object = FindObjectAtPosition(position);
-		if (object != nullptr && object->IsBreakable()) {
-			BreakObjectMissile(*object);
+		if (object != nullptr) {
+			if (warcamp::IsBarricade(*object)) {
+				const int rawDmg = isDamageShifted ? (maxDamage >> 6) : std::max(minDamage, maxDamage);
+				warcamp::DamageBarricade(std::max(1, rawDmg), missile.sourceType() == MissileSource::Player);
+			} else if (object->IsBreakable()) {
+				BreakObjectMissile(*object);
+			}
 		}
 
 		if (!dontDeleteOnCollision)

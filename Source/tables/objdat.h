@@ -151,6 +151,7 @@ enum _object_id : int8_t {
 	OBJ_L5SARC,
 
 	OBJ_LAST = OBJ_L5SARC,
+	OBJ_WARCAMP_PROP = OBJ_LAST + 1,
 	OBJ_NULL = -1,
 };
 

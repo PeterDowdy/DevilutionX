@@ -49,6 +49,7 @@
 #include "objects.h"
 #include "options.h"
 #include "player.h"
+#include "levels/warcamp.h"
 #include "qol/autopickup.h"
 #include "qol/stash.h"
 #include "score/score.h"
@@ -538,6 +539,8 @@ bool PlrHitMonst(Player &player, Monster &monster, bool adjacentDamage = false)
 	if (!monster.isPossibleToHit())
 		return false;
 
+	warcamp::OnPlayerHitMonster(monster);
+
 	if (adjacentDamage) {
 		if (player.getCharacterLevel() > 20)
 			hper -= 30;
@@ -773,6 +776,10 @@ bool PlrHitPlr(Player &attacker, Player &target)
 
 bool PlrHitObj(const Player &player, Object &targetObject)
 {
+	if (warcamp::IsBarricade(targetObject)) {
+		const int dmg = std::max(1, RandomIntBetween(player._pIMinDam, player._pIMaxDam) + player._pDamageMod);
+		return warcamp::DamageBarricade(dmg, true);
+	}
 	if (targetObject.IsBreakable()) {
 		BreakObject(player, targetObject);
 		return true;

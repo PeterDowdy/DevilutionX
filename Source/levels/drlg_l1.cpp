@@ -1,4 +1,5 @@
 #include "levels/drlg_l1.h"
+#include "levels/warcamp.h"
 
 #include <cstdint>
 #include <expected>
@@ -388,7 +389,7 @@ void InitSetPiece()
 		setPieceData = LoadFileInMem<uint16_t>("levels\\l1data\\rnd6.dun");
 	} else if (Quests[Q_SKELKING].IsAvailable() && !UseMultiplayerQuests()) {
 		setPieceData = LoadFileInMem<uint16_t>("levels\\l1data\\skngdo.dun");
-	} else if (Quests[Q_LTBANNER].IsAvailable()) {
+	} else if (Quests[Q_LTBANNER].IsAvailable() && !warcamp::IsWarCampVariant()) {
 		setPieceData = LoadFileInMem<uint16_t>("levels\\l1data\\banner2.dun");
 	} else {
 		return; // no setpiece needed for this level
@@ -1139,7 +1140,7 @@ bool PlaceCathedralStairs(lvl_entry entry)
 	}
 
 	// Place stairs down
-	if (Quests[Q_LTBANNER].IsAvailable()) {
+	if (Quests[Q_LTBANNER].IsAvailable() && !warcamp::IsWarCampVariant()) {
 		if (entry == ENTRY_PREV)
 			ViewPosition = SetPiece.position.megaToWorld() + Displacement { 3, 11 };
 	} else {
@@ -1301,6 +1302,12 @@ void CreateL5Dungeon(uint32_t rseed, lvl_entry entry)
 
 	UberRow = 0;
 	UberCol = 0;
+
+	if (warcamp::IsWarCampLevel()) {
+		auto result = warcamp::LoadWarCampDungeon(entry);
+		if (result.has_value())
+			return;
+	}
 
 	GenerateLevel(entry);
 

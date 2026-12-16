@@ -4,6 +4,7 @@
  * Implementation of functionality for triggering events when the player enters an area.
  */
 #include "levels/trigs.h"
+#include "levels/warcamp.h"
 
 #include <cmath>
 #include <cstdint>
@@ -150,6 +151,9 @@ void InitL1Triggers()
 				numtrigs++;
 			}
 		}
+	}
+	if (warcamp::IsWarCampLevel()) {
+		warcamp::InitWarCampTriggers();
 	}
 	trigflag = false;
 }
@@ -917,6 +921,9 @@ void CheckTriggers()
 
 		switch (trigs[i]._tmsg) {
 		case WM_DIABNEXTLVL:
+			if (warcamp::IsWarCampLevel() && !warcamp::CheckDownStairsTrigger(myPlayer)) {
+				break;
+			}
 			if (gbIsSpawn && currlevel >= 2) {
 				NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, { myPlayer.position.tile.x, myPlayer.position.tile.y + 1 });
 				myPlayer.Say(HeroSpeech::NotAChance);

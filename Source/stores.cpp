@@ -4,6 +4,8 @@
  * Implementation of functionality for stores and towner dialogs.
  */
 #include "stores.h"
+#include "levels/warcamp.h"
+#include "plrmsg.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -871,6 +873,33 @@ void StartDrunk()
 	CurrentItemIndex = 20;
 }
 
+void StartWarCampWarleader()
+{
+	const uint8_t faction = warcamp::State.activeTalkFaction;
+	if (faction < 1 || faction > warcamp::ClanCount) {
+		ActiveStore = TalkID::None;
+		return;
+	}
+	const auto &clan = warcamp::Clans[faction - 1];
+	IsTextFullSize = false;
+	HasScrollbar = false;
+	AddSText(0, 2, clan.warleaderName, UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
+	AddSText(0, 4, clan.name, UiFlags::ColorWhite | UiFlags::AlignCenter, false);
+	AddSText(0, 9, _("Would you like to:"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
+	AddTalkMenuEntry(12, _("Talk"));
+	if (warcamp::IsFactionAllied(faction)) {
+		AddMenuEntry(14, _("Double-Bribe (1,000g: Attack Rival)"));
+	} else if (warcamp::HasBloodDebtTrophyFor(faction)) {
+		AddMenuEntry(14, _("Bribe (Blood-Debt Trophy - 0g)"));
+	} else {
+		const int cost = warcamp::GetGoldBribeCost(faction, sgGameInitInfo.nDifficulty);
+		AddMenuEntry(14, FormatRuntime(_("Bribe ({:d}g or Tribute)"), cost));
+	}
+	AddMenuEntry(18, _("Leave"));
+	AddSLine(5);
+	CurrentItemIndex = 20;
+}
+
 void SmithEnter()
 {
 	switch (CurrentTextLine) {
@@ -1204,6 +1233,42 @@ void DrunkEnter()
 	}
 }
 
+void WarCampWarleaderEnter()
+{
+	const uint8_t faction = warcamp::State.activeTalkFaction;
+	switch (CurrentTextLine) {
+	case 12: {
+		const std::string line = warcamp::GetWarleaderTalkLine(faction);
+		if (!line.empty()) {
+			EventPlrMsg(line);
+		}
+		ActiveStore = TalkID::None;
+		break;
+	}
+	case 14: {
+		if (warcamp::IsFactionAllied(faction)) {
+			const uint8_t rival = static_cast<uint8_t>((faction % warcamp::ClanCount) + 1);
+			if (!warcamp::TryDoubleBribe(*MyPlayer, faction, rival)) {
+				StartStore(TalkID::NoMoney);
+				return;
+			}
+			ActiveStore = TalkID::None;
+		} else {
+			const auto res = warcamp::TryBribeWarleader(*MyPlayer, faction, sgGameInitInfo.nDifficulty);
+			if (res == warcamp::BribeResult::InsufficientPayment) {
+				StartStore(TalkID::NoMoney);
+				return;
+			}
+			ActiveStore = TalkID::None;
+		}
+		break;
+	}
+	case 18:
+		ActiveStore = TalkID::None;
+		break;
+	}
+}
+
 int TakeGold(Player &player, int cost, bool skipMaxPiles)
 {
 	for (int i = 0; i < player._pNumInv; i++) {
@@ -1437,6 +1502,9 @@ void StartStore(TalkID s)
 	case TalkID::Barmaid:
 		StartBarmaid();
 		break;
+	case TalkID::WarCampWarleader:
+		StartWarCampWarleader();
+		break;
 	case TalkID::None:
 		break;
 	}
@@ -1538,6 +1606,7 @@ void StoreESC()
 	case TalkID::Tavern:
 	case TalkID::Drunk:
 	case TalkID::Barmaid:
+	case TalkID::WarCampWarleader:
 		ActiveStore = TalkID::None;
 		break;
 	case TalkID::Gossip:
@@ -1755,6 +1824,9 @@ void StoreEnter()
 		break;
 	case TalkID::Barmaid:
 		BarmaidEnter();
+		break;
+	case TalkID::WarCampWarleader:
+		WarCampWarleaderEnter();
 		break;
 	case TalkID::None:
 		break;

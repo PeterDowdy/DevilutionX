@@ -156,6 +156,7 @@ set(devilutionx_assets
   gendata/cutttw.clx
   gendata/pause.trn
   levels/l1data/sklkngt.dun
+  levels/l1data/warcamp.dun
   levels/l2data/bonechat.dun
   levels/towndata/automap.dun
   levels/towndata/automap.amp

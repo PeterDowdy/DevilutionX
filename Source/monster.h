@@ -292,6 +292,9 @@ struct Monster { // note: missing field _mAFNum
 	LeaderRelation leaderRelation;
 	uint8_t packSize;
 	int8_t lightId;
+	uint8_t warCampFaction = 0;
+	bool warCampHonorGuard = false;
+	bool warCampWarleader = false;
 
 	static constexpr uint8_t NoLeader = -1;
 

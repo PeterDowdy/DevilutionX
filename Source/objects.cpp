@@ -23,6 +23,7 @@
 #include "engine/backbuffer_state.hpp"
 #include "engine/load_cel.hpp"
 #include "engine/load_file.hpp"
+#include "levels/warcamp.h"
 #include "engine/points_in_rectangle_range.hpp"
 #include "engine/random.hpp"
 #include "headless_mode.hpp"
@@ -3753,6 +3754,7 @@ std::expected<void, std::string> InitObjectGFX()
 
 void FreeObjectGFX()
 {
+	warcamp::FreeWarCampPropGFX();
 	for (int i = 0; i < numobjfiles; i++) {
 		pObjCels[i] = std::nullopt;
 	}
@@ -3847,6 +3849,10 @@ void InitObjects()
 			AddNakrulGate();
 		}
 		if (leveltype == DTYPE_CATHEDRAL) {
+			if (warcamp::IsWarCampLevel()) {
+				warcamp::SpawnWarCampProps();
+				return;
+			}
 			if (Quests[Q_BUTCHER].IsAvailable())
 				AddTortures();
 			if (Quests[Q_PWATER].IsAvailable())
@@ -4490,6 +4496,9 @@ void OperateObject(Player &player, Object &object)
 	case OBJ_SIGNCHEST:
 		OperateInnSignChest(player, object, sendmsg);
 		break;
+	case OBJ_WARCAMP_PROP:
+		warcamp::OperateWarCampProp(player, object);
+		break;
 	default:
 		break;
 	}
@@ -4692,6 +4701,9 @@ void SyncOpObject(Player &player, int cmd, Object &object)
 	case OBJ_SIGNCHEST:
 		OperateInnSignChest(player, object, sendmsg);
 		break;
+	case OBJ_WARCAMP_PROP:
+		warcamp::OperateWarCampProp(player, object);
+		break;
 	default:
 		break;
 	}
@@ -4741,6 +4753,8 @@ void SyncBreakObj(const Player &player, Object &object)
 
 void SyncObjectAnim(Object &object)
 {
+	if (object._otype == OBJ_WARCAMP_PROP)
+		return;
 	object_graphic_id index = AllObjects[object._otype].ofindex;
 
 	if (!HeadlessMode) {
@@ -4843,6 +4857,8 @@ StringOrView Object::name() const
 	case OBJ_TCHEST3:
 	case OBJ_SIGNCHEST:
 		return _("Large Chest");
+	case OBJ_WARCAMP_PROP:
+		return warcamp::GetWarCampPropName(*this);
 	case OBJ_SARC:
 	case OBJ_L5SARC:
 		return _("Sarcophagus");

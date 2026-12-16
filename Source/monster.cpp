@@ -4,6 +4,7 @@
  * Implementation of monster functionality, AI, actions, spawning, loading, etc.
  */
 #include "monster.h"
+#include "levels/warcamp.h"
 
 #include <algorithm>
 #include <array>
@@ -565,6 +566,10 @@ std::expected<void, std::string> PlaceUniqueMonsters()
 std::expected<void, std::string> PlaceQuestMonsters()
 {
 	if (!setlevel) {
+		if (warcamp::IsWarCampLevel()) {
+			RETURN_IF_ERROR(warcamp::RegisterWarCampMonsterTypes());
+			return {};
+		}
 		if (Quests[Q_BUTCHER].IsAvailable()) {
 			RETURN_IF_ERROR(PlaceUniqueMonst(UniqueMonsterType::Butcher, 0, 0));
 		}
@@ -718,7 +723,8 @@ void UpdateEnemy(Monster &monster)
 	bool bestsameroom = false;
 	const WorldTilePosition position = monster.position.tile;
 	const bool isPlayerMinion = monster.isPlayerMinion();
-	if (!isPlayerMinion) {
+	const bool isWarCampMonster = monster.warCampFaction != 0;
+	if (!isPlayerMinion && (!isWarCampMonster || warcamp::IsMonsterHostileToPlayer(monster))) {
 		for (size_t pnum = 0; pnum < Players.size(); pnum++) {
 			const Player &player = Players[pnum];
 			if (!player.plractive || !player.isOnActiveLevel() || player._pLvlChanging
@@ -746,19 +752,21 @@ void UpdateEnemy(Monster &monster)
 			continue;
 		if (otherMonster.position.tile == GolemHoldingCell)
 			continue;
-		if (otherMonster.talkMsg != TEXT_NONE && M_Talker(otherMonster))
+		const bool warCampHostile = warcamp::AreMonstersHostile(monster, otherMonster);
+		if (!warCampHostile && otherMonster.talkMsg != TEXT_NONE && M_Talker(otherMonster))
 			continue;
 		if (isPlayerMinion && otherMonster.isPlayerMinion()) // prevent golems from fighting each other
 			continue;
 
 		const int dist = otherMonster.position.tile.WalkingDistance(position);
-		if (((monster.flags & MFLAG_GOLEM) == 0
-		        && (monster.flags & MFLAG_BERSERK) == 0
-		        && dist >= 2
-		        && !IsRanged(monster))
-		    || ((monster.flags & MFLAG_GOLEM) == 0
-		        && (monster.flags & MFLAG_BERSERK) == 0
-		        && (otherMonster.flags & MFLAG_GOLEM) == 0)) {
+		if (!warCampHostile
+		    && (((monster.flags & MFLAG_GOLEM) == 0
+		            && (monster.flags & MFLAG_BERSERK) == 0
+		            && dist >= 2
+		            && !IsRanged(monster))
+		        || ((monster.flags & MFLAG_GOLEM) == 0
+		            && (monster.flags & MFLAG_BERSERK) == 0
+		            && (otherMonster.flags & MFLAG_GOLEM) == 0))) {
 			continue;
 		}
 		const bool sameroom = dTransVal[position.x][position.y] == dTransVal[otherMonster.position.tile.x][otherMonster.position.tile.y];
@@ -1309,10 +1317,13 @@ void MonsterAttackPlayer(Monster &monster, Player &player, int hit, int minDam, 
 void MonsterAttackEnemy(Monster &monster, int hit, int minDam, int maxDam)
 {
 	if ((monster.flags & MFLAG_NO_ENEMY) == 0) {
-		if ((monster.flags & MFLAG_TARGETS_MONSTER) != 0)
-			MonsterAttackMonster(monster, Monsters[monster.enemy], hit, minDam, maxDam);
-		else
+		if ((monster.flags & MFLAG_TARGETS_MONSTER) != 0) {
+			Monster &targetMonster = Monsters[monster.enemy];
+			MonsterAttackMonster(monster, targetMonster, hit, minDam, maxDam);
+			warcamp::OnMonsterHitByMonster(monster, targetMonster);
+		} else {
 			MonsterAttackPlayer(monster, Players[monster.enemy], hit, minDam, maxDam);
+		}
 	}
 }
 
@@ -3552,6 +3563,10 @@ std::expected<void, std::string> GetLevelMTypes()
 	}
 
 	if (!setlevel) {
+		if (warcamp::IsWarCampLevel()) {
+			RETURN_IF_ERROR(warcamp::RegisterWarCampMonsterTypes());
+			return {};
+		}
 		if (Quests[Q_BUTCHER].IsAvailable())
 			RETURN_IF_ERROR(AddMonsterType(MT_CLEAVER, PLACE_SPECIAL));
 		if (Quests[Q_GARBUD].IsAvailable())
@@ -3790,6 +3805,10 @@ void InitGolems()
 
 std::expected<void, std::string> InitMonsters()
 {
+	if (warcamp::IsWarCampLevel()) {
+		warcamp::SpawnWarCampMonsters();
+		return {};
+	}
 	if (!gbIsSpawn && !setlevel && currlevel == 16) {
 		RETURN_IF_ERROR(LoadDiabMonsts());
 	}
@@ -4066,6 +4085,8 @@ void MonsterReducePlayerAttribute(Monster &monster, Player &player)
 
 bool M_Talker(const Monster &monster)
 {
+	if (warcamp::IsWarleaderTalkable(monster))
+		return true;
 	return IsAnyOf(monster.ai, MonsterAIID::Lazarus, MonsterAIID::Warlord, MonsterAIID::Gharbad, MonsterAIID::Zhar, MonsterAIID::Snotspill, MonsterAIID::Lachdanan, MonsterAIID::LazarusSuccubus);
 }
 
@@ -4125,6 +4146,7 @@ void M_StartHit(Monster &monster, int dam)
 
 void M_StartHit(Monster &monster, const Player &player, int dam)
 {
+	warcamp::OnPlayerHitMonster(monster);
 	monster.tag(player);
 	if (IsHardHit(monster, dam)) {
 		monster.enemy = player.getId();
@@ -4149,6 +4171,7 @@ void MonsterDeath(Monster &monster, Direction md, bool sendmsg)
 	SetRndSeed(monster.rndItemSeed);
 
 	SpawnLoot(monster, sendmsg);
+	warcamp::OnMonsterKilled(monster);
 
 	if (monster.type().type == MT_DIABLO)
 		DiabloDeath(monster, true);
@@ -4864,6 +4887,10 @@ Monster *PreSpawnSkeleton()
 
 void TalktoMonster(Player &player, Monster &monster)
 {
+	if (warcamp::IsWarleaderTalkable(monster)) {
+		warcamp::OpenWarleaderTalkMenu(player, monster);
+		return;
+	}
 	if (&player == MyPlayer)
 		monster.mode = MonsterMode::Talk;
 

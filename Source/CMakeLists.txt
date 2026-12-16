@@ -460,6 +460,7 @@ target_link_dependencies(libdevilutionx_parse_dungeon_type PUBLIC
 add_devilutionx_object_library(libdevilutionx_gendung
   levels/crypt.cpp
   levels/drlg_l1.cpp
+  levels/warcamp.cpp
   levels/drlg_l2.cpp
   levels/drlg_l3.cpp
   levels/drlg_l4.cpp

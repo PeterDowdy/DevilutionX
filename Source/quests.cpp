@@ -4,6 +4,7 @@
  * Implementation of functionality for handling quests.
  */
 #include "quests.h"
+#include "levels/warcamp.h"
 
 #include <cstdint>
 
@@ -101,11 +102,13 @@ void InitQuests()
 		}
 	}
 
+	warcamp::ResetState();
 	if (Quests[Q_SKELKING]._qactive == QUEST_NOTAVAIL)
 		Quests[Q_SKELKING]._qvar2 = 2;
 	if (Quests[Q_ROCK]._qactive == QUEST_NOTAVAIL)
 		Quests[Q_ROCK]._qvar2 = 2;
 	Quests[Q_LTBANNER]._qvar1 = 1;
+	warcamp::RollWarCampVariant(DungeonSeeds[4], Quests);
 	if (UseMultiplayerQuests())
 		Quests[Q_BETRAYER]._qvar1 = 2;
 	// In multiplayer items spawn during level generation to avoid desyncs
@@ -134,12 +137,17 @@ void InitialiseQuestPools(uint32_t seed, Quest quests[])
 	quests[rng.pickRandomlyAmong({ Q_MUSHROOM, Q_ZHAR, Q_ANVIL })]._qactive = QUEST_NOTAVAIL;
 
 	quests[rng.pickRandomlyAmong({ Q_VEIL, Q_WARLORD })]._qactive = QUEST_NOTAVAIL;
+	warcamp::RollWarCampVariant(seed, quests);
 }
 
 void CheckQuests()
 {
 	if (gbIsSpawn)
 		return;
+
+	if (warcamp::IsWarCampLevel() && MyPlayer != nullptr) {
+		warcamp::UpdatePlayerPosition(MyPlayer->position.tile);
+	}
 
 	auto &quest = Quests[Q_BETRAYER];
 	if (quest.IsAvailable() && UseMultiplayerQuests() && quest._qvar1 == 2) {
@@ -411,7 +419,9 @@ void ResyncQuests()
 
 	LoadingMapObjects = true;
 
-	if (Quests[Q_LTBANNER].IsAvailable()) {
+	if (Quests[Q_LTBANNER].IsAvailable() && warcamp::IsWarCampVariant()) {
+		warcamp::ApplySyncedQuestState();
+	} else if (Quests[Q_LTBANNER].IsAvailable()) {
 		Monster *snotSpill = FindUniqueMonster(UniqueMonsterType::SnotSpill);
 		if (Quests[Q_LTBANNER]._qvar1 == 1) {
 			ObjChangeMapResync(
@@ -615,6 +625,9 @@ void SetMultiQuest(int q, quest_state s, bool log, int v1, int v2, int16_t qmsg)
 		quest._qvar1 = v1;
 	quest._qvar2 = v2;
 	quest._qmsg = static_cast<_speech_id>(qmsg);
+	if (q == Q_LTBANNER && warcamp::IsWarCampVariant()) {
+		warcamp::ApplySyncedQuestState();
+	}
 	if (!UseMultiplayerQuests()) {
 		// Ensure that changes on another client is also updated on our own
 		ResyncQuests();
