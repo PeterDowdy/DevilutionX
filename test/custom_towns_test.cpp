@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <optional>
+#include <queue>
 #include <set>
 #include <string>
 #include <vector>
@@ -30,6 +31,7 @@
 #include "diablo.h"
 #include "engine/assets.hpp"
 #include "engine/light_tables.hpp"
+#include "engine/load_cl2.hpp"
 #include "engine/render/hd.hpp"
 #include "game_mode.hpp"
 #include "headless_mode.hpp"
@@ -494,25 +496,32 @@ TEST_F(CustomTownSaves, RisingSunLightsItsInsideAndTristramStaysFullyLit)
 	InitializeTristram();
 	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
 	EXPECT_FALSE(tristram.ambientLight.has_value()) << "Tristram stays fully lit";
-	ASSERT_EQ(tristram.interiors.size(), 2U);
+	ASSERT_EQ(tristram.interiors.size(), 3U);
 	const TownInterior &inside = tristram.interiors[0];
 	const TownInterior &smithy = tristram.interiors[1];
+	const TownInterior &clinic = tristram.interiors[2];
 	EXPECT_EQ(inside.name, "The Rising Sun");
 	EXPECT_EQ(smithy.name, "Griswold's Smithy");
 	EXPECT_EQ(smithy.shelves.size(), 8U);
+	EXPECT_EQ(clinic.name, "Pepin's Clinic");
+	EXPECT_EQ(clinic.shelves.size(), 4U);
 	ASSERT_TRUE(inside.ambientLight.has_value());
 	EXPECT_GE(*inside.ambientLight, 6) << "the tavern is dark";
 	EXPECT_TRUE(inside.tint.has_value()) << "firelight";
 	ASSERT_TRUE(smithy.ambientLight.has_value());
 	EXPECT_TRUE(smithy.tint.has_value());
-	EXPECT_EQ(tristram.lights.size(), 14U) << "6 tavern lights + 8 smithy lights";
+	ASSERT_TRUE(clinic.ambientLight.has_value());
+	EXPECT_TRUE(clinic.tint.has_value());
+	EXPECT_EQ(tristram.lights.size(), 27U) << "6 tavern + 8 smithy + 6 clinic + 7 watch-brazier lights";
 	int fires = 0;
 	for (const TownLight &light : tristram.lights) {
-		EXPECT_TRUE(inside.Contains(light.position) || smithy.Contains(light.position) || light.position == Point(62, 60)) << light.position;
+		EXPECT_TRUE(inside.Contains(light.position) || smithy.Contains(light.position) || clinic.Contains(light.position)
+		    || light.position == Point(62, 60) || light.position == Point(55, 78) || light.exterior)
+		    << light.position;
 		fires += light.flicker == TownLightFlicker::Fire ? 1 : 0;
 	}
-	EXPECT_EQ(fires, 4) << "the hall's fireplace, kitchen hearth, exterior forge, and smithy quarters hearth";
-	ASSERT_EQ(tristram.decorations.size(), 6U) << "the flames, the kitchen hearth, three patrons, and the smithy forge fire";
+	EXPECT_EQ(fires, 12) << "tavern/smithy fires (4) + clinic hearth (1) + watch-braziers (7)";
+	ASSERT_EQ(tristram.decorations.size(), 14U) << "tavern (5) + ogden sign (1) + smithy fire (1) + 7 watch-brazier flames";
 	EXPECT_EQ(tristram.decorations[0].position, Point(54, 57)) << "the flames, on the fire's square";
 	EXPECT_EQ(tristram.decorations[0].spritePath, "levels\\risingsun\\firetown") << "the flames in town.pal's colours";
 	EXPECT_EQ(tristram.decorations[0].width, 96);
@@ -1250,9 +1259,10 @@ TEST_F(CustomTownSaves, RisingSunsInsideIsLitByItsOwnLightsInHd)
 	ASSERT_TRUE(LoadGameLevel(false, ENTRY_MAIN).has_value());
 	ASSERT_TRUE(IsTownLit()) << "the tavern's inside is dark";
 	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
-	ASSERT_EQ(tristram.interiors.size(), 2U);
+	ASSERT_EQ(tristram.interiors.size(), 3U);
 	const TownInterior &inside = tristram.interiors[0];
 	const TownInterior &smithy = tristram.interiors[1];
+	const TownInterior &clinic = tristram.interiors[2];
 	const auto stand = [](Point p, uint32_t nowMs) {
 		MyPlayer->position.tile = MyPlayer->position.future = MyPlayer->position.old = p;
 		SettleTownInteriorViews();
@@ -1261,8 +1271,19 @@ TEST_F(CustomTownSaves, RisingSunsInsideIsLitByItsOwnLightsInHd)
 	std::vector<uint8_t> region(static_cast<size_t>(MAXDUNX) * MAXDUNY, 7);
 
 	const auto inExteriorLight = [&](Point p) {
-		for (const TownRect &r : smithy.exteriorLightSquares) {
-			if (r.Contains(p))
+		for (const TownInterior &in : tristram.interiors) {
+			for (const TownRect &r : in.exteriorLightSquares) {
+				if (r.Contains(p))
+					return true;
+			}
+		}
+		for (const TownLight &l : tristram.lights) {
+			if (!l.exterior)
+				continue;
+			const int dx = p.x - l.position.x;
+			const int dy = p.y - l.position.y;
+			const int r = static_cast<int>(l.radius) + 1;
+			if (dx * dx + dy * dy <= r * r)
 				return true;
 		}
 		return false;
@@ -1291,7 +1312,9 @@ TEST_F(CustomTownSaves, RisingSunsInsideIsLitByItsOwnLightsInHd)
 	EXPECT_EQ(lit.size(), tristram.lights.size()) << "every one of them lit (none waits for a quest)";
 	int fires = 0;
 	for (const LitTownLight &light : lit) {
-		EXPECT_TRUE(inside.Contains(light.light->position) || smithy.Contains(light.light->position) || light.light->position == Point(62, 60)) << light.light->position;
+		EXPECT_TRUE(inside.Contains(light.light->position) || smithy.Contains(light.light->position) || clinic.Contains(light.light->position)
+		    || light.light->position == Point(62, 60) || light.light->position == Point(55, 78) || light.light->exterior)
+		    << light.light->position;
 		EXPECT_NE(light.lightId, NO_LIGHT);
 		const hd::DynamicLight dl = TownHdLight(*light.light, light.index, light.intensity);
 		EXPECT_GE(dl.radius, light.light->radius + 1.0f);
@@ -1644,15 +1667,19 @@ TEST(RisingSunMod, TheGameAlwaysBuildsTheTavernIntoTristram)
 	LuaInitialize();
 	InitializeTristram(); // as every game does
 	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
-	ASSERT_EQ(tristram.interiors.size(), 2U);
+	ASSERT_EQ(tristram.interiors.size(), 3U);
 	EXPECT_EQ(tristram.interiors[0].name, "The Rising Sun");
 	EXPECT_EQ(tristram.interiors[1].name, "Griswold's Smithy");
 	EXPECT_EQ(tristram.interiors[1].shelves.size(), 8U);
+	EXPECT_EQ(tristram.interiors[2].name, "Pepin's Clinic");
+	EXPECT_EQ(tristram.interiors[2].shelves.size(), 4U);
+	ASSERT_EQ(tristram.interiors[2].ledgers.size(), 1U);
+	EXPECT_EQ(tristram.interiors[2].ledgers[0].vendor, ShelfVendor::Healer);
 	ASSERT_TRUE(tristram.assets.added.has_value());
 	EXPECT_EQ(tristram.assets.added->firstPiece, 1258);
 	LuaReloadActiveMods(); // (the mods' list changed): once again, not twice
 	InitializeTristram();
-	EXPECT_EQ(GetTownRegistry().GetTown(TristramTownId).interiors.size(), 2U);
+	EXPECT_EQ(GetTownRegistry().GetTown(TristramTownId).interiors.size(), 3U);
 	GetTownRegistry().ResetModTowns();
 	InitializeTristram();
 	LuaShutdown();
@@ -2143,6 +2170,247 @@ assert(ok)
 	InitializeTristram();
 	LuaShutdown();
 	BuiltInTownAdditions = true;
+}
+
+TEST_F(CustomTownSaves, RisingSunWave2OgdenSignThreeStatesAndRoofHide)
+{
+	sol::environment sandbox = CreateLuaSandbox();
+	ASSERT_TRUE(GetLuaState().safe_script_file(DEVILUTIONX_RISINGSUN_DIR "/lua/devilutionx/risingsun.lua", sandbox).valid());
+	InitializeTristram();
+
+	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+	const TownDecoration *sign = nullptr;
+	for (const TownDecoration &d : tristram.decorations) {
+		if (d.spritePath == "levels\\risingsun\\ogden_tavern_sign") {
+			sign = &d;
+			break;
+		}
+	}
+	ASSERT_NE(sign, nullptr);
+	EXPECT_EQ(sign->position, Point(54, 64));
+	ASSERT_TRUE(sign->quest.has_value());
+	EXPECT_EQ(*sign->quest, Q_LTBANNER);
+	ASSERT_TRUE(sign->hideWhenRoofOpen.has_value());
+	EXPECT_EQ(*sign->hideWhenRoofOpen, Point(54, 63));
+
+	// Verify 3-frame CL2 asset loads cleanly (LoadCl2WithStatus appends .cl2)
+	std::expected<OwnedClxSpriteList, std::string> signClx = LoadCl2WithStatus(sign->spritePath.c_str(), sign->width);
+	ASSERT_TRUE(signClx.has_value()) << signClx.error();
+	EXPECT_EQ(signClx->numSprites(), 3U);
+
+	// Verify 3-state quest frame selection
+	Quests[Q_LTBANNER]._qactive = QUEST_ACTIVE;
+	EXPECT_EQ(TownDecorationFrameIndex(*sign, 3U), 0U);
+	Quests[Q_LTBANNER]._qactive = QUEST_NOTAVAIL;
+	EXPECT_EQ(TownDecorationFrameIndex(*sign, 3U), 1U);
+	Quests[Q_LTBANNER]._qactive = QUEST_INIT;
+	EXPECT_EQ(TownDecorationFrameIndex(*sign, 3U), 1U);
+	Quests[Q_LTBANNER]._qactive = QUEST_DONE;
+	EXPECT_EQ(TownDecorationFrameIndex(*sign, 3U), 2U);
+
+	// Verify sign hides when tavern roof is open and shows when closed
+	gbIsSpawn = false;
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	MyPlayer->setLevel(0);
+	ASSERT_TRUE(LoadGameLevel(false, ENTRY_MAIN).has_value());
+	SetTownInteriorOpennessForTest(0, 0.F);
+	EXPECT_TRUE(TownDecorationShown(*sign));
+	SetTownInteriorOpennessForTest(0, 1.F);
+	EXPECT_FALSE(TownDecorationShown(*sign));
+
+	FreeGameMem();
+}
+
+TEST_F(CustomTownSaves, RisingSunWave2PepinClinicShelfShopAndLedger)
+{
+	sol::environment sandbox = CreateLuaSandbox();
+	ASSERT_TRUE(GetLuaState().safe_script_file(DEVILUTIONX_RISINGSUN_DIR "/lua/devilutionx/risingsun.lua", sandbox).valid());
+	InitializeTristram();
+
+	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+	ASSERT_GE(tristram.interiors.size(), 3U);
+	const TownInterior &clinic = tristram.interiors[2];
+	EXPECT_EQ(clinic.name, "Pepin's Clinic");
+	ASSERT_EQ(clinic.shelves.size(), 4U);
+	ASSERT_EQ(clinic.ledgers.size(), 1U);
+	EXPECT_EQ(clinic.ledgers[0].square, Point(54, 73));
+	EXPECT_EQ(clinic.ledgers[0].vendor, ShelfVendor::Healer);
+
+	// Load Tristram so added tiles and interiors are active, then populate deterministic HealerItems
+	LoadItemData();
+	InitCursor();
+	gbIsSpawn = false;
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	MyPlayer->setLevel(0);
+	ASSERT_TRUE(LoadGameLevel(false, ENTRY_MAIN).has_value());
+	SetTownInteriorOpennessForTest(2, 1.F);
+
+	// Populate HealerItems: 2 pinned (Heal, Full Heal) + 3 non-pinned (Rejuv, Elixir, Scroll)
+	InitStores();
+	HealerItems.clear();
+	auto makeMisc = [](item_misc_id misc, const char *name, int price) {
+		Item item = MakeTestShelfItem(ItemType::Misc, ICLASS_MISC, name, price);
+		item._iMiscId = misc;
+		item._iCurs = ICURS_POTION_OF_HEALING;
+		return item;
+	};
+	HealerItems.push_back(makeMisc(IMISC_HEAL, "Potion of Healing", 50));
+	HealerItems.push_back(makeMisc(IMISC_FULLHEAL, "Potion of Full Healing", 150));
+	HealerItems.push_back(makeMisc(IMISC_REJUV, "Potion of Rejuvenation", 120));
+	HealerItems.push_back(makeMisc(IMISC_ELIXSTR, "Elixir of Strength", 5000));
+	HealerItems.push_back(makeMisc(IMISC_SCROLL, "Scroll of Healing", 100));
+
+	const std::vector<ShelfDisplayItem> items = BuildShelfDisplayItems(clinic);
+	ASSERT_EQ(items.size(), 5U);
+	for (const ShelfDisplayItem &d : items) {
+		EXPECT_EQ(d.vendor, ShelfVendor::Healer);
+		EXPECT_NE(GetShelfItem(d.vendor, d.itemIndex), nullptr);
+	}
+
+	// Verify category -> square placement
+	auto tileFor = [&](int idx) -> Point {
+		for (const ShelfDisplayItem &d : items) {
+			if (d.itemIndex == idx)
+				return d.tile;
+		}
+		return { -1, -1 };
+	};
+	EXPECT_EQ(tileFor(0), Point(51, 73)); // Healing
+	EXPECT_EQ(tileFor(1), Point(51, 73)); // Full Healing
+	EXPECT_EQ(tileFor(2), Point(52, 73)); // Rejuv
+	EXPECT_EQ(tileFor(3), Point(53, 73)); // Elixir
+	EXPECT_TRUE(tileFor(4) == Point(52, 76) || tileFor(4) == Point(52, 77)); // Scroll
+
+	// Set up player with gold and verify shelf click -> confirm -> buy removes non-pinned item
+	*MyPlayer = {};
+	MyPlayer->_pClass = HeroClass::Warrior;
+	MyPlayer->HoldItem.clear();
+	MyPlayer->_pGold = 0;
+	Stash.gold = 10000;
+	pcurs = CURSOR_HAND;
+	qtextflag = false;
+	IsStashOpen = false;
+	gbIsMultiplayer = false;
+	CloseVisualStore();
+	StartStore(TalkID::None);
+
+	// Click non-pinned Rejuvenation Potion (index 2) -> opens Confirm dialog with Pepin's Clinic header
+	ClearTownShelfState();
+	RecordRenderedShelfItem({ { 200, 140 }, { 32, 32 } }, false, 2, ShelfCategory::Rejuv, ShelfVendor::Healer);
+	ASSERT_TRUE(TryClickShelfItem({ 210, 150 }));
+	EXPECT_EQ(ActiveStore, TalkID::Confirm);
+	EXPECT_EQ(GetStoreLineTextForTest(1), "Pepin's Clinic");
+
+	// Confirm purchase (line 18 = Yes): removes non-pinned index 2 from HealerItems
+	CurrentTextLine = 18;
+	StoreEnter();
+	EXPECT_EQ(HealerItems.size(), 4U);
+	EXPECT_EQ(Stash.gold, 10000 - 120);
+
+	// Buying a pinned item (index 0 = Potion of Healing) keeps it in HealerItems!
+	ClearTownShelfState();
+	RecordRenderedShelfItem({ { 200, 140 }, { 32, 32 } }, false, 0, ShelfCategory::Healing, ShelfVendor::Healer);
+	ASSERT_TRUE(TryClickShelfItem({ 210, 150 }));
+	EXPECT_EQ(ActiveStore, TalkID::Confirm);
+	CurrentTextLine = 18;
+	StoreEnter();
+	EXPECT_EQ(HealerItems.size(), 4U);
+	EXPECT_EQ(Stash.gold, 10000 - 120 - 50);
+
+	// Click Wall Inventory Parchment -> opens Visual Store on Healer vendor
+	ClearTownShelfState();
+	RecordRenderedTownLedger({ { 320, 90 }, { 40, 56 } }, clinic.ledgers[0]);
+	ASSERT_TRUE(TryClickShelfItem({ 335, 110 }));
+	EXPECT_TRUE(IsVisualStoreOpen);
+	EXPECT_EQ(VisualStore.vendor, VisualStoreVendor::Healer);
+	CloseVisualStore();
+
+	ClearTownShelfState();
+	InitStores();
+	FreeCursor();
+	FreeGameMem();
+}
+
+TEST_F(CustomTownSaves, RisingSunWave2TristramMergedTilesetAndFullBfsWalkability)
+{
+	sol::environment sandbox = CreateLuaSandbox();
+	ASSERT_TRUE(GetLuaState().safe_script_file(DEVILUTIONX_RISINGSUN_DIR "/lua/devilutionx/risingsun.lua", sandbox).valid());
+	InitializeTristram();
+
+	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+	// Verify all 4 sectors (tavern, smithy, pepin, ruins_nw) and 7 exterior watch-braziers are registered
+	EXPECT_GE(tristram.sectors.size(), 4U);
+	int exteriorBraziers = 0;
+	for (const TownLight &l : tristram.lights) {
+		if (l.exterior)
+			exteriorBraziers++;
+	}
+	EXPECT_EQ(exteriorBraziers, 7);
+
+	// Build Tristram map with merged tavern_add (2045 pieces) and all 4 sectors
+	gbIsSpawn = false;
+	gbIsHellfire = false;
+	gbIsMultiplayer = false;
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	MyPlayer->setLevel(0);
+	ASSERT_TRUE(LoadGameLevel(false, ENTRY_MAIN).has_value());
+
+	auto isWalkable = [](Point p) -> bool {
+		if (!InDungeonBounds(p))
+			return false;
+		const int piece = dPiece[p.x][p.y];
+		if (piece <= 0 || piece >= MAXTILES)
+			return false;
+		return !TileHasAny(p, TileProperties::Solid);
+	};
+
+	// Pepin spawn (55, 79), quest drop (55, 80), and clinic interior must be walkable
+	EXPECT_TRUE(isWalkable({ 55, 79 })) << "Pepin spawn (55, 79) must be walkable";
+	EXPECT_TRUE(isWalkable({ 55, 80 })) << "Pepin quest-drop tile (55, 80) must be walkable";
+	EXPECT_TRUE(isWalkable({ 54, 78 })) << "Pepin main doorway D1 (54, 78) must be walkable";
+	EXPECT_TRUE(isWalkable({ 51, 77 })) << "Pepin clinic interior (51, 77) must be walkable";
+
+	// Full BFS from town spawn (75, 68)
+	std::array<std::array<bool, MAXDUNY>, MAXDUNX> visited {};
+	std::queue<Point> q;
+	const Point start { 75, 68 };
+	ASSERT_TRUE(isWalkable(start));
+	visited[start.x][start.y] = true;
+	q.push(start);
+	static constexpr std::array<Displacement, 8> Dirs = { {
+		{ -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 },
+		{ -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 },
+	} };
+	while (!q.empty()) {
+		const Point cur = q.front();
+		q.pop();
+		for (const Displacement &d : Dirs) {
+			const Point nxt = cur + d;
+			if (!InDungeonBounds(nxt) || visited[nxt.x][nxt.y] || !isWalkable(nxt))
+				continue;
+			// Prevent diagonal corner-cutting through solid walls
+			if (d.deltaX != 0 && d.deltaY != 0) {
+				if (!isWalkable({ cur.x + d.deltaX, cur.y }) || !isWalkable({ cur.x, cur.y + d.deltaY }))
+					continue;
+			}
+			visited[nxt.x][nxt.y] = true;
+			q.push(nxt);
+		}
+	}
+
+	EXPECT_TRUE(visited[25][29]) << "Cathedral stairs (25, 29) unreachable";
+	EXPECT_TRUE(visited[12][53]) << "Wirt approach (12, 53) unreachable";
+	EXPECT_TRUE(visited[18][69]) << "Caves approach (18, 69) unreachable";
+	EXPECT_TRUE(visited[49][22]) << "Catacombs Mausoleum (49, 22) unreachable";
+	EXPECT_TRUE(visited[53][64]) << "Ogden Tavern door (53, 64) unreachable";
+	EXPECT_TRUE(visited[62][62]) << "Griswold Smithy (62, 62) unreachable";
+	EXPECT_TRUE(visited[55][79]) << "Pepin Clinic spawn (55, 79) unreachable";
+	EXPECT_TRUE(visited[51][77]) << "Pepin Clinic interior (51, 77) unreachable";
+
+	FreeGameMem();
 }
 
 } // namespace

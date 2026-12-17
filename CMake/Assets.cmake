@@ -162,9 +162,13 @@ set(devilutionx_assets
   levels/risingsun/automap.dun
   levels/risingsun/firetown.cl2
   levels/risingsun/kitchen.cl2
+  levels/risingsun/ogden_tavern_sign.cl2
   levels/risingsun/patrons/rogue.cl2
   levels/risingsun/patrons/sorcerer.cl2
   levels/risingsun/patrons/warrior.cl2
+  levels/risingsun/pepin_roof.dun
+  levels/risingsun/pepin_town.dun
+  levels/risingsun/ruins_nw.dun
   levels/risingsun/smithy_fire.cl2
   levels/risingsun/smithy_roof.dun
   levels/risingsun/smithy_town.dun

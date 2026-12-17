@@ -111,6 +111,20 @@ void TownRegistry::AddInterior(uint8_t townId, const TownInterior &interior, con
 	}
 }
 
+void TownRegistry::AddLight(uint8_t townId, const TownLight &light)
+{
+	additions[townId].lights.push_back(light);
+	if (const auto town = towns.find(townId); town != towns.end() && !(townId == TristramTownId && gbIsHellfire))
+		town->second.lights.push_back(light);
+}
+
+void TownRegistry::AddDecoration(uint8_t townId, const TownDecoration &decoration)
+{
+	additions[townId].decorations.push_back(decoration);
+	if (const auto town = towns.find(townId); town != towns.end() && !(townId == TristramTownId && gbIsHellfire))
+		town->second.decorations.push_back(decoration);
+}
+
 void TownRegistry::SetNpc(uint8_t townId, const TownNpc &npc)
 {
 	additions[townId].npcPlacements.push_back({ npc.role, npc.position, std::make_shared<const TownNpc>(npc) });

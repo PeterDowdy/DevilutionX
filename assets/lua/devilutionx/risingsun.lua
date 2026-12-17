@@ -63,6 +63,10 @@ towns.addInterior(0, {
     { x = 52, y = 59, sprite = "levels\\risingsun\\patrons\\warrior", width = 96, offsetX = -16, offsetY = 0, lit = true, patron = "warrior" },
     { x = 55, y = 60, sprite = "levels\\risingsun\\patrons\\rogue", width = 96, offsetX = -16, offsetY = 0, lit = true, patron = "rogue" },
     { x = 52, y = 60, sprite = "levels\\risingsun\\patrons\\sorcerer", width = 96, offsetX = -16, offsetY = 0, lit = true, patron = "sorcerer" },
+    -- Ogden's 3-state weathered & battle-scarred tavern sign: frame 0 = missing (Q_LTBANNER active),
+    -- frame 1 = weathered intact (not avail / init), frame 2 = returned battle-scarred (done); hides when tavern roof opens.
+    { x = 54, y = 64, sprite = "levels\\risingsun\\ogden_tavern_sign", width = 96, offsetX = 0, offsetY = 0, lit = true,
+      quest = "ltbanner", hideWhenRoofOpen = { 54, 63 } },
   },
   -- The trophy wall: five plaques, four on the hall's west wall (squares 51, 57..60) and one on its north wall by the fire (56, 57)
   -- (12-11: the wall is shorter since the foyer went). Once a quest is done, its slot's square takes the piece
@@ -178,3 +182,54 @@ towns.setNpc(0, { role = "smith", x = 62, y = 62,
           2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
           14, 15 } },
     } } })
+
+-- Pepin's Clinic & Home: timber-and-plaster apothecary with live click-to-buy potion/elixir/scroll shelves,
+-- clickable Wall Inventory Parchment opening Pepin's store in sync, sickbeds, brick hearth, and herb garden.
+-- Preserves Pepin's vanilla spawn (55, 79) and quest-drop tile (55, 80).
+towns.addSector(0, { path = "levels\\risingsun\\pepin_town.dun", x = 46, y = 72 })
+
+towns.addInterior(0, {
+  name = "Pepin's Clinic",
+  squares = { { x0 = 47, y0 = 73, x1 = 54, y1 = 80 } },
+  exteriorLightSquares = { { x0 = 55, y0 = 74, x1 = 58, y1 = 80 } },
+  roof = { path = "levels\\risingsun\\pepin_roof.dun", x = 46, y = 72 },
+  fade = 250,
+  ambient = 12,
+  tint = { 255, 192, 136 },
+  lights = {
+    { x = 50, y = 76, radius = 6, intensity = 14, flicker = "fire",   color = { 255, 146, 62 } },  -- L1 Brick Hearth Fire
+    { x = 52, y = 76, radius = 5, intensity = 12, flicker = "candle", color = { 255, 184, 102 } }, -- L2 Hanging Iron Lantern (Infirmary)
+    { x = 48, y = 78, radius = 4, intensity = 10, flicker = "candle", color = { 255, 178, 96 } },  -- L3 Hanging Iron Lantern (Sickbeds)
+    { x = 48, y = 73, radius = 4, intensity = 9,  flicker = "candle", color = { 255, 172, 92 } },  -- L4 Desk Candle (Personal Quarters)
+    { x = 55, y = 78, radius = 4, intensity = 10, flicker = "candle", color = { 255, 182, 98 } },  -- L5 Porch Hanging Lantern (Exterior)
+    { x = 54, y = 78, radius = 3, intensity = 7,                      color = { 200, 214, 235 } }, -- D1 Main Door Daylight Spill
+  },
+  shelves = {
+    { category = "healing", squares = { { 51, 73 } }, offsetY = -28 },
+    { category = "rejuv",   squares = { { 52, 73 } }, offsetY = -28 },
+    { category = "elixir",  squares = { { 53, 73 } }, offsetY = -28 },
+    { category = "scroll",  squares = { { 52, 76 }, { 52, 77 } }, offsetY = -24 },
+  },
+  ledgers = {
+    { x = 54, y = 73, offsetX = 4, offsetY = -44, vendor = "healer", sprite = "sprite/shelf/parchment_pepin.png",
+      title = "Pepin's Apothecary Ledger", hint = "Click to browse potions, elixirs & scrolls" },
+  },
+})
+
+-- Tristram North & Northwest Ruined Quarter + Crude Villager Defensive Wall (7 watch-braziers)
+towns.addSector(0, { path = "levels\\risingsun\\ruins_nw.dun", x = 16, y = 32 })
+
+local RUINS_NW_BRAZIERS = {
+  { x = 23, y = 42, radius = 5, intensity = 13 }, -- Cathedral Gate West Brazier
+  { x = 27, y = 42, radius = 5, intensity = 13 }, -- Cathedral Gate East Brazier
+  { x = 36, y = 43, radius = 4, intensity = 11 }, -- Cathedral Road Bend Brazier (H6)
+  { x = 53, y = 35, radius = 5, intensity = 12 }, -- NE Watch-Gap West Brazier
+  { x = 58, y = 35, radius = 5, intensity = 12 }, -- NE Watch-Gap East Brazier
+  { x = 25, y = 63, radius = 4, intensity = 11 }, -- NW Sally-Gap Watch-Post Brazier
+  { x = 41, y = 51, radius = 4, intensity = 10 }, -- Inner Transition Corner Brazier (H1)
+}
+
+for _, b in ipairs(RUINS_NW_BRAZIERS) do
+  towns.addLight(0, { x = b.x, y = b.y, radius = b.radius, intensity = b.intensity, flicker = "fire", color = { 255, 138, 48 }, exterior = true })
+  towns.addDecoration(0, { x = b.x, y = b.y, sprite = "levels\\risingsun\\smithy_fire", width = 96, delay = 2, offsetX = -32, offsetY = -12 })
+end

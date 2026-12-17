@@ -190,6 +190,8 @@ struct TownLight {
 	std::optional<int8_t> quest;
 	/** the colour of its light in the HD layer's dynamic lights (sRGB, TownHdLight); none: by its flicker (firelight, candlelight, white) */
 	std::optional<std::array<uint8_t, 3>> color;
+	/** exterior daylight light (e.g. watch-brazier): casts additive HD dynamic light around its square even outside interiors */
+	bool exterior = false;
 };
 
 /**
@@ -213,6 +215,10 @@ struct TownDecoration {
 	 * Each client decides from its own Players at draw time: nothing about it is saved, sent or random.
 	 */
 	std::optional<HeroClass> patron;
+	/** quest_id: when set (e.g. Q_LTBANNER for Ogden's tavern sign), frame index is driven by quest state rather than animation ticks */
+	std::optional<int8_t> quest;
+	/** if set, the decoration is hidden when TownRoofStageAt(*hideWhenRoofOpen) == TownRoofStage::Open */
+	std::optional<Point> hideWhenRoofOpen;
 };
 
 /** @brief An inclusive rectangle of squares (TownInterior::squares). */
@@ -220,6 +226,13 @@ struct TownRect {
 	Point min;
 	Point max;
 	[[nodiscard]] bool Contains(Point p) const { return p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y; }
+};
+
+/** @brief Which vendor's live inventory backs a shelf item or wall ledger. */
+enum class ShelfVendor : uint8_t {
+	Smith,
+	SmithPremium,
+	Healer,
 };
 
 /** @brief Item class displayed on a live shop shelf row (TownShelf). */
@@ -232,7 +245,19 @@ enum class ShelfCategory : uint8_t {
 	Helm,
 	Armor,
 	Premium,
+	Healing,
+	Rejuv,
+	Elixir,
+	Scroll,
 };
+
+constexpr bool IsHealerShelfCategory(ShelfCategory category)
+{
+	return category == ShelfCategory::Healing
+	    || category == ShelfCategory::Rejuv
+	    || category == ShelfCategory::Elixir
+	    || category == ShelfCategory::Scroll;
+}
 
 /**
  * @brief A row of display shelf squares inside a town interior (Griswold's showroom):
@@ -254,6 +279,7 @@ struct TownLedger {
 	int16_t offsetX = 0;
 	int16_t offsetY = -36;
 	bool isPremium = false;
+	ShelfVendor vendor = ShelfVendor::Smith;
 	std::string sprite;
 	std::string title;
 	std::string hint;
@@ -510,6 +536,10 @@ public:
 	 */
 	void AddInterior(uint8_t townId, const TownInterior &interior, const std::vector<TownLight> &lights,
 	    const std::vector<TownDecoration> &decorations, const std::vector<TownQuestPiece> &questPieces);
+	/** @brief Adds a light to a town (not in a Hellfire game, as SetAssets). */
+	void AddLight(uint8_t townId, const TownLight &light);
+	/** @brief Adds a decoration to a town (not in a Hellfire game, as SetAssets). */
+	void AddDecoration(uint8_t townId, const TownDecoration &decoration);
 	/** @brief The NPC placements mods asked for in this town (PlaceNpc), in call order. */
 	const std::vector<TownNpcPlacement> &GetNpcPlacements(uint8_t townId) const;
 	/** @brief Forgets every mod town and what mods added (before the active mods run again); Tristram stays, as built in. */

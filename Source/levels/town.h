@@ -135,7 +135,11 @@ const std::vector<LoadedTownDecoration> &GetTownDecorations();
  * class. Read at draw time from this client's Players, so a patron leaves as a hero of its class joins and comes back when it leaves.
  */
 bool TownPatronShown(HeroClass heroClass);
-/** @brief The frame a decoration shows now (its frames one after the other, each `delay` game ticks). */
+/** @brief Whether a decoration should be drawn right now (patron visibility and hideWhenRoofOpen roof check). */
+bool TownDecorationShown(const TownDecoration &decoration);
+/** @brief The frame index a decoration shows now (quest-driven for quest decorations like Ogden's sign, otherwise tick-driven). */
+uint32_t TownDecorationFrameIndex(const TownDecoration &decoration, uint32_t numSprites);
+/** @brief The frame a decoration shows now (its frames one after the other, each `delay` game ticks, or quest-driven). */
 ClxSprite TownDecorationFrame(const LoadedTownDecoration &decoration);
 /** @brief Lets go of the decorations' sprites (FreeGameMem). */
 void FreeTownDecorations();
@@ -186,7 +190,7 @@ bool TownDynamicLightRegion(uint8_t *squares);
 
 // ---- Live-Item Shelf Shop (TownInterior::shelves) ----
 
-/** @brief A live Griswold item placed on a shelf square for the current frame. */
+/** @brief A live shop item placed on a shelf square for the current frame. */
 struct ShelfDisplayItem {
 	Point tile;
 	int16_t offsetX = 0;
@@ -194,6 +198,7 @@ struct ShelfDisplayItem {
 	bool isPremium = false;
 	int itemIndex = -1;
 	ShelfCategory category = ShelfCategory::Sword;
+	ShelfVendor vendor = ShelfVendor::Smith;
 };
 
 /** @brief Screen-space hit record for a rendered shelf item. */
@@ -202,6 +207,7 @@ struct RenderedShelfItem {
 	bool isPremium = false;
 	int itemIndex = -1;
 	ShelfCategory category = ShelfCategory::Sword;
+	ShelfVendor vendor = ShelfVendor::Smith;
 };
 
 /** @brief One formatted line in a shelf item's hover tooltip. */
@@ -221,6 +227,8 @@ struct ShelfTooltipData {
 
 /** @brief Maps live SmithItems and PremiumItems onto the interior's configured shelf rows (overflowing cleanly so no item is dropped). */
 std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interior);
+/** @brief Returns the live Item in SmithItems, PremiumItems, or HealerItems, or nullptr if out of bounds or empty. */
+const Item *GetShelfItem(ShelfVendor vendor, int itemIndex);
 /** @brief Returns the live Item in PremiumItems or SmithItems, or nullptr if out of bounds or empty. */
 const Item *GetShelfItem(bool isPremium, int itemIndex);
 /** @brief Clears frame-level shelf hitboxes and hover state (called on level/interior rebuild). */
@@ -230,7 +238,7 @@ void BeginTownShelfFrame();
 /** @brief Live shelf display items for the current frame (across all open interiors). */
 const std::vector<ShelfDisplayItem> &GetFrameShelfItems();
 /** @brief Records the screen-space bounding box of a shelf item drawn this frame. */
-void RecordRenderedShelfItem(const Rectangle &screenBounds, bool isPremium, int itemIndex, ShelfCategory category);
+void RecordRenderedShelfItem(const Rectangle &screenBounds, bool isPremium, int itemIndex, ShelfCategory category, ShelfVendor vendor = ShelfVendor::Smith);
 /** @brief Hit-tests a screen position against this frame's rendered shelf items (front-most wins). */
 std::optional<RenderedShelfItem> HitTestShelfItem(Point screenPos);
 /** @brief Updates the hovered shelf item from the given screen position. */
@@ -240,6 +248,8 @@ void ClearHoveredShelfItem();
 /** @brief Returns the currently hovered shelf item, if any. */
 const std::optional<RenderedShelfItem> &GetHoveredShelfItem();
 /** @brief Returns true if the given live shelf item is currently hovered. */
+bool IsShelfItemHovered(ShelfVendor vendor, int itemIndex);
+/** @brief Returns true if the given live Griswold shelf item is currently hovered. */
 bool IsShelfItemHovered(bool isPremium, int itemIndex);
 /** @brief Builds the name, stat lines, and price tooltip data for a shelf item. */
 ShelfTooltipData BuildShelfTooltipData(const Item &item);

@@ -202,7 +202,7 @@ int8_t CountdownScrollDown;
 /** Pending live-shelf purchase context while TalkID::Confirm is open. */
 struct ShelfBuyContext {
 	bool active = false;
-	bool isPremium = false;
+	ShelfVendor vendor = ShelfVendor::Smith;
 	int itemIndex = -1;
 };
 ShelfBuyContext ShelfBuyPending;
@@ -809,7 +809,7 @@ void StoreConfirm(Item &item)
 	if (OldActiveStore == TalkID::None && ShelfBuyPending.active) {
 		IsTextFullSize = true;
 		RenderGold = true;
-		AddSText(20, 1, _("Griswold's Smithy"), UiFlags::ColorWhitegold, false);
+		AddSText(20, 1, ShelfBuyPending.vendor == ShelfVendor::Healer ? _("Pepin's Clinic") : _("Griswold's Smithy"), UiFlags::ColorWhitegold, false);
 		AddSLine(3);
 		prompt = _("Are you sure you want to buy this item?");
 	} else {
@@ -1410,17 +1410,25 @@ void StorytellerIdentifyItem(Item &item)
 void ConfirmEnter(Item &item)
 {
 	if (OldActiveStore == TalkID::None && ShelfBuyPending.active) {
-		const bool isPremium = ShelfBuyPending.isPremium;
+		const ShelfVendor vendor = ShelfBuyPending.vendor;
 		const int idx = ShelfBuyPending.itemIndex;
 		ShelfBuyPending = {};
 		if (CurrentTextLine == 18 && MyPlayer != nullptr && idx >= 0) {
 			Item *srcItem = nullptr;
-			if (isPremium) {
+			switch (vendor) {
+			case ShelfVendor::SmithPremium:
 				if (static_cast<size_t>(idx) < PremiumItems.size() && !PremiumItems[idx].isEmpty())
 					srcItem = &PremiumItems[idx];
-			} else {
+				break;
+			case ShelfVendor::Healer:
+				if (static_cast<size_t>(idx) < HealerItems.size() && !HealerItems[idx].isEmpty())
+					srcItem = &HealerItems[idx];
+				break;
+			case ShelfVendor::Smith:
+			default:
 				if (static_cast<size_t>(idx) < SmithItems.size() && !SmithItems[idx].isEmpty())
 					srcItem = &SmithItems[idx];
+				break;
 			}
 			if (srcItem != nullptr) {
 				const int price = srcItem->_iIdentified ? srcItem->_iIvalue : srcItem->_ivalue;
@@ -1433,11 +1441,16 @@ void ConfirmEnter(Item &item)
 					return;
 				}
 				TakePlrsMoney(price);
-				RecordSmithPurchase(*srcItem, price, isPremium);
+				if (vendor != ShelfVendor::Healer)
+					RecordSmithPurchase(*srcItem, price, vendor == ShelfVendor::SmithPremium);
 				StoreAutoPlace(*srcItem, true);
 				PlaySFX(SfxID::ItemGold);
-				if (isPremium) {
+				if (vendor == ShelfVendor::SmithPremium) {
 					ReplacePremium(*MyPlayer, idx);
+				} else if (vendor == ShelfVendor::Healer) {
+					const int pinned = gbIsMultiplayer ? NumHealerPinnedItemsMp : NumHealerPinnedItems;
+					if (idx >= pinned)
+						HealerItems.erase(HealerItems.begin() + idx);
 				} else {
 					SmithItems.erase(SmithItems.begin() + idx);
 				}
@@ -2368,20 +2381,29 @@ bool WitchWillBuy(const Item &item)
 	return rv;
 }
 
-bool OpenShelfBuyConfirm(bool isPremium, int itemIndex)
+bool OpenShelfBuyConfirm(ShelfVendor vendor, int itemIndex)
 {
 	if (MyPlayer == nullptr || itemIndex < 0)
 		return false;
 
 	Item *item = nullptr;
-	if (isPremium) {
+	switch (vendor) {
+	case ShelfVendor::SmithPremium:
 		if (static_cast<size_t>(itemIndex) >= PremiumItems.size() || PremiumItems[itemIndex].isEmpty())
 			return false;
 		item = &PremiumItems[itemIndex];
-	} else {
+		break;
+	case ShelfVendor::Healer:
+		if (static_cast<size_t>(itemIndex) >= HealerItems.size() || HealerItems[itemIndex].isEmpty())
+			return false;
+		item = &HealerItems[itemIndex];
+		break;
+	case ShelfVendor::Smith:
+	default:
 		if (static_cast<size_t>(itemIndex) >= SmithItems.size() || SmithItems[itemIndex].isEmpty())
 			return false;
 		item = &SmithItems[itemIndex];
+		break;
 	}
 
 	item->_iStatFlag = MyPlayer->CanUseItem(*item);
@@ -2399,9 +2421,14 @@ bool OpenShelfBuyConfirm(bool isPremium, int itemIndex)
 
 	TempItem = *item;
 	TempItem._iIvalue = price;
-	ShelfBuyPending = { true, isPremium, itemIndex };
+	ShelfBuyPending = { true, vendor, itemIndex };
 	StartStore(TalkID::Confirm);
 	return true;
+}
+
+bool OpenShelfBuyConfirm(bool isPremium, int itemIndex)
+{
+	return OpenShelfBuyConfirm(isPremium ? ShelfVendor::SmithPremium : ShelfVendor::Smith, itemIndex);
 }
 
 bool TryClickShelfItem(Point mousePos)
@@ -2417,16 +2444,20 @@ bool TryClickShelfItem(Point mousePos)
 	if (hit.has_value()) {
 		ClearHoveredShelfItem();
 		ClearHoveredTownLedger();
-		return OpenShelfBuyConfirm(hit->isPremium, hit->itemIndex);
+		return OpenShelfBuyConfirm(hit->vendor, hit->itemIndex);
 	}
 
 	const std::optional<RenderedTownLedger> ledgerHit = HitTestTownLedger(mousePos);
 	if (ledgerHit.has_value()) {
 		ClearHoveredShelfItem();
 		ClearHoveredTownLedger();
-		OpenVisualStore(VisualStoreVendor::Smith);
-		if (ledgerHit->config.isPremium)
-			SetVisualStoreTab(VisualStoreTab::Premium);
+		if (ledgerHit->config.vendor == ShelfVendor::Healer) {
+			OpenVisualStore(VisualStoreVendor::Healer);
+		} else {
+			OpenVisualStore(VisualStoreVendor::Smith);
+			if (ledgerHit->config.isPremium)
+				SetVisualStoreTab(VisualStoreTab::Premium);
+		}
 		return true;
 	}
 

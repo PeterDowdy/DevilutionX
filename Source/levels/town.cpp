@@ -741,11 +741,36 @@ bool TownPatronShown(HeroClass heroClass)
 	});
 }
 
+bool TownDecorationShown(const TownDecoration &decoration)
+{
+	if (decoration.patron && !TownPatronShown(*decoration.patron))
+		return false;
+	if (decoration.hideWhenRoofOpen && TownRoofStageAt(*decoration.hideWhenRoofOpen) == TownRoofStage::Open)
+		return false;
+	return true;
+}
+
+uint32_t TownDecorationFrameIndex(const TownDecoration &decoration, uint32_t numSprites)
+{
+	if (numSprites == 0)
+		return 0;
+	if (decoration.quest && *decoration.quest == Q_LTBANNER && numSprites >= 3) {
+		switch (Quests[Q_LTBANNER]._qactive) {
+		case QUEST_ACTIVE:
+			return 0;
+		case QUEST_DONE:
+			return 2;
+		default:
+			return 1;
+		}
+	}
+	return (TownTicks / std::max<uint32_t>(decoration.delay, 1)) % numSprites;
+}
+
 ClxSprite TownDecorationFrame(const LoadedTownDecoration &decoration)
 {
 	const ClxSpriteList list = *decoration.sprites;
-	const uint32_t frame = (TownTicks / std::max<uint32_t>(decoration.config.delay, 1)) % list.numSprites();
-	return list[frame];
+	return list[TownDecorationFrameIndex(decoration.config, list.numSprites())];
 }
 
 void FreeTownDecorations()
@@ -957,6 +982,19 @@ bool TownDynamicLightRegion(uint8_t *squares)
 						break;
 				}
 			}
+			if (mode == 0) {
+				for (const TownLight &light : config->lights) {
+					if (!light.exterior)
+						continue;
+					const int dx = x - light.position.x;
+					const int dy = y - light.position.y;
+					const int r = static_cast<int>(light.radius) + 1;
+					if (dx * dx + dy * dy <= r * r) {
+						mode = 2;
+						break;
+					}
+				}
+			}
 			squares[static_cast<size_t>(y) * MAXDUNX + x] = mode;
 			any = any || mode != 0;
 		}
@@ -993,9 +1031,31 @@ bool MatchesBasicShelfCategory(const Item &item, ShelfCategory category)
 	case ShelfCategory::Armor:
 		return item._itype == ItemType::LightArmor || item._itype == ItemType::MediumArmor || item._itype == ItemType::HeavyArmor;
 	case ShelfCategory::Premium:
+	case ShelfCategory::Healing:
+	case ShelfCategory::Rejuv:
+	case ShelfCategory::Elixir:
+	case ShelfCategory::Scroll:
 		return false;
 	}
 	return false;
+}
+
+bool MatchesHealerShelfCategory(const Item &item, ShelfCategory category)
+{
+	switch (category) {
+	case ShelfCategory::Healing:
+		return item._iMiscId == IMISC_HEAL || item._iMiscId == IMISC_FULLHEAL;
+	case ShelfCategory::Rejuv:
+		return item._iMiscId == IMISC_REJUV || item._iMiscId == IMISC_FULLREJUV
+		    || item._iMiscId == IMISC_MANA || item._iMiscId == IMISC_FULLMANA;
+	case ShelfCategory::Elixir:
+		return item._iMiscId == IMISC_ELIXSTR || item._iMiscId == IMISC_ELIXMAG
+		    || item._iMiscId == IMISC_ELIXDEX || item._iMiscId == IMISC_ELIXVIT;
+	case ShelfCategory::Scroll:
+		return item._iMiscId == IMISC_SCROLL || item._iMiscId == IMISC_SCROLLT;
+	default:
+		return false;
+	}
 }
 
 std::pair<int16_t, int16_t> ShelfSlotOffset(size_t slotIndex, size_t countOnSquare, bool northSouthAxis)
@@ -1056,100 +1116,161 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 		bool isPremium = false;
 		int itemIndex = -1;
 		ShelfCategory category = ShelfCategory::Sword;
+		ShelfVendor vendor = ShelfVendor::Smith;
 	};
 
 	const size_t numRows = interior.shelves.size();
 	std::vector<std::vector<AssignedEntry>> rowItems(numRows);
-	std::vector<AssignedEntry> overflowBasic;
-	std::vector<AssignedEntry> overflowPremium;
 
-	const auto rowCapacity = [&](size_t r) -> size_t {
-		return interior.shelves[r].squares.size() * TargetSlotsPerSquare;
-	};
+	const bool isHealerInterior = std::any_of(interior.shelves.begin(), interior.shelves.end(), [](const TownShelf &s) {
+		return IsHealerShelfCategory(s.category);
+	});
 
-	const auto findLeastLoadedRow = [&](bool wantPremium, bool requireSpare) -> std::optional<size_t> {
-		std::optional<size_t> best;
-		double bestLoad = 1e9;
-		for (size_t r = 0; r < numRows; r++) {
-			const TownShelf &shelf = interior.shelves[r];
-			if (shelf.squares.empty())
-				continue;
-			const bool rowIsPremium = shelf.category == ShelfCategory::Premium;
-			if (rowIsPremium != wantPremium)
-				continue;
-			if (requireSpare && rowItems[r].size() >= rowCapacity(r))
-				continue;
-			const double load = static_cast<double>(rowItems[r].size()) / static_cast<double>(shelf.squares.size());
-			if (!best.has_value() || load < bestLoad) {
-				best = r;
-				bestLoad = load;
+	if (isHealerInterior) {
+		constexpr size_t HealerTargetSlotsPerSquare = 4;
+		std::vector<AssignedEntry> overflowHealer;
+		const auto healerRowCapacity = [&](size_t r) -> size_t {
+			return interior.shelves[r].squares.size() * HealerTargetSlotsPerSquare;
+		};
+		const auto findLeastLoadedHealerRow = [&](bool requireSpare) -> std::optional<size_t> {
+			std::optional<size_t> best;
+			double bestLoad = 1e9;
+			for (size_t r = 0; r < numRows; r++) {
+				const TownShelf &shelf = interior.shelves[r];
+				if (shelf.squares.empty() || !IsHealerShelfCategory(shelf.category))
+					continue;
+				if (requireSpare && rowItems[r].size() >= healerRowCapacity(r))
+					continue;
+				const double load = static_cast<double>(rowItems[r].size()) / static_cast<double>(shelf.squares.size());
+				if (!best.has_value() || load < bestLoad) {
+					best = r;
+					bestLoad = load;
+				}
 			}
-		}
-		return best;
-	};
+			return best;
+		};
 
-	// 1. Place basic SmithItems on their matching class row first (up to 3 per square).
-	for (size_t i = 0; i < SmithItems.size(); i++) {
-		const Item &item = SmithItems[i];
-		if (item.isEmpty())
-			continue;
-		bool placed = false;
-		ShelfCategory matchedCat = ShelfCategory::Sword;
-		for (size_t r = 0; r < numRows; r++) {
-			const TownShelf &shelf = interior.shelves[r];
-			if (shelf.squares.empty() || shelf.category == ShelfCategory::Premium)
+		for (size_t i = 0; i < HealerItems.size(); i++) {
+			const Item &item = HealerItems[i];
+			if (item.isEmpty())
 				continue;
-			if (MatchesBasicShelfCategory(item, shelf.category)) {
-				matchedCat = shelf.category;
+			bool placed = false;
+			ShelfCategory matchedCat = ShelfCategory::Healing;
+			for (size_t r = 0; r < numRows; r++) {
+				const TownShelf &shelf = interior.shelves[r];
+				if (shelf.squares.empty() || !IsHealerShelfCategory(shelf.category))
+					continue;
+				if (MatchesHealerShelfCategory(item, shelf.category)) {
+					matchedCat = shelf.category;
+					if (rowItems[r].size() < healerRowCapacity(r)) {
+						rowItems[r].push_back({ false, static_cast<int>(i), shelf.category, ShelfVendor::Healer });
+						placed = true;
+						break;
+					}
+				}
+			}
+			if (!placed)
+				overflowHealer.push_back({ false, static_cast<int>(i), matchedCat, ShelfVendor::Healer });
+		}
+		for (const AssignedEntry &entry : overflowHealer) {
+			std::optional<size_t> target = findLeastLoadedHealerRow(/*requireSpare=*/true);
+			if (!target.has_value())
+				target = findLeastLoadedHealerRow(/*requireSpare=*/false);
+			if (target.has_value())
+				rowItems[*target].push_back(entry);
+		}
+	} else {
+		std::vector<AssignedEntry> overflowBasic;
+		std::vector<AssignedEntry> overflowPremium;
+
+		const auto rowCapacity = [&](size_t r) -> size_t {
+			return interior.shelves[r].squares.size() * TargetSlotsPerSquare;
+		};
+
+		const auto findLeastLoadedRow = [&](bool wantPremium, bool requireSpare) -> std::optional<size_t> {
+			std::optional<size_t> best;
+			double bestLoad = 1e9;
+			for (size_t r = 0; r < numRows; r++) {
+				const TownShelf &shelf = interior.shelves[r];
+				if (shelf.squares.empty())
+					continue;
+				const bool rowIsPremium = shelf.category == ShelfCategory::Premium;
+				if (rowIsPremium != wantPremium)
+					continue;
+				if (requireSpare && rowItems[r].size() >= rowCapacity(r))
+					continue;
+				const double load = static_cast<double>(rowItems[r].size()) / static_cast<double>(shelf.squares.size());
+				if (!best.has_value() || load < bestLoad) {
+					best = r;
+					bestLoad = load;
+				}
+			}
+			return best;
+		};
+
+		// 1. Place basic SmithItems on their matching class row first (up to 3 per square).
+		for (size_t i = 0; i < SmithItems.size(); i++) {
+			const Item &item = SmithItems[i];
+			if (item.isEmpty())
+				continue;
+			bool placed = false;
+			ShelfCategory matchedCat = ShelfCategory::Sword;
+			for (size_t r = 0; r < numRows; r++) {
+				const TownShelf &shelf = interior.shelves[r];
+				if (shelf.squares.empty() || shelf.category == ShelfCategory::Premium)
+					continue;
+				if (MatchesBasicShelfCategory(item, shelf.category)) {
+					matchedCat = shelf.category;
+					if (rowItems[r].size() < rowCapacity(r)) {
+						rowItems[r].push_back({ false, static_cast<int>(i), shelf.category, ShelfVendor::Smith });
+						placed = true;
+						break;
+					}
+				}
+			}
+			if (!placed)
+				overflowBasic.push_back({ false, static_cast<int>(i), matchedCat, ShelfVendor::Smith });
+		}
+
+		// 2. Place PremiumItems on Premium rows first (up to 3 per square).
+		for (size_t i = 0; i < PremiumItems.size(); i++) {
+			const Item &item = PremiumItems[i];
+			if (item.isEmpty())
+				continue;
+			bool placed = false;
+			for (size_t r = 0; r < numRows; r++) {
+				const TownShelf &shelf = interior.shelves[r];
+				if (shelf.squares.empty() || shelf.category != ShelfCategory::Premium)
+					continue;
 				if (rowItems[r].size() < rowCapacity(r)) {
-					rowItems[r].push_back({ false, static_cast<int>(i), shelf.category });
+					rowItems[r].push_back({ true, static_cast<int>(i), ShelfCategory::Premium, ShelfVendor::SmithPremium });
 					placed = true;
 					break;
 				}
 			}
+			if (!placed)
+				overflowPremium.push_back({ true, static_cast<int>(i), ShelfCategory::Premium, ShelfVendor::SmithPremium });
 		}
-		if (!placed)
-			overflowBasic.push_back({ false, static_cast<int>(i), matchedCat });
-	}
 
-	// 2. Place PremiumItems on Premium rows first (up to 3 per square).
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		const Item &item = PremiumItems[i];
-		if (item.isEmpty())
-			continue;
-		bool placed = false;
-		for (size_t r = 0; r < numRows; r++) {
-			const TownShelf &shelf = interior.shelves[r];
-			if (shelf.squares.empty() || shelf.category != ShelfCategory::Premium)
-				continue;
-			if (rowItems[r].size() < rowCapacity(r)) {
-				rowItems[r].push_back({ true, static_cast<int>(i), ShelfCategory::Premium });
-				placed = true;
-				break;
-			}
+		// 3. Overflow any excess basic items onto spare slots of other basic rows (or least-loaded row) so zero items are dropped.
+		for (const AssignedEntry &entry : overflowBasic) {
+			std::optional<size_t> target = findLeastLoadedRow(/*wantPremium=*/false, /*requireSpare=*/true);
+			if (!target.has_value())
+				target = findLeastLoadedRow(/*wantPremium=*/false, /*requireSpare=*/false);
+			if (!target.has_value())
+				target = findLeastLoadedRow(/*wantPremium=*/true, /*requireSpare=*/false);
+			if (target.has_value())
+				rowItems[*target].push_back(entry);
 		}
-		if (!placed)
-			overflowPremium.push_back({ true, static_cast<int>(i), ShelfCategory::Premium });
-	}
 
-	// 3. Overflow any excess basic items onto spare slots of other basic rows (or least-loaded row) so zero items are dropped.
-	for (const AssignedEntry &entry : overflowBasic) {
-		std::optional<size_t> target = findLeastLoadedRow(/*wantPremium=*/false, /*requireSpare=*/true);
-		if (!target.has_value())
-			target = findLeastLoadedRow(/*wantPremium=*/false, /*requireSpare=*/false);
-		if (!target.has_value())
-			target = findLeastLoadedRow(/*wantPremium=*/true, /*requireSpare=*/false);
-		if (target.has_value())
-			rowItems[*target].push_back(entry);
-	}
-
-	// 4. Overflow any excess premium items onto least-loaded premium row (or any row) so zero items are dropped.
-	for (const AssignedEntry &entry : overflowPremium) {
-		std::optional<size_t> target = findLeastLoadedRow(/*wantPremium=*/true, /*requireSpare=*/false);
-		if (!target.has_value())
-			target = findLeastLoadedRow(/*wantPremium=*/false, /*requireSpare=*/false);
-		if (target.has_value())
-			rowItems[*target].push_back(entry);
+		// 4. Overflow any excess premium items onto least-loaded premium row (or any row) so zero items are dropped.
+		for (const AssignedEntry &entry : overflowPremium) {
+			std::optional<size_t> target = findLeastLoadedRow(/*wantPremium=*/true, /*requireSpare=*/false);
+			if (!target.has_value())
+				target = findLeastLoadedRow(/*wantPremium=*/false, /*requireSpare=*/false);
+			if (target.has_value())
+				rowItems[*target].push_back(entry);
+		}
 	}
 
 	// 5. Distribute each row's items evenly across its squares with isometric axis-aligned offsets.
@@ -1174,6 +1295,7 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 				    entries[cursor].isPremium,
 				    entries[cursor].itemIndex,
 				    entries[cursor].category,
+				    entries[cursor].vendor,
 				});
 			}
 		}
@@ -1182,19 +1304,31 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 	return result;
 }
 
-const Item *GetShelfItem(bool isPremium, int itemIndex)
+const Item *GetShelfItem(ShelfVendor vendor, int itemIndex)
 {
 	if (itemIndex < 0)
 		return nullptr;
 	const size_t idx = static_cast<size_t>(itemIndex);
-	if (isPremium) {
+	switch (vendor) {
+	case ShelfVendor::SmithPremium:
 		if (idx >= PremiumItems.size() || PremiumItems[idx].isEmpty())
 			return nullptr;
 		return &PremiumItems[idx];
+	case ShelfVendor::Healer:
+		if (idx >= HealerItems.size() || HealerItems[idx].isEmpty())
+			return nullptr;
+		return &HealerItems[idx];
+	case ShelfVendor::Smith:
+	default:
+		if (idx >= SmithItems.size() || SmithItems[idx].isEmpty())
+			return nullptr;
+		return &SmithItems[idx];
 	}
-	if (idx >= SmithItems.size() || SmithItems[idx].isEmpty())
-		return nullptr;
-	return &SmithItems[idx];
+}
+
+const Item *GetShelfItem(bool isPremium, int itemIndex)
+{
+	return GetShelfItem(isPremium ? ShelfVendor::SmithPremium : ShelfVendor::Smith, itemIndex);
 }
 
 void ClearTownShelfState()
@@ -1240,9 +1374,10 @@ const std::vector<ShelfDisplayItem> &GetFrameShelfItems()
 	return FrameShelfItems;
 }
 
-void RecordRenderedShelfItem(const Rectangle &screenBounds, bool isPremium, int itemIndex, ShelfCategory category)
+void RecordRenderedShelfItem(const Rectangle &screenBounds, bool isPremium, int itemIndex, ShelfCategory category, ShelfVendor vendor)
 {
-	RenderedShelfItems.push_back({ screenBounds, isPremium, itemIndex, category });
+	const ShelfVendor resolved = (vendor == ShelfVendor::Smith && isPremium) ? ShelfVendor::SmithPremium : vendor;
+	RenderedShelfItems.push_back({ screenBounds, isPremium, itemIndex, category, resolved });
 }
 
 std::optional<RenderedShelfItem> HitTestShelfItem(Point screenPos)
@@ -1269,11 +1404,16 @@ const std::optional<RenderedShelfItem> &GetHoveredShelfItem()
 	return HoveredShelfItem;
 }
 
-bool IsShelfItemHovered(bool isPremium, int itemIndex)
+bool IsShelfItemHovered(ShelfVendor vendor, int itemIndex)
 {
 	return HoveredShelfItem.has_value()
-	    && HoveredShelfItem->isPremium == isPremium
+	    && HoveredShelfItem->vendor == vendor
 	    && HoveredShelfItem->itemIndex == itemIndex;
+}
+
+bool IsShelfItemHovered(bool isPremium, int itemIndex)
+{
+	return IsShelfItemHovered(isPremium ? ShelfVendor::SmithPremium : ShelfVendor::Smith, itemIndex);
 }
 
 ShelfTooltipData BuildShelfTooltipData(const Item &item)

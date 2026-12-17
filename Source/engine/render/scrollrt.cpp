@@ -1053,12 +1053,12 @@ void DrawTownShelfItems(const Surface &out)
 	});
 	for (const QueuedShelfDraw &q : QueuedShelfDraws) {
 		const ShelfDisplayItem &entry = q.entry;
-		const Item *item = GetShelfItem(entry.isPremium, entry.itemIndex);
+		const Item *item = GetShelfItem(entry.vendor, entry.itemIndex);
 		if (item == nullptr)
 			continue;
 
 		const Point anchor { q.targetBufferPosition.x + 32 + entry.offsetX, q.targetBufferPosition.y - 16 + entry.offsetY };
-		const bool isHovered = IsShelfItemHovered(entry.isPremium, entry.itemIndex);
+		const bool isHovered = IsShelfItemHovered(entry.vendor, entry.itemIndex);
 		const uint8_t outlineColor = isHovered ? GetOutlineColor(*item, false) : 0;
 
 		Rectangle dest {};
@@ -1102,7 +1102,7 @@ void DrawTownShelfItems(const Surface &out)
 				{ dest.size.width * 2, dest.size.height * 2 },
 			};
 		}
-		RecordRenderedShelfItem(screenBounds, entry.isPremium, entry.itemIndex, entry.category);
+		RecordRenderedShelfItem(screenBounds, entry.isPremium, entry.itemIndex, entry.category, entry.vendor);
 	}
 	QueuedShelfDraws.clear();
 }
@@ -1115,8 +1115,8 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 		for (const LoadedTownDecoration &decoration : GetTownDecorations()) {
 			if (decoration.config.position != tilePosition || !decoration.sprites)
 				continue;
-			if (decoration.config.patron && !TownPatronShown(*decoration.config.patron))
-				continue; // a tavern's patron sits only while nobody in the game plays its class
+			if (!TownDecorationShown(decoration.config))
+				continue;
 			const ClxSprite sprite = TownDecorationFrame(decoration);
 			const Point position = targetBufferPosition + decoration.config.offset;
 			if (decoration.config.lit) // (through its light table even at full light: the HD layer lights it, it is not a flame)
@@ -2111,7 +2111,7 @@ void DrawShelfItemTooltip(const Surface &out)
 	}
 	ClearHoveredTownLedger();
 
-	const Item *item = GetShelfItem(hovered->isPremium, hovered->itemIndex);
+	const Item *item = GetShelfItem(hovered->vendor, hovered->itemIndex);
 	if (item == nullptr)
 		return;
 

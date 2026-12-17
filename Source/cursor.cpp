@@ -801,7 +801,7 @@ bool CheckShelfItemHover(Point mousePos)
 
 	const std::optional<RenderedShelfItem> hit = HitTestShelfItem(mousePos);
 	if (hit.has_value()) {
-		const Item *item = GetShelfItem(hit->isPremium, hit->itemIndex);
+		const Item *item = GetShelfItem(hit->vendor, hit->itemIndex);
 		if (item == nullptr)
 			return false;
 

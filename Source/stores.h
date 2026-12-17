@@ -24,6 +24,8 @@
 
 namespace devilution {
 
+enum class ShelfVendor : uint8_t;
+
 constexpr int NumSmithBasicItems = 19;
 constexpr int NumSmithBasicItemsHf = 24;
 
@@ -200,11 +202,12 @@ bool SmithWillBuy(const Item &item);
 bool WitchWillBuy(const Item &item);
 
 /**
- * @brief Opens Griswold's native confirm-purchase dialog (or NoMoney if unaffordable) for a live shelf item.
- * @param isPremium True for PremiumItems[itemIndex], false for SmithItems[itemIndex].
- * @param itemIndex Index into PremiumItems or SmithItems.
+ * @brief Opens the native confirm-purchase dialog (or NoMoney if unaffordable) for a live shelf item.
+ * @param vendor Which vendor inventory backs the item (Smith, SmithPremium, or Healer).
+ * @param itemIndex Index into SmithItems, PremiumItems, or HealerItems.
  * @return true if the dialog was opened.
  */
+bool OpenShelfBuyConfirm(ShelfVendor vendor, int itemIndex);
 bool OpenShelfBuyConfirm(bool isPremium, int itemIndex);
 
 /**

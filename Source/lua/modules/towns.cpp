@@ -149,6 +149,7 @@ std::optional<TownLight> ParseTownLight(const sol::table &t)
 		const auto channel = [&](int i) { return static_cast<uint8_t>(std::clamp((*color)[i].get_or(255), 0, 255)); };
 		light.color = std::array<uint8_t, 3> { channel(1), channel(2), channel(3) };
 	}
+	light.exterior = t["exterior"].get_or(false);
 	return light;
 }
 
@@ -191,6 +192,26 @@ std::optional<TownDecoration> ParseTownDecoration(const sol::table &t)
 		if (!decoration.patron) {
 			LogError("registerTown: decorations[] patron \"{}\" is not a hero class (warrior, rogue, sorcerer, monk, bard, barbarian)", *patron);
 			return std::nullopt;
+		}
+	}
+	if (sol::optional<std::string> name = t["quest"]) {
+		decoration.quest = ParseTownQuestName(*name);
+		if (!decoration.quest) {
+			LogError("registerTown: decorations[] quest '{}' is not a known quest", *name);
+			return std::nullopt;
+		}
+	} else if (sol::optional<int> id = t["quest"]) {
+		decoration.quest = static_cast<int8_t>(*id);
+	}
+	if (sol::optional<sol::table> hidePos = t["hideWhenRoofOpen"]) {
+		sol::optional<int> hx = (*hidePos)["x"];
+		sol::optional<int> hy = (*hidePos)["y"];
+		if (!hx || !hy) {
+			hx = (*hidePos)[1];
+			hy = (*hidePos)[2];
+		}
+		if (hx && hy && InDungeonBounds({ *hx, *hy })) {
+			decoration.hideWhenRoofOpen = Point { *hx, *hy };
 		}
 	}
 	return decoration;
@@ -654,6 +675,14 @@ std::optional<ShelfCategory> ParseShelfCategory(std::string_view name)
 		return ShelfCategory::Armor;
 	if (name == "premium")
 		return ShelfCategory::Premium;
+	if (name == "healing")
+		return ShelfCategory::Healing;
+	if (name == "rejuv")
+		return ShelfCategory::Rejuv;
+	if (name == "elixir")
+		return ShelfCategory::Elixir;
+	if (name == "scroll")
+		return ShelfCategory::Scroll;
 	return std::nullopt;
 }
 
@@ -709,9 +738,18 @@ std::optional<TownLedger> ParseTownLedger(const sol::table &t)
 	ledger.offsetX = static_cast<int16_t>(std::clamp(t["offsetX"].get_or(0), -256, 256));
 	ledger.offsetY = static_cast<int16_t>(std::clamp(t["offsetY"].get_or(-36), -256, 256));
 	ledger.isPremium = t["premium"].get_or(false);
+	const std::string vendorStr = t["vendor"].get_or<std::string>("smith");
+	if (vendorStr == "healer") {
+		ledger.vendor = ShelfVendor::Healer;
+		ledger.isPremium = false;
+	} else {
+		ledger.vendor = ledger.isPremium ? ShelfVendor::SmithPremium : ShelfVendor::Smith;
+	}
 	ledger.sprite = *sprite;
-	ledger.title = t["title"].get_or<std::string>(ledger.isPremium ? "Griswold's Premium Ledger" : "Griswold's Stock Ledger");
-	ledger.hint = t["hint"].get_or<std::string>(ledger.isPremium ? "Click to browse premium items" : "Click to browse regular items");
+	ledger.title = t["title"].get_or<std::string>(ledger.vendor == ShelfVendor::Healer ? "Pepin's Apothecary Ledger"
+	                                                                                   : (ledger.isPremium ? "Griswold's Premium Ledger" : "Griswold's Stock Ledger"));
+	ledger.hint = t["hint"].get_or<std::string>(ledger.vendor == ShelfVendor::Healer ? "Click to browse potions, elixirs & scrolls"
+	                                                                                 : (ledger.isPremium ? "Click to browse premium items" : "Click to browse regular items"));
 	return ledger;
 }
 
@@ -799,6 +837,32 @@ bool LuaAddInterior(int townId, const sol::table &config)
 		}
 	}
 	GetTownRegistry().AddInterior(static_cast<uint8_t>(townId), interior, lights, decorations, questPieces);
+	return true;
+}
+
+bool LuaAddLight(int townId, const sol::table &config)
+{
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId) {
+		LogError("towns.addLight: town id {} is out of range", townId);
+		return false;
+	}
+	std::optional<TownLight> light = ParseTownLight(config);
+	if (!light)
+		return false;
+	GetTownRegistry().AddLight(static_cast<uint8_t>(townId), *light);
+	return true;
+}
+
+bool LuaAddDecoration(int townId, const sol::table &config)
+{
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId) {
+		LogError("towns.addDecoration: town id {} is out of range", townId);
+		return false;
+	}
+	std::optional<TownDecoration> decoration = ParseTownDecoration(config);
+	if (!decoration)
+		return false;
+	GetTownRegistry().AddDecoration(static_cast<uint8_t>(townId), *decoration);
 	return true;
 }
 
@@ -918,9 +982,17 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "open or close (250). From outside, nothing standing on the squares is drawn or can be clicked (players, NPCs, items).\n"
 	    "ambient: 0..15, the inside's own light where no light reaches (the town around stays as it is); tint = { r, g, b }: the\n"
 	    "colour of its light, given to its squares as they get darker (firelight); lights, decorations, questPieces: as register's,\n"
-	    "added to the town's; shelves: array of { category, squares = { { x, y }, ... }, offsetY? } displaying live Griswold shop\n"
-	    "items (sword, axe, mace, bow, shield, helm, armor, premium). Kept when the town is registered again; in Tristram not in a Hellfire game.",
+	    "added to the town's; shelves: array of { category, squares = { { x, y }, ... }, offsetY? } displaying live shop\n"
+	    "items (sword, axe, mace, bow, shield, helm, armor, premium, healing, rejuv, elixir, scroll). Kept when the town is registered again; in Tristram not in a Hellfire game.",
 	    LuaAddInterior);
+
+	LuaSetDocFn(table, "addLight", "(townId: integer, light: table) -> boolean",
+	    "Adds a light { x, y, radius?, intensity?, flicker?, quest?, color?, exterior? } to a town (not in Hellfire).",
+	    LuaAddLight);
+
+	LuaSetDocFn(table, "addDecoration", "(townId: integer, decoration: table) -> boolean",
+	    "Adds a decoration { x, y, sprite, width, delay?, offsetX?, offsetY?, lit?, patron?, quest?, hideWhenRoofOpen? } to a town (not in Hellfire).",
+	    LuaAddDecoration);
 
 	LuaSetDocFn(table, "current", "() -> integer|nil",
 	    "Returns the current town id, or nil if none is set.",
