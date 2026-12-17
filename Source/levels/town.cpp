@@ -562,6 +562,8 @@ std::pair<uint8_t, uint8_t> TownLightAt(const TownLight &light, uint8_t townId, 
 	}
 }
 
+void InvalidateTownDynamicLightRegionCache();
+
 void PrepareTownLighting()
 {
 	const TownConfig *config = leveltype == DTYPE_TOWN ? GetCurrentTownConfig() : nullptr;
@@ -574,6 +576,7 @@ void PrepareTownLighting()
 	TownLightIds.clear();
 	TownLightShown.clear();
 	FreeTownDecorations();
+	InvalidateTownDynamicLightRegionCache();
 }
 
 bool IsTownLit()
@@ -831,6 +834,7 @@ void LoadRoofSector(const TownSector &roof)
 void BuildTownInteriors(const TownConfig &config)
 {
 	ClearTownShelfState();
+	InvalidateTownDynamicLightRegionCache();
 	memset(dInterior, 0, sizeof(dInterior));
 	memset(dRoofPiece, 0, sizeof(dRoofPiece));
 	Interiors = config.interiors;
@@ -957,48 +961,131 @@ uint8_t TownInteriorAmbientAt(Point position, uint8_t outside)
 	return interior != nullptr && interior->ambientLight.has_value() ? *interior->ambientLight : outside;
 }
 
+namespace {
+
+struct TownDynamicLightRegionCache {
+	bool valid = false;
+	const TownConfig *config = nullptr;
+	uint8_t townId = 0;
+	bool townIsDark = false;
+	size_t lightCount = 0;
+	size_t interiorCount = 0;
+	uint64_t openMask = 0;
+	bool any = false;
+	std::array<uint8_t, MAXDUNX * MAXDUNY> grid {};
+};
+
+TownDynamicLightRegionCache DynamicLightRegionCache;
+
+} // namespace
+
+void InvalidateTownDynamicLightRegionCache()
+{
+	DynamicLightRegionCache.valid = false;
+}
+
 bool TownDynamicLightRegion(uint8_t *squares)
 {
 	const TownConfig *config = IsTownLit() ? GetCurrentTownConfig() : nullptr;
 	if (config == nullptr)
 		return false;
 	const bool townIsDark = config->ambientLight.has_value();
-	bool any = false;
-	for (int y = 0; y < MAXDUNY; y++) {
-		for (int x = 0; x < MAXDUNX; x++) {
-			const TownInterior *interior = GetTownInterior(TownInteriorAt({ x, y }));
-			uint8_t mode = townIsDark ? 1 : 0;
-			if (interior != nullptr)
-				mode = ((townIsDark || interior->ambientLight.has_value()) && TownRoofStageAt({ x, y }) == TownRoofStage::Open) ? 1 : 0;
-			if (mode == 0) {
-				for (const TownInterior &in : Interiors) {
-					for (const TownRect &r : in.exteriorLightSquares) {
-						if (r.Contains({ x, y })) {
-							mode = 2; // daylight exterior: additive dynamic light over full daylight (no dark ambient step)
-							break;
-						}
-					}
-					if (mode != 0)
-						break;
-				}
+	uint64_t openMask = 0;
+	const size_t nInteriors = Interiors.size();
+	for (size_t i = 0; i < nInteriors && i < 64; i++) {
+		if (TownInteriorOpenness(static_cast<int>(i)) >= 1.F)
+			openMask |= (uint64_t { 1 } << i);
+	}
+	if (DynamicLightRegionCache.valid
+	    && nInteriors <= 64
+	    && DynamicLightRegionCache.config == config
+	    && DynamicLightRegionCache.townId == config->townId
+	    && DynamicLightRegionCache.townIsDark == townIsDark
+	    && DynamicLightRegionCache.lightCount == config->lights.size()
+	    && DynamicLightRegionCache.interiorCount == nInteriors
+	    && DynamicLightRegionCache.openMask == openMask) {
+		std::memcpy(squares, DynamicLightRegionCache.grid.data(), DynamicLightRegionCache.grid.size());
+		return DynamicLightRegionCache.any;
+	}
+
+	auto &grid = DynamicLightRegionCache.grid;
+	grid.fill(townIsDark ? 1 : 0);
+
+	for (size_t i = 0; i < nInteriors; i++) {
+		const TownInterior &in = Interiors[i];
+		const bool open = TownInteriorOpenness(static_cast<int>(i)) >= 1.F;
+		const uint8_t mode = ((townIsDark || in.ambientLight.has_value()) && open) ? 1 : 0;
+		for (const TownRect &r : in.squares) {
+			const int y0 = std::max(r.min.y, 0);
+			const int y1 = std::min(r.max.y, MAXDUNY - 1);
+			const int x0 = std::max(r.min.x, 0);
+			const int x1 = std::min(r.max.x, MAXDUNX - 1);
+			for (int y = y0; y <= y1; y++) {
+				for (int x = x0; x <= x1; x++)
+					grid[static_cast<size_t>(y) * MAXDUNX + x] = mode;
 			}
-			if (mode == 0) {
-				for (const TownLight &light : config->lights) {
-					if (!light.exterior)
-						continue;
-					const int dx = x - light.position.x;
-					const int dy = y - light.position.y;
-					const int r = static_cast<int>(light.radius) + 1;
-					if (dx * dx + dy * dy <= r * r) {
-						mode = 2;
-						break;
-					}
-				}
-			}
-			squares[static_cast<size_t>(y) * MAXDUNX + x] = mode;
-			any = any || mode != 0;
 		}
 	}
+
+	for (const TownInterior &in : Interiors) {
+		for (const TownRect &r : in.exteriorLightSquares) {
+			const int y0 = std::max(r.min.y, 0);
+			const int y1 = std::min(r.max.y, MAXDUNY - 1);
+			const int x0 = std::max(r.min.x, 0);
+			const int x1 = std::min(r.max.x, MAXDUNX - 1);
+			for (int y = y0; y <= y1; y++) {
+				for (int x = x0; x <= x1; x++) {
+					uint8_t &cell = grid[static_cast<size_t>(y) * MAXDUNX + x];
+					if (cell == 0)
+						cell = 2; // daylight exterior: additive dynamic light over full daylight (no dark ambient step)
+				}
+			}
+		}
+	}
+
+	for (const TownLight &light : config->lights) {
+		if (!light.exterior)
+			continue;
+		const int r = static_cast<int>(light.radius) + 1;
+		const int r2 = r * r;
+		const int y0 = std::max(light.position.y - r, 0);
+		const int y1 = std::min(light.position.y + r, MAXDUNY - 1);
+		const int x0 = std::max(light.position.x - r, 0);
+		const int x1 = std::min(light.position.x + r, MAXDUNX - 1);
+		for (int y = y0; y <= y1; y++) {
+			const int dy = y - light.position.y;
+			const int dy2 = dy * dy;
+			for (int x = x0; x <= x1; x++) {
+				const int dx = x - light.position.x;
+				if (dx * dx + dy2 <= r2) {
+					uint8_t &cell = grid[static_cast<size_t>(y) * MAXDUNX + x];
+					if (cell == 0)
+						cell = 2;
+				}
+			}
+		}
+	}
+
+	bool any = townIsDark;
+	if (!any) {
+		for (uint8_t cell : grid) {
+			if (cell != 0) {
+				any = true;
+				break;
+			}
+		}
+	}
+
+	DynamicLightRegionCache.valid = nInteriors <= 64;
+	DynamicLightRegionCache.config = config;
+	DynamicLightRegionCache.townId = config->townId;
+	DynamicLightRegionCache.townIsDark = townIsDark;
+	DynamicLightRegionCache.lightCount = config->lights.size();
+	DynamicLightRegionCache.interiorCount = nInteriors;
+	DynamicLightRegionCache.openMask = openMask;
+	DynamicLightRegionCache.any = any;
+
+	std::memcpy(squares, grid.data(), grid.size());
 	return any;
 }
 

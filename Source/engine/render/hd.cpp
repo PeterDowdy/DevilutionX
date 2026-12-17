@@ -4023,6 +4023,7 @@ int ShadowW = 0;
 int ShadowH = 0;
 
 bool DynamicLightingActive = false;
+bool RegionHasDarkInterior = true;
 float FrameFadeFactor = 1.0f;
 
 bool IsTileSolidAt(const uint8_t *solidGrid, int width, int height, int tx, int ty)
@@ -4639,6 +4640,8 @@ void PrepareDynamicLighting(SDL_Surface *pal)
 	}
 
 	if (FrameLights.empty()) return;
+	RegionHasDarkInterior = dl.regionGrid.empty()
+	    || std::find(dl.regionGrid.begin(), dl.regionGrid.end(), uint8_t { 1 }) != dl.regionGrid.end();
 	PrepareTier1Shadows(dl, w, h);
 	DynamicLightingActive = true;
 }
@@ -4664,7 +4667,7 @@ inline DecodedNormal DecodeNormalFast(uint8_t r, uint8_t g, uint8_t b, const Col
 }
 
 bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, int y, SDL_Color c, uint32_t *dst, int outW, const uint32_t *under,
-    float floorFactor, int footRow, const SDL_Color *live, OutlineCache *outlineCache, bool daylightAdditive = false)
+    float floorFactor, int footRow, const SDL_Color *live, OutlineCache *outlineCache, bool daylightAdditive = false, bool *daylightUnlit = nullptr)
 {
 	const int n = Scale;
 	const int sx = x - p.left;
@@ -4714,9 +4717,13 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 	const int bx = std::clamp(x >> LightBinShift, 0, LightBinW - 1);
 	const int by = std::clamp(y >> LightBinShift, 0, LightBinH - 1);
 	const LightBin &bin = LightBins[static_cast<size_t>(by) * LightBinW + bx];
+	if (daylightAdditive && bin.count == 0) {
+		if (daylightUnlit != nullptr) *daylightUnlit = true;
+		return false;
+	}
 	const int ow = img.w + 2 * n;
 	const float invN = 1.0f / static_cast<float>(n);
-	const bool suppressShadow2 = img.hasShadow2 && sy > img.loH - 14;
+	const bool suppressShadow2 = ShadowLayerCount > 0 && img.hasShadow2 && sy > img.loH - 14;
 	const DecodedNormal fallbackFloor { 0.0f, 0.0f, 1.0f, 0.88f };
 	const DecodedNormal fallbackTile { 0.30f, 0.30f, 0.905f, 0.85f };
 	const DecodedNormal fallbackSprite { 0.38f, 0.38f, 0.84f, 0.72f };
@@ -4859,6 +4866,13 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			}
 			blkLights[blkCount++] = { lx, ly, lz, hx * invH, hy * invH, hz * invH, L.r * cl.weight, L.g * cl.weight, L.b * cl.weight, sLayer };
 		}
+	}
+
+	// Fast path for daylight exterior pixels (mode == 2) where no dynamic light actually contributes:
+	// fall back cleanly to the fast HD Sample() path (avoids 16x normal decode + tone-map on outer brazier/yard pixels).
+	if (daylightAdditive && blkCount == 0) {
+		if (daylightUnlit != nullptr) *daylightUnlit = true;
+		return false;
 	}
 
 	// Fast path for images without normal maps OR ambient-only blocks (blkCount == 0): compute irradiance ONCE per 1x PalSurface pixel!
@@ -5279,6 +5293,11 @@ bool ShouldDynamicLight(const HdImage &img, const PixelProvenance &p, int x, int
 {
 	if (!DynamicLightingActive || !img.world) return false;
 	if (x < Src.viewX0 || x >= Src.viewX1 || y < Src.viewY0 || y >= Src.viewY1) return false;
+	if (!RegionHasDarkInterior) {
+		const int bx = std::clamp(x >> LightBinShift, 0, LightBinW - 1);
+		const int by = std::clamp(y >> LightBinShift, 0, LightBinH - 1);
+		if (LightBins[static_cast<size_t>(by) * LightBinW + bx].count == 0) return false;
+	}
 	if (IsCycled(p.source, index) && img.cycle.empty()) return false;                                        // (art with a cycle map: its cycling pixels are left out by CycleBlock)
 	if (p.shade == ShadeDraw && Src.drawTrns != nullptr && Src.drawTrns->count(p.serial) != 0) return false; // runtime chromatic TRNs (Stone Curse, Infravision)
 	return true;
@@ -5290,18 +5309,34 @@ bool ShouldDynamicLight(const HdImage &img, const PixelProvenance &p, int x, int
  * row ``footRow``, below its middle). Without a region, every square; with one, what the game drew unlit other than a figure (a fire's
  * flames) is never lit.
  */
-uint8_t DynamicLightRegionMode(const HdImage &img, const PixelProvenance &p, int x, int y, int footRow)
+struct RegionCache {
+	uint32_t serial = 0;
+	uint8_t mode = 0;
+	int footRow = 0;
+};
+
+uint8_t DynamicLightRegionMode(const HdImage &img, const PixelProvenance &p, int x, int y, FloorCache &fc, RegionCache &rc, int &outFootRow)
 {
 	const DynamicLightSnapshot &dl = *Src.dynLight;
-	if (dl.regionGrid.empty()) return 1;
+	if (dl.regionGrid.empty()) {
+		outFootRow = FootRowOf(img, p, fc);
+		return 1;
+	}
 	if (p.shade == ShadeUnlit && !img.figure) return 0; // (a fire's flames, a missile: their own light; a hero drawn fully lit is lit)
+	if (p.floor == 0 && p.serial != 0 && rc.serial == p.serial) {
+		outFootRow = rc.footRow;
+		return rc.mode;
+	}
 	float sx = static_cast<float>(x) + 0.5f;
 	float sy = static_cast<float>(y) + 0.5f;
+	int footRow = 0;
 	if (p.floor == 0) {
 		if (img.isTile) {
 			sx = static_cast<float>(p.left + 32);
 			sy = static_cast<float>(p.top + img.loH - 16);
+			footRow = FootRowOf(img, p, fc);
 		} else {
+			footRow = FootRowOf(img, p, fc);
 			sx = static_cast<float>(p.left) + static_cast<float>(img.loW) * 0.5f;
 			sy = static_cast<float>(footRow);
 		}
@@ -5310,8 +5345,16 @@ uint8_t DynamicLightRegionMode(const HdImage &img, const PixelProvenance &p, int
 	const float dy = sy - dl.camCy;
 	const int tx = static_cast<int>(std::floor(dl.camTx + dx * (1.0f / 64.0f) + dy * (1.0f / 32.0f)));
 	const int ty = static_cast<int>(std::floor(dl.camTy - dx * (1.0f / 64.0f) + dy * (1.0f / 32.0f)));
-	if (tx < 0 || ty < 0 || tx >= dl.regionW || ty >= dl.regionH) return 0;
-	return dl.regionGrid[static_cast<size_t>(ty) * dl.regionW + tx];
+	const uint8_t mode = (tx < 0 || ty < 0 || tx >= dl.regionW || ty >= dl.regionH)
+	    ? 0
+	    : dl.regionGrid[static_cast<size_t>(ty) * dl.regionW + tx];
+	if (p.floor == 0 && p.serial != 0) {
+		rc.serial = p.serial;
+		rc.mode = mode;
+		rc.footRow = footRow;
+	}
+	outFootRow = footRow;
+	return mode;
 }
 
 /**
@@ -5389,6 +5432,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	Grade scratch, behindScratch, behind2Scratch;
 	GradeCache cache, behindCache, behind2Cache;
 	FloorCache floorCache, behindFloorCache, behind2FloorCache;
+	RegionCache regionCache, behindRegionCache, behind2RegionCache;
 	OutlineCache outlineCache, behindOutlineCache, behind2OutlineCache;
 	GradedPaletteCache palCache, behindPalCache, behind2PalCache;
 	// SampleBlock with a graded palette (GradedPaletteCache) only for a grade that stays put for its draw or light level, not for GradeOf's
@@ -5404,12 +5448,19 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	};
 	const auto sampleOne = [&](const HdImage &im, const PixelProvenance &pr, const PixelProvenance *planePtr, const uint8_t *idxPtr,
 	                           int x, int y, uint8_t idxByte, SDL_Color col, Grade &sc, GradeCache &gc, uint32_t *outPtr, int stride,
-	                           const uint32_t *underPtr, FloorCache &fc, OutlineCache &oc, GradedPaletteCache &pc) -> bool {
-		const uint8_t regionMode = ShouldDynamicLight(im, pr, x, y, idxByte) ? DynamicLightRegionMode(im, pr, x, y, FootRowOf(im, pr, fc)) : 0;
-		if (regionMode != 0) {
-			if (!SampleBlockDynamicLit(im, pr, x, y, col, outPtr, stride, underPtr, FloorFactorOf(pr, fc), FootRowOf(im, pr, fc), live, &oc, regionMode == 2)) return false;
-			CycleBlock(im, pr, x, y, outPtr, stride, live);
-			return true;
+	                           const uint32_t *underPtr, FloorCache &fc, RegionCache &rc, OutlineCache &oc, GradedPaletteCache &pc) -> bool {
+		if (ShouldDynamicLight(im, pr, x, y, idxByte)) {
+			int footRow = 0;
+			const uint8_t regionMode = DynamicLightRegionMode(im, pr, x, y, fc, rc, footRow);
+			if (regionMode != 0) {
+				if (pr.floor != 0) footRow = FootRowOf(im, pr, fc);
+				bool daylightUnlit = false;
+				if (SampleBlockDynamicLit(im, pr, x, y, col, outPtr, stride, underPtr, FloorFactorOf(pr, fc), footRow, live, &oc, regionMode == 2, &daylightUnlit)) {
+					CycleBlock(im, pr, x, y, outPtr, stride, live);
+					return true;
+				}
+				if (!daylightUnlit) return false;
+			}
 		}
 		return Sample(im, pr, x, y, col, GradeOf(pr, planePtr, idxPtr, pal->pitch, x, y, live, sc, gc), outPtr, stride, underPtr,
 		    FloorFactorOf(pr, fc), live, &oc, &pc, &sc);
@@ -5459,17 +5510,17 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 		}
 		const uint32_t *under2Ptr = nullptr;
 		uint32_t under2[64];
-		if (bp.free != 0 && haveBehind2 && ((DynamicLightingActive && behindImg->hasShadow2 && (y - bp.top) > behindImg->loH - 14) || !BlockAllOpaque(*behindImg, bp, x, y, n))) {
+		if (bp.free != 0 && haveBehind2 && ((DynamicLightingActive && ShadowLayerCount > 0 && behindImg->hasShadow2 && (y - bp.top) > behindImg->loH - 14) || !BlockAllOpaque(*behindImg, bp, x, y, n))) {
 			const uint8_t b2 = Src.behind2Idx[at];
 			const SDL_Color b2c = live[b2];
 			const PixelProvenance &bp2 = Src.behind2[at];
 			const HdImage *b2Img = bp2.image != 0 && bp2.written == b2 && !Src.Stale(bp2, x, y) ? &Images[bp2.image] : nullptr;
 			if (b2Img == nullptr || b2Img->w == 0
-			    || !sampleOne(*b2Img, bp2, Src.behind2, Src.behind2Idx, x, y, b2, b2c, behind2Scratch, behind2Cache, under2, n, nullptr, behind2FloorCache, behind2OutlineCache, behind2PalCache))
+			    || !sampleOne(*b2Img, bp2, Src.behind2, Src.behind2Idx, x, y, b2, b2c, behind2Scratch, behind2Cache, under2, n, nullptr, behind2FloorCache, behind2RegionCache, behind2OutlineCache, behind2PalCache))
 				FillBlock(under2, n, n, 0xFF000000U | (b2c.r << 16) | (b2c.g << 8) | b2c.b);
 			under2Ptr = under2;
 		}
-		if (!sampleOne(*behindImg, bp, Src.behind, Src.behindIdx, x, y, behind, bc, behindScratch, behindCache, under, n, under2Ptr, behindFloorCache, behindOutlineCache, behindPalCache))
+		if (!sampleOne(*behindImg, bp, Src.behind, Src.behindIdx, x, y, behind, bc, behindScratch, behindCache, under, n, under2Ptr, behindFloorCache, behindRegionCache, behindOutlineCache, behindPalCache))
 			FillBlock(under, n, n, 0xFF000000U | (bc.r << 16) | (bc.g << 8) | bc.b);
 	};
 	auto runRange = [&](int ry0, int ry1) {
@@ -5505,7 +5556,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 					uint32_t under[64];
 					behindBlock(at, x, y, under);
 					const SDL_Color lc = live[Src.blendLit[at]];
-					if (!sampleOne(*img, *p, Src.plane, pixels, x, y, Src.blendLit[at], lc, scratch, cache, dst, outW, under, floorCache, outlineCache, palCache)) {
+					if (!sampleOne(*img, *p, Src.plane, pixels, x, y, Src.blendLit[at], lc, scratch, cache, dst, outW, under, floorCache, regionCache, outlineCache, palCache)) {
 						FillBlock(dst, outW, n, flat);
 						continue;
 					}
@@ -5529,19 +5580,19 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 				}
 				if (p->free != 0 && haveBehind) {
 					// Free silhouette: only sample behindBlock when the foreground block has any non-opaque pixel (or shadow2 suppression in bottom 14 rows)
-					const bool needBehind = (DynamicLightingActive && img->hasShadow2 && (y - p->top) > img->loH - 14) || !BlockAllOpaque(*img, *p, x, y, n);
+					const bool needBehind = (DynamicLightingActive && ShadowLayerCount > 0 && img->hasShadow2 && (y - p->top) > img->loH - 14) || !BlockAllOpaque(*img, *p, x, y, n);
 					if (!needBehind) {
-						if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, nullptr, floorCache, outlineCache, palCache))
+						if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, nullptr, floorCache, regionCache, outlineCache, palCache))
 							FillBlock(dst, outW, n, flat);
 						continue;
 					}
 					uint32_t under[64];
 					behindBlock(at, x, y, under);
-					if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, under, floorCache, outlineCache, palCache))
+					if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, under, floorCache, regionCache, outlineCache, palCache))
 						FillBlock(dst, outW, n, flat);
 					continue;
 				}
-				if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, nullptr, floorCache, outlineCache, palCache))
+				if (!sampleOne(*img, *p, Src.plane, pixels, x, y, index, c, scratch, cache, dst, outW, nullptr, floorCache, regionCache, outlineCache, palCache))
 					FillBlock(dst, outW, n, flat);
 			}
 		}

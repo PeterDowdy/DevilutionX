@@ -1641,7 +1641,38 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 	const bool daylight = leveltype == DTYPE_TOWN && !litTown;
 	hd::SetViewTransform(firstTile, offset, daylight, frameTick);
 	static std::array<uint8_t, MAXDUNX * MAXDUNY> regionBuf;
-	const bool anyLitSquare = litTown && hd::Enabled() && TownDynamicLightRegion(regionBuf.data());
+	bool anyLitSquare = litTown && hd::Enabled() && TownDynamicLightRegion(regionBuf.data());
+	if (anyLitSquare) {
+		// Viewport-cull: if no square in the visible tile AABB (with headroom margin for tall walls/pillars)
+		// has a dynamic light region, disable dynamic lighting for this frame so daylight Tristram has zero overhead.
+		const float camTx = static_cast<float>(firstTile.x) + 0.5f;
+		const float camTy = static_cast<float>(firstTile.y) + 0.5f;
+		const float camCx = static_cast<float>(offset.deltaX) + 32.0f;
+		const float camCy = static_cast<float>(offset.deltaY) - 16.0f;
+		const float vw = static_cast<float>(gnScreenWidth);
+		const float vh = static_cast<float>(gnViewportHeight);
+		auto screenToTx = [&](float sx, float sy) {
+			return camTx + (sx - camCx) * (1.0f / 64.0f) + (sy - camCy) * (1.0f / 32.0f);
+		};
+		auto screenToTy = [&](float sx, float sy) {
+			return camTy - (sx - camCx) * (1.0f / 64.0f) + (sy - camCy) * (1.0f / 32.0f);
+		};
+		const int minTx = std::clamp(static_cast<int>(std::floor(std::min({ screenToTx(0.0f, 0.0f), screenToTx(vw, 0.0f), screenToTx(0.0f, vh), screenToTx(vw, vh) }))) - 4, 0, MAXDUNX - 1);
+		const int maxTx = std::clamp(static_cast<int>(std::ceil(std::max({ screenToTx(0.0f, 0.0f), screenToTx(vw, 0.0f), screenToTx(0.0f, vh), screenToTx(vw, vh) }))) + 4, 0, MAXDUNX - 1);
+		const int minTy = std::clamp(static_cast<int>(std::floor(std::min({ screenToTy(0.0f, 0.0f), screenToTy(vw, 0.0f), screenToTy(0.0f, vh), screenToTy(vw, vh) }))) - 4, 0, MAXDUNY - 1);
+		const int maxTy = std::clamp(static_cast<int>(std::ceil(std::max({ screenToTy(0.0f, 0.0f), screenToTy(vw, 0.0f), screenToTy(0.0f, vh), screenToTy(vw, vh) }))) + 4, 0, MAXDUNY - 1);
+		bool visibleLit = false;
+		for (int y = minTy; y <= maxTy && !visibleLit; ++y) {
+			const uint8_t *row = &regionBuf[static_cast<size_t>(y) * MAXDUNX];
+			for (int x = minTx; x <= maxTx; ++x) {
+				if (row[x] != 0) {
+					visibleLit = true;
+					break;
+				}
+			}
+		}
+		anyLitSquare = visibleLit;
+	}
 	hd::SetDynamicLightRegion(litTown ? regionBuf.data() : nullptr, MAXDUNX, MAXDUNY);
 	if (!hd::Enabled() || daylight || (litTown && !anyLitSquare)) {
 		hd::SetDynamicLights(nullptr, 0);
@@ -1749,6 +1780,9 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 	for (const LitTownLight &lit : LitTownLights()) {
 		if (lit.lightId < 0 || lit.lightId >= MAXLIGHTS) continue;
 		claimed[lit.lightId] = true;
+		// Skip lights inside a closed-roof interior (invisible from outside; avoids binning & evaluating closed-building lights)
+		if (!lit.light->exterior && TownInteriorAt(lit.light->position) >= 0 && TownRoofStageAt(lit.light->position) == TownRoofStage::Closed)
+			continue;
 		hd::DynamicLight dl = TownHdLight(*lit.light, lit.index, lit.intensity);
 		nudgeOutOfWall(lit.light->position, dl.wx, dl.wy);
 		dynLights.push_back(dl);
