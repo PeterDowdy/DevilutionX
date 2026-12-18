@@ -152,7 +152,7 @@ towns.addInterior(0, {
     { category = "helm", offsetY = 0, draw = "square", sprites = "sprite/shelf/helmbench",
       slots = { { 68.28, 62.40 }, { 69.28, 62.40 }, { 68.72, 62.40 }, { 69.72, 62.40 } } },
     { category = "premium", offsetY = 0, draw = "over", sprites = "sprite/shelf/counter",
-      slots = { { 71.46, 57.62 }, { 71.46, 59.38 }, { 71.46, 60.18 }, { 71.46, 58.02 }, { 71.46, 59.78 }, { 71.46, 57.22 }, { 71.46, 58.98 }, { 71.46, 60.58 } } },
+      slots = { { 71.46, 59.26 }, { 71.46, 60.34 }, { 71.46, 59.62 }, { 71.46, 58.90 }, { 71.46, 59.98 }, { 71.46, 60.70 } } },
   },
   ledgers = {
     { x = 64, y = 56, offsetX = 6,  offsetY = -44, premium = false, sprite = "sprite/shelf/parchment_basic.png",
