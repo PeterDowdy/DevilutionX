@@ -973,9 +973,15 @@ TownRoofStage TownRoofStageAt(Point position)
 	return TownRoofStage::Open;
 }
 
+bool IsTownRoofOverlayAt(Point position)
+{
+	const TownInterior *interior = GetTownInterior(TownInteriorAt(position));
+	return interior != nullptr && interior->openSided;
+}
+
 bool IsHiddenByTownRoof(Point position)
 {
-	return TownRoofStageAt(position) == TownRoofStage::Closed;
+	return TownRoofStageAt(position) == TownRoofStage::Closed && !IsTownRoofOverlayAt(position);
 }
 
 void SetTownInteriorOpennessForTest(int index, float open)

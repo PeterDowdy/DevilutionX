@@ -840,6 +840,7 @@ bool LuaAddInterior(int townId, const sol::table &config)
 		interior.roof = { path.value_or(""), (*roof)["x"].get_or(0), (*roof)["y"].get_or(0) };
 	}
 	interior.fadeMs = static_cast<uint16_t>(std::clamp(config["fade"].get_or(250), 0, 5000));
+	interior.openSided = config["openSided"].get_or(false);
 	if (sol::optional<int> ambient = config["ambient"]) {
 		if (*ambient < 0 || *ambient > 15) {
 			LogError("towns.addInterior: ambient must be 0 (fully lit) .. 15 (dark)");

@@ -181,8 +181,11 @@ enum class TownRoofStage : uint8_t {
 };
 /** @brief How a square is drawn for the local viewer (TownRoofStage). */
 TownRoofStage TownRoofStageAt(Point position);
-/** @brief Whether what stands on a square is out of the local viewer's sight: an interior's square under its closed roof. */
+/** @brief Whether what stands on a square is out of the local viewer's sight: an interior's square under its closed roof (never for an
+ * open-sided interior: its roof is drawn over what stands there). */
 bool IsHiddenByTownRoof(Point position);
+/** @brief Whether a square belongs to an open-sided interior (TownInterior::openSided): its roof piece is an overlay over the square. */
+bool IsTownRoofOverlayAt(Point position);
 /** @brief The light of a square where no light reaches: its interior's ambient, else ``outside``. */
 uint8_t TownInteriorAmbientAt(Point position, uint8_t outside);
 /**

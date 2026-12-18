@@ -154,7 +154,7 @@ void PrepareRenderLights()
 	memcpy(RoofLights, dLight, sizeof(RoofLights));
 	for (int x = 0; x < MAXDUNX; x++) {
 		for (int y = 0; y < MAXDUNY; y++) {
-			if (TownRoofStageAt({ x, y }) == TownRoofStage::Closed && TownRoofPieceAt({ x, y }).has_value())
+			if (IsHiddenByTownRoof({ x, y }) && TownRoofPieceAt({ x, y }).has_value())
 				RoofLights[x][y] = 0;
 		}
 	}
@@ -974,7 +974,9 @@ void DrawDungeon(const Surface &out, const Lightmap &lightmap, Point tilePositio
 	// stands on it), its own piece with the roof half see-through over it in the middle of the fade, else its own
 	const TownRoofStage roofStage = leveltype == DTYPE_TOWN && HasTownInteriors() ? TownRoofStageAt(tilePosition) : TownRoofStage::Open;
 	const std::optional<uint16_t> roofPiece = roofStage != TownRoofStage::Open ? TownRoofPieceAt(tilePosition) : std::nullopt;
-	const bool hidden = roofStage == TownRoofStage::Closed;
+	// an open-sided interior (TownInterior::openSided): the roof is an overlay drawn after what stands on the square, nothing is hidden
+	const bool overlay = roofPiece.has_value() && IsTownRoofOverlayAt(tilePosition);
+	const bool hidden = roofStage == TownRoofStage::Closed && !overlay;
 	if (hidden && roofPiece.has_value()) {
 		DrawCell(out, lightmap, tilePosition, targetBufferPosition, 0, *roofPiece);
 	} else {
@@ -986,6 +988,8 @@ void DrawDungeon(const Surface &out, const Lightmap &lightmap, Point tilePositio
 		DrawDungeonContent(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex);
 	else if (leveltype == DTYPE_TOWN)
 		DrawTownLeaves(out, tilePosition, targetBufferPosition);
+	if (overlay && roofStage == TownRoofStage::Closed)
+		DrawCell(out, lightmap, tilePosition, targetBufferPosition, lightTableIndex, *roofPiece);
 }
 
 /**
@@ -1781,7 +1785,7 @@ void GatherHdDynamicLighting(Point firstTile, Displacement offset)
 		if (lit.lightId < 0 || lit.lightId >= MAXLIGHTS) continue;
 		claimed[lit.lightId] = true;
 		// Skip lights inside a closed-roof interior (invisible from outside; avoids binning & evaluating closed-building lights)
-		if (!lit.light->exterior && TownInteriorAt(lit.light->position) >= 0 && TownRoofStageAt(lit.light->position) == TownRoofStage::Closed)
+		if (!lit.light->exterior && TownInteriorAt(lit.light->position) >= 0 && IsHiddenByTownRoof(lit.light->position))
 			continue;
 		hd::DynamicLight dl = TownHdLight(*lit.light, lit.index, lit.intensity);
 		nudgeOutOfWall(lit.light->position, dl.wx, dl.wy);

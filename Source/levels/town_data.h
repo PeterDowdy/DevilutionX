@@ -334,6 +334,12 @@ struct TownInterior {
 	std::vector<TownLedger> ledgers;
 	/** exterior squares around this building that always receive dynamic HD light (e.g. open-air forge yard) */
 	std::vector<TownRect> exteriorLightSquares;
+	/**
+	 * An open-sided shelter (Griswold's forge lean-to): its `roof` pieces are only the roof (transparent elsewhere) and are drawn OVER the
+	 * squares' own pieces and what stands on them, in the squares' drawing order, instead of replacing them. While closed nothing is hidden or
+	 * unpickable (people and items under it stay visible) and its squares' lights stay lit; it fades like any roof when the hero walks under it.
+	 */
+	bool openSided = false;
 
 	[[nodiscard]] bool Contains(Point p) const
 	{
