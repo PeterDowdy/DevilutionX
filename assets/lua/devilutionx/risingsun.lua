@@ -216,6 +216,17 @@ towns.addInterior(0, {
   },
 })
 
+-- Griswold's forge lean-to (Peter 12-18): an open-sided clay-tiled shelter over the hearth and the anvil, its roof pieces drawn OVER the
+-- yard (openSided: Griswold, the hero and items under it stay visible and clickable); it fades when the hero walks under it, and only it
+-- (the smithy's own roof stays as it is). Its three posts stand on square edges: decoration, no solidity.
+towns.addInterior(0, {
+  name = "Griswold's Forge",
+  squares = { { x0 = 60, y0 = 60, x1 = 63, y1 = 62 } },
+  roof = { path = "levels\\risingsun\\smithy_leanto.dun", x = 60, y = 60 },
+  openSided = true,
+  fade = 250,
+})
+
 -- Tristram North & Northwest Ruined Quarter + Crude Villager Defensive Wall (7 watch-braziers)
 towns.addSector(0, { path = "levels\\risingsun\\ruins_nw.dun", x = 16, y = 32 })
 
@@ -291,9 +302,9 @@ towns.setSolidity(0, { x = 56, y = 56, rows = {
   " ..",
   "",
   "",
-  "    +##+.",
-  "    +....",
-  "    .+..+",
+  "        .",
+  "        .",
+  "        +",
   "    +........",
   "",
   "",
@@ -343,9 +354,9 @@ towns.setSolidity(0, { x = 16, y = 32, rows = {
   "    #    ####       ..###     .....      ..",
   "    +    ##+#      .#####     .....",
   "    #    .#+#                 .....",
-  "   #     ####                 .....         +##+.",
-  "            #                               +....",
-  "          ++                                .+..+",
+  "   #     ####                 .....             .",
+  "            #                                   .",
+  "          ++                                    +",
   "         #                                  +........",
   "                                ....",
   "                                      ..",

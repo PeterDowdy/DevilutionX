@@ -498,7 +498,7 @@ TEST_F(CustomTownSaves, RisingSunLightsItsInsideAndTristramStaysFullyLit)
 	InitializeTristram();
 	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
 	EXPECT_FALSE(tristram.ambientLight.has_value()) << "Tristram stays fully lit";
-	ASSERT_EQ(tristram.interiors.size(), 3U);
+	ASSERT_EQ(tristram.interiors.size(), 4U);
 	const TownInterior &inside = tristram.interiors[0];
 	const TownInterior &smithy = tristram.interiors[1];
 	const TownInterior &clinic = tristram.interiors[2];
@@ -1261,7 +1261,7 @@ TEST_F(CustomTownSaves, RisingSunsInsideIsLitByItsOwnLightsInHd)
 	ASSERT_TRUE(LoadGameLevel(false, ENTRY_MAIN).has_value());
 	ASSERT_TRUE(IsTownLit()) << "the tavern's inside is dark";
 	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
-	ASSERT_EQ(tristram.interiors.size(), 3U);
+	ASSERT_EQ(tristram.interiors.size(), 4U);
 	const TownInterior &inside = tristram.interiors[0];
 	const TownInterior &smithy = tristram.interiors[1];
 	const TownInterior &clinic = tristram.interiors[2];
@@ -1669,7 +1669,7 @@ TEST(RisingSunMod, TheGameAlwaysBuildsTheTavernIntoTristram)
 	LuaInitialize();
 	InitializeTristram(); // as every game does
 	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
-	ASSERT_EQ(tristram.interiors.size(), 3U);
+	ASSERT_EQ(tristram.interiors.size(), 4U);
 	EXPECT_EQ(tristram.interiors[0].name, "The Rising Sun");
 	EXPECT_EQ(tristram.interiors[1].name, "Griswold's Smithy");
 	EXPECT_EQ(tristram.interiors[1].shelves.size(), 8U);
@@ -1677,11 +1677,14 @@ TEST(RisingSunMod, TheGameAlwaysBuildsTheTavernIntoTristram)
 	EXPECT_EQ(tristram.interiors[2].shelves.size(), 4U);
 	ASSERT_EQ(tristram.interiors[2].ledgers.size(), 1U);
 	EXPECT_EQ(tristram.interiors[2].ledgers[0].vendor, ShelfVendor::Healer);
+	EXPECT_EQ(tristram.interiors[3].name, "Griswold's Forge");
+	EXPECT_TRUE(tristram.interiors[3].openSided) << "the forge's lean-to is drawn over the yard, it hides nobody";
+	EXPECT_FALSE(tristram.interiors[1].openSided);
 	ASSERT_TRUE(tristram.assets.added.has_value());
 	EXPECT_EQ(tristram.assets.added->firstPiece, 1258);
 	LuaReloadActiveMods(); // (the mods' list changed): once again, not twice
 	InitializeTristram();
-	EXPECT_EQ(GetTownRegistry().GetTown(TristramTownId).interiors.size(), 3U);
+	EXPECT_EQ(GetTownRegistry().GetTown(TristramTownId).interiors.size(), 4U);
 	GetTownRegistry().ResetModTowns();
 	InitializeTristram();
 	LuaShutdown();
@@ -2545,6 +2548,8 @@ TEST_F(CustomTownSaves, RisingSunBuildingsAreEnteredThroughTheirDoorsOnly)
 					const Point n = p + Displacement { dx, dy };
 					if (TownInteriorAt(n) < 0 || IsTileSolid(n) || !CanStep(p, n))
 						continue;
+					if (GetTownInterior(TownInteriorAt(n))->openSided)
+						continue; // an open-sided shelter (the forge's lean-to) is walked into from every side
 					const bool isDoor = std::any_of(std::begin(doors), std::end(doors), [&](const Door &d) { return d.inside == n && d.outside == p; });
 					EXPECT_TRUE(isDoor) << "a way in through a wall: " << p << " -> " << n;
 					crossings += isDoor ? 1 : 0;
@@ -2553,13 +2558,42 @@ TEST_F(CustomTownSaves, RisingSunBuildingsAreEnteredThroughTheirDoorsOnly)
 		}
 	}
 	EXPECT_EQ(crossings, 4);
-	// Griswold's forge yard is open air: no square of it opens the smithy's roof, and the quarters behind the forge (its chimney, its roof)
-	// keep their closed piece, so the roof over the forge's side stays drawn while the hero works the yard (12-17: it opened whenever the
-	// hero cut through the yard's wall into 63..64, 59)
+	// Griswold's forge yard (12-18): an open-sided lean-to over the hearth and the anvil is its own interior ("Griswold's Forge"): its
+	// squares 60..63 x 60..62 open the lean-to only, never the smithy's roof; the yard's edge (x 64, row 63) stays open air; the quarters
+	// behind the forge (its chimney, its roof) keep their closed piece while the hero works the yard (12-17: the smithy's roof opened
+	// whenever the hero cut through the yard's wall into 63..64, 59)
+	const int smithyIndex = TownInteriorAt({ 66, 58 });
+	const int forgeIndex = TownInteriorAt({ 62, 61 });
+	ASSERT_GE(smithyIndex, 0);
+	ASSERT_GE(forgeIndex, 0);
+	ASSERT_NE(forgeIndex, smithyIndex);
+	EXPECT_EQ(GetTownInterior(forgeIndex)->name, "Griswold's Forge");
+	EXPECT_TRUE(GetTownInterior(forgeIndex)->openSided);
 	for (int x = 60; x <= 64; x++) {
-		for (int y = 60; y <= 63; y++)
-			EXPECT_LT(TownInteriorAt({ x, y }), 0) << Point(x, y);
+		for (int y = 60; y <= 63; y++) {
+			if (x <= 63 && y <= 62) {
+				EXPECT_EQ(TownInteriorAt({ x, y }), forgeIndex) << Point(x, y);
+				EXPECT_TRUE(TownRoofPieceAt({ x, y }).has_value()) << "the lean-to over " << Point(x, y);
+			} else {
+				EXPECT_LT(TownInteriorAt({ x, y }), 0) << Point(x, y);
+			}
+		}
 	}
+	// under the lean-to: it alone opens; from the street it is closed, yet Griswold under it stays in sight (and the smithy's inside does not)
+	const auto stand = [](Point p, uint32_t nowMs) {
+		MyPlayer->position.tile = MyPlayer->position.future = MyPlayer->position.old = p;
+		SettleTownInteriorViews();
+		UpdateTownInteriorViews(nowMs);
+	};
+	const Point heroAt = MyPlayer->position.tile;
+	stand({ 62, 61 }, 1000);
+	EXPECT_EQ(TownInteriorOpenness(forgeIndex), 1.F) << "walking under the lean-to fades it";
+	EXPECT_EQ(TownInteriorOpenness(smithyIndex), 0.F) << "the yard never opens the smithy's roof";
+	stand({ 62, 64 }, 2000);
+	EXPECT_EQ(TownInteriorOpenness(forgeIndex), 0.F);
+	EXPECT_FALSE(IsHiddenByTownRoof({ 62, 62 })) << "Griswold stays in sight and clickable under the closed lean-to";
+	EXPECT_TRUE(IsHiddenByTownRoof({ 66, 58 }));
+	stand(heroAt, 3000);
 	for (int x = 60; x <= 63; x++) {
 		for (int y = 56; y <= 59; y++)
 			EXPECT_TRUE(TownRoofPieceAt({ x, y }).has_value()) << Point(x, y);

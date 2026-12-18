@@ -171,6 +171,7 @@ set(devilutionx_assets
   levels/risingsun/ruins_nw.dun
   levels/risingsun/smithy_fire.cl2
   levels/risingsun/smithy_roof.dun
+  levels/risingsun/smithy_leanto.dun
   levels/risingsun/smithy_town.dun
   levels/risingsun/tavern_add.cel
   levels/risingsun/tavern_add.min
