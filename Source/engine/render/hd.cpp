@@ -5571,11 +5571,11 @@ inline uint32_t EdgeOwnerOf(const HdImage *img, const PixelProvenance *p, uint8_
 void EdgeBlockRows(const uint32_t *frame, int stride, int w, int h, int y0, int y1, std::vector<EdgeBlock> &out)
 {
 	const int n = EdgeTab.n;
-	constexpr float Gate = 6.0f;   // mean luma (0..255) difference of the two sides below which they count as one surface
+	constexpr float Gate = 6.0f;   // mean luma (0..255) difference across the edge below which the two sides count as one surface
 	constexpr float Width = 0.15f; // half the width of the soft edge, as a share of the smoothed owner weight (about one HD pixel each side)
 	const uint32_t *own = EdgeOwner.data();
 	const auto ownerAt = [&](int x, int y) -> uint32_t { return (x < 0 || y < 0 || x >= w || y >= h) ? 0 : own[static_cast<size_t>(y) * EdgeOwnerW + x]; };
-	const auto luma = [](uint32_t c) { return 299 * ((c >> 16) & 0xFF) + 587 * ((c >> 8) & 0xFF) + 114 * (c & 0xFF); };
+	const auto luma = [](uint32_t c) -> int64_t { return 299 * ((c >> 16) & 0xFF) + 587 * ((c >> 8) & 0xFF) + 114 * (c & 0xFF); };
 	for (int by = y0; by < y1; ++by) {
 		const uint32_t *row = own + static_cast<size_t>(by) * EdgeOwnerW;
 		for (int bx = 0; bx < w; ++bx) {
@@ -5625,13 +5625,27 @@ void EdgeBlockRows(const uint32_t *frame, int stride, int w, int h, int y0, int 
 					break;
 				}
 			const uint32_t *oblk = frame + static_cast<size_t>(by + side / 3 - 1) * n * stride + static_cast<size_t>(bx + side % 3 - 1) * n;
-			int64_t lumA = 0, lumB = 0;
-			for (int j = 0; j < n; ++j)
-				for (int i = 0; i < n; ++i) {
-					lumA += luma(blk[static_cast<size_t>(j) * stride + i]);
-					lumB += luma(oblk[static_cast<size_t>(j) * stride + i]);
+			// how much the two differ where they meet: the HD pixels on either side of the shared edge (a side block), pixel by pixel, so a
+			// change of texture counts as much as a change of brightness; a corner block: the two blocks' means
+			int64_t diff = 0;
+			if (side % 2 == 1) {
+				const int dx = side % 3 - 1, dy = side / 3 - 1;
+				for (int t = 0; t < n; ++t) {
+					const int ai = dx < 0 ? 0 : dx > 0 ? n - 1 : t, aj = dy < 0 ? 0 : dy > 0 ? n - 1 : t;
+					const int bi = dx < 0 ? n - 1 : dx > 0 ? 0 : t, bj = dy < 0 ? n - 1 : dy > 0 ? 0 : t;
+					diff += std::abs(luma(blk[static_cast<size_t>(aj) * stride + ai]) - luma(oblk[static_cast<size_t>(bj) * stride + bi]));
 				}
-			if (std::abs(lumA - lumB) < static_cast<int64_t>(Gate * 1000.0f) * n * n) continue;
+				diff *= n; // (as if over n x n pixels)
+			} else {
+				int64_t lumA = 0, lumB = 0;
+				for (int j = 0; j < n; ++j)
+					for (int i = 0; i < n; ++i) {
+						lumA += luma(blk[static_cast<size_t>(j) * stride + i]);
+						lumB += luma(oblk[static_cast<size_t>(j) * stride + i]);
+					}
+				diff = std::abs(lumA - lumB);
+			}
+			if (diff < static_cast<int64_t>(Gate * 1000.0f) * n * n) continue;
 			EdgeBlock eb;
 			eb.at = static_cast<uint32_t>(blk - frame);
 			bool changed = false;
