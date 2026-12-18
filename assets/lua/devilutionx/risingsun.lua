@@ -242,7 +242,7 @@ local RUINS_NW_BRAZIERS = {
 
 for _, b in ipairs(RUINS_NW_BRAZIERS) do
   towns.addLight(0, { x = b.x, y = b.y, radius = b.radius, intensity = b.intensity, flicker = "fire", color = { 255, 138, 48 }, exterior = true })
-  towns.addDecoration(0, { x = b.x, y = b.y, sprite = "levels\\risingsun\\smithy_fire", width = 96, delay = 2, offsetX = -32, offsetY = -12 })
+  towns.addDecoration(0, { x = b.x, y = b.y, sprite = "levels\\risingsun\\smithy_fire", width = 96, delay = 2, offsetX = -12, offsetY = -2 })
 end
 
 -- Walls (12-18). The tavern, the smithy and the clinic draw their walls as thin slabs on the edges of their squares (the squares on
@@ -331,10 +331,10 @@ towns.setSolidity(0, { x = 16, y = 32, rows = {
   "                           #..##### #       #####",
   "                         ###..##++#  #    # ##+# #",
   "                         # +++#####         .#+#  #",
-  "                         #   .              ####+  #",
-  "                         #                   .      +#",
-  " +#####      #+##+#######",
-  " ######     #######",
+  "                         #   .              ####.  #",
+  "                         #                   .      +.",
+  " +#####      ++##+#######",
+  " #######   #+######",
   " #######...## ##++#",
   " #######   #  #####",
   " +#+#+#  .       .  #",
@@ -353,7 +353,7 @@ towns.setSolidity(0, { x = 16, y = 32, rows = {
   "    #    .###    +  .####     ........+....",
   "    #    ####       ..###     .....      ..",
   "    +    ##+#      .#####     .....",
-  "    #    .#+#                 .....",
+  "    .    .#+#                 .....",
   "   #     ####                 .....             .",
   "            #                                   .",
   "          ++                                    +",
