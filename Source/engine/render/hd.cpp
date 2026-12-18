@@ -101,7 +101,7 @@ struct HdImage {
 	bool hasShadow2 = false;           ///< PNG tEXt "hdextras" contains "shadow2" (baked ground ellipse beneath feet)
 	std::vector<uint8_t> normalRgb;    ///< optional companion normal+roughness map (storedRows*w*3 RGB: R=enc(Nx), G=enc(Ny), B=roughness; 0,0,0 = mask 0)
 	std::vector<uint8_t> laidNormal;   ///< a composed frame's normal map as ComposeLayers laid it (w*h RGBA), until LoadNormalMap keeps it as normalRgb
-	std::vector<uint8_t> normalKinds;  ///< a pillar's: per Scale x Scale block of its normal map, bit 0 a pixel faces up (nz > 0.85), bit 1 one doesn't
+	std::vector<uint8_t> normalKinds;  ///< a pillar's: per Scale x Scale block of its normal map, bit 0 a pixel faces up some (nz > 0.78), bit 1 one is upright some (nz < 0.92)
 	std::vector<uint8_t> cycle;        ///< optional companion cycle map (storedRows*w: per HD pixel the palette index it cycles as, 0 none; LoadCycleMap)
 	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> artSource;    ///< per original pixel: nearest reference-palette index of the HD art's block (for colour cycling)
@@ -1380,7 +1380,8 @@ void KeepNormalMap(const std::vector<uint8_t> &rgba, HdImage &img)
 
 /**
  * Notes, per Scale x Scale block of a pillar's normal map, whether its pixels face up (the dynamic lights' floor model) or not (the wall
- * model), or both (SampleBlockDynamicLit then gives each pixel its own): made once with the map, so a block of one kind costs nothing.
+ * model), or some of both (nz in 0.78..0.92 eases from one to the other; SampleBlockDynamicLit then lights each pixel by its own): made once
+ * with the map, so a block of one kind costs nothing.
  */
 void KeepNormalKinds(HdImage &img)
 {
@@ -1396,7 +1397,8 @@ void KeepNormalKinds(HdImage &img)
 			const uint8_t *rn = &row[x * 3];
 			if (rn[0] == 0 && rn[1] == 0) continue;
 			const float nx = rn[0] * (2.0f / 255.0f) - 1.0f, ny = rn[1] * (2.0f / 255.0f) - 1.0f;
-			kinds[x / n] |= (nx * nx + ny * ny < 0.2775f) ? 1 : 2; // (nz > 0.85: nx^2 + ny^2 < 1 - 0.85^2)
+			const float xy2 = nx * nx + ny * ny;
+			kinds[x / n] |= (xy2 < 0.3916f ? 1 : 0) | (xy2 > 0.1536f ? 2 : 0); // (nz > 0.78: nx^2 + ny^2 < 1 - 0.78^2; nz < 0.92: > 1 - 0.92^2)
 		}
 	}
 }
@@ -4770,14 +4772,27 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			}
 		}
 	}
-	const bool isFloorBlock = p.floor != 0 || (img.isTile && repNrm.nz > 0.85f);
+	// A pillar standing on a square that blocks light (a wall, a pillar, a bone mound) has no ground of its own to show: its pixels that
+	// face up are its top, lit with the rest of it (the wall model); the ground model would light them as the ground behind it, often unlit
+	bool hasGround = true;
+	if (img.isTile && p.floor == 0 && !dl.occlusionGrid.empty()) {
+		const float qx = static_cast<float>(p.left + 32) - dl.camCx;
+		const float qy = static_cast<float>(p.top + img.loH - 16) - dl.camCy;
+		const int sqX = static_cast<int>(std::floor(dl.camTx + qx * (1.0f / 64.0f) + qy * (1.0f / 32.0f)));
+		const int sqY = static_cast<int>(std::floor(dl.camTy - qx * (1.0f / 64.0f) + qy * (1.0f / 32.0f)));
+		if (sqX >= 0 && sqY >= 0 && sqX < dl.occlusionW && sqY < dl.occlusionH)
+			hasGround = dl.occlusionGrid[static_cast<size_t>(sqY) * dl.occlusionW + sqX] == 0;
+	}
+	const bool isFloorBlock = p.floor != 0 || (img.isTile && hasGround && repNrm.nz > 0.85f);
 
 	// The other kind's normal, when the block holds both (a pillar's pixel above its floor diamond, with a normal map)
 	bool mixed = false;
 	DecodedNormal otherNrm = isFloorBlock ? fallbackTile : fallbackFloor;
-	if (img.isTile && p.floor == 0 && inArt && hasNormal && exactScale && img.normalKinds.size() == static_cast<size_t>(img.loW) * img.loH
+	if (img.isTile && p.floor == 0 && hasGround && inArt && hasNormal && exactScale && img.normalKinds.size() == static_cast<size_t>(img.loW) * img.loH
 	    && img.normalKinds[static_cast<size_t>(sy) * img.loW + sx] == 3) {
-		for (int j = 0; j < n && !mixed; ++j) {
+		mixed = true; // (its other kind's normal: the first pixel of it, else the plain one)
+		bool found = false;
+		for (int j = 0; j < n && !found; ++j) {
 			const int v = exactScale ? (sy * n + j) : std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n));
 			const uint8_t *rnRow = RowNormal(img, v);
 			if (rnRow == nullptr) break;
@@ -4787,8 +4802,8 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 				// (nz > 0.85 is nx^2 + ny^2 < 1 - 0.85^2: no square root for the pixels that agree with the block)
 				const float nx = luts.normalComp[rn[0]], ny = luts.normalComp[rn[1]];
 				if ((nx * nx + ny * ny < 0.2775f) != isFloorBlock) {
-					mixed = true;
 					otherNrm = DecodeNormalFast(rn[0], rn[1], rn[2], luts);
+					found = true;
 					break;
 				}
 			}
@@ -4834,8 +4849,19 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		}
 		const float dxCam = cx1 - dl.camCx;
 		const float dyCam = footSy - dl.camCy;
-		const float tx = dl.camTx + dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
-		const float ty = dl.camTy - dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
+		float tx = dl.camTx + dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
+		float ty = dl.camTy - dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
+		if (floorModel && img.isTile && p.floor == 0) {
+			// A pillar's pixel that faces up lies on its own square: on the ground in its floor diamond, or a top above it (a table, a beam,
+			// a bone): the ground under the pixel on screen is further back for a raised top, in another square's light or none at all,
+			// so the point is kept on the pillar's own square
+			const float qx = static_cast<float>(p.left + 32) - dl.camCx;
+			const float qy = static_cast<float>(p.top + img.loH - 16) - dl.camCy;
+			const float sqX = dl.camTx + qx * (1.0f / 64.0f) + qy * (1.0f / 32.0f);
+			const float sqY = dl.camTy - qx * (1.0f / 64.0f) + qy * (1.0f / 32.0f);
+			tx = std::clamp(tx, sqX - 0.5f, sqX + 0.5f);
+			ty = std::clamp(ty, sqY - 0.5f, sqY + 0.5f);
+		}
 
 		const float dlTx = floorModel ? tx : tx + mn.nx * 0.35f;
 		const float dlTy = floorModel ? ty : ty + mn.ny * 0.35f;
@@ -5191,11 +5217,13 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			if (mixed) {
 				__m128 vOr, vOg, vOb;
 				shade4(other, !isFloorBlock, vOr, vOg, vOb);
-				// each lane takes the model its own normal says (up: the floor model)
-				const __m128 vTakeOther = isFloorBlock ? _mm_andnot_ps(vUpLanes, vAllLanes) : vUpLanes;
-				vCr = _mm_or_ps(_mm_and_ps(vTakeOther, vOr), _mm_andnot_ps(vTakeOther, vCr));
-				vCg = _mm_or_ps(_mm_and_ps(vTakeOther, vOg), _mm_andnot_ps(vTakeOther, vCg));
-				vCb = _mm_or_ps(_mm_and_ps(vTakeOther, vOb), _mm_andnot_ps(vTakeOther, vCb));
+				// each lane by the model its own normal says: the floor model's share eases in over nz 0.78..0.92 (no speckle from a normal
+				// map's noise near the turn)
+				__m128 vUp = _mm_min_ps(vOne, _mm_max_ps(vZero, _mm_mul_ps(_mm_sub_ps(vNz, _mm_set1_ps(0.78f)), _mm_set1_ps(1.0f / 0.14f))));
+				const __m128 vOtherShare = isFloorBlock ? _mm_sub_ps(vOne, vUp) : vUp;
+				vCr = _mm_add_ps(vCr, _mm_mul_ps(_mm_sub_ps(vOr, vCr), vOtherShare));
+				vCg = _mm_add_ps(vCg, _mm_mul_ps(_mm_sub_ps(vOg, vCg), vOtherShare));
+				vCb = _mm_add_ps(vCb, _mm_mul_ps(_mm_sub_ps(vOb, vCb), vOtherShare));
 			}
 			store4ToneMapped(vCr, vCg, vCb, out);
 		}
@@ -5265,56 +5293,75 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 						const bool pxShadowValid = s2Valid && sx2 >= 0 && sx2 < ShadowW;
 						const size_t pxShadowIdx = pxShadowValid ? sy2Row + sx2 : 0;
 
-						// the light model this pixel's own normal says (a mixed block: up is the floor model)
-						const LightModel &lm = !mixed ? primary : (nrm.nz > 0.85f ? floorModel : wallModel);
-						float diffR = lm.ambR;
-						float diffG = lm.ambG;
-						float diffB = lm.ambB;
-						if (re.kSpec <= 0.02f) {
-							// Fast matte path (most stone floors, walls, dirt, wood): skip specular entirely
-							for (int k = 0; k < lm.count; ++k) {
-								const BlockLight &bl = lm.lights[k];
-								float vSprite = 1.0f;
-								if (pxShadowValid && bl.shadowLayer >= 0)
-									vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
-								const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
-								const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
-								diffR += ndotlDiff * bl.wr;
-								diffG += ndotlDiff * bl.wg;
-								diffB += ndotlDiff * bl.wb;
-							}
-							cr = ar * diffR;
-							cg = ag * diffG;
-							cb = ab * diffB;
-						} else {
-							float specR = 0.0f;
-							float specG = 0.0f;
-							float specB = 0.0f;
-							for (int k = 0; k < lm.count; ++k) {
-								const BlockLight &bl = lm.lights[k];
-								float vSprite = 1.0f;
-								if (pxShadowValid && bl.shadowLayer >= 0)
-									vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
-								const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
-								const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
-								diffR += ndotlDiff * bl.wr;
-								diffG += ndotlDiff * bl.wg;
-								diffB += ndotlDiff * bl.wb;
-								if (ndotlRaw > 0.0f) {
-									const float ndoth = nrm.nx * bl.hx + nrm.ny * bl.hy + nrm.nz * bl.hz;
-									if (ndoth > 0.15f) {
-										const float tSmooth = std::clamp(ndotlRaw * (1.0f / 0.15f), 0.0f, 1.0f);
-										const float smooth = tSmooth * tSmooth * (3.0f - 2.0f * tSmooth);
-										const float spec = re.kSpec * FastSpecPow(ndoth, re.specPow) * smooth * vSprite;
-										specR += spec * bl.wr;
-										specG += spec * bl.wg;
-										specB += spec * bl.wb;
+						// lit by the light model ``lm`` (a mixed block: each pixel by the model its own normal says, see below)
+						const auto shadePx = [&](const LightModel &lm, float &cr, float &cg, float &cb) HD_INLINE_LAMBDA {
+							float diffR = lm.ambR;
+							float diffG = lm.ambG;
+							float diffB = lm.ambB;
+							if (re.kSpec <= 0.02f) {
+								// Fast matte path (most stone floors, walls, dirt, wood): skip specular entirely
+								for (int k = 0; k < lm.count; ++k) {
+									const BlockLight &bl = lm.lights[k];
+									float vSprite = 1.0f;
+									if (pxShadowValid && bl.shadowLayer >= 0)
+										vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
+									const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
+									const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
+									diffR += ndotlDiff * bl.wr;
+									diffG += ndotlDiff * bl.wg;
+									diffB += ndotlDiff * bl.wb;
+								}
+								cr = ar * diffR;
+								cg = ag * diffG;
+								cb = ab * diffB;
+							} else {
+								float specR = 0.0f;
+								float specG = 0.0f;
+								float specB = 0.0f;
+								for (int k = 0; k < lm.count; ++k) {
+									const BlockLight &bl = lm.lights[k];
+									float vSprite = 1.0f;
+									if (pxShadowValid && bl.shadowLayer >= 0)
+										vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
+									const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
+									const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
+									diffR += ndotlDiff * bl.wr;
+									diffG += ndotlDiff * bl.wg;
+									diffB += ndotlDiff * bl.wb;
+									if (ndotlRaw > 0.0f) {
+										const float ndoth = nrm.nx * bl.hx + nrm.ny * bl.hy + nrm.nz * bl.hz;
+										if (ndoth > 0.15f) {
+											const float tSmooth = std::clamp(ndotlRaw * (1.0f / 0.15f), 0.0f, 1.0f);
+											const float smooth = tSmooth * tSmooth * (3.0f - 2.0f * tSmooth);
+											const float spec = re.kSpec * FastSpecPow(ndoth, re.specPow) * smooth * vSprite;
+											specR += spec * bl.wr;
+											specG += spec * bl.wg;
+											specB += spec * bl.wb;
+										}
 									}
 								}
+								cr = ar * (diffR + re.metalMix * specR) + re.diel * specR;
+								cg = ag * (diffG + re.metalMix * specG) + re.diel * specG;
+								cb = ab * (diffB + re.metalMix * specB) + re.diel * specB;
 							}
-							cr = ar * (diffR + re.metalMix * specR) + re.diel * specR;
-							cg = ag * (diffG + re.metalMix * specG) + re.diel * specG;
-							cb = ab * (diffB + re.metalMix * specB) + re.diel * specB;
+						};
+						if (!mixed) {
+							shadePx(primary, cr, cg, cb);
+						} else {
+							// up (nz > 0.85) is the floor model: the share eases in over nz 0.78..0.92, so a normal map's noise near the turn is no speckle
+							const float up = std::clamp((nrm.nz - 0.78f) * (1.0f / 0.14f), 0.0f, 1.0f);
+							if (up >= 1.0f) {
+								shadePx(floorModel, cr, cg, cb);
+							} else if (up <= 0.0f) {
+								shadePx(wallModel, cr, cg, cb);
+							} else {
+								float fr, fg, fb;
+								shadePx(floorModel, fr, fg, fb);
+								shadePx(wallModel, cr, cg, cb);
+								cr += (fr - cr) * up;
+								cg += (fg - cg) * up;
+								cb += (fb - cb) * up;
+							}
 						}
 					}
 
