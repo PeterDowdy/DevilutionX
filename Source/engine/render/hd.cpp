@@ -5047,7 +5047,6 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 	const int blkCount = primary.count;
 	const bool anyShadow = primary.anyShadow || (mixed && other.anyShadow);
 
-
 	// Fast path for images without normal maps OR ambient-only blocks (blkCount == 0): compute irradiance ONCE per 1x PalSurface pixel!
 	const bool flatLit = !hasNormal || (blkCount == 0 && !mixed);
 	float flatGainR = ambR, flatGainG = ambG, flatGainB = ambB;
@@ -5592,13 +5591,13 @@ constexpr uint32_t EdgeVoid = 0xFFFFFFFFU;
 std::vector<uint32_t> EdgeOwner; ///< per original pixel of the picture being composed (ComposeRows): 0 none, EdgeVoid, else a pillar draw
 int EdgeOwnerW = 0;              ///< its width, 0 while edge smoothing is off for the picture
 struct EdgeBlock {
-	uint32_t at;    ///< frame index of the block's top-left HD pixel
+	uint32_t at; ///< frame index of the block's top-left HD pixel
 	uint32_t px[64];
 };
 std::vector<std::vector<EdgeBlock>> EdgeBlocks; ///< per compose thread: the blocks drawn again, written after every thread is done
 struct EdgeTables {
 	int n = 0;
-	std::vector<float> own;      ///< [n * n][512]: the smoothed share of the block's owner at each HD pixel, by which of the 3 x 3 are its
+	std::vector<float> own;       ///< [n * n][512]: the smoothed share of the block's owner at each HD pixel, by which of the 3 x 3 are its
 	std::vector<uint8_t> nearest; ///< [n * n][256]: of the 8 neighbours (bit k), the one nearest each HD pixel (its index 0..8, 4 = none)
 };
 EdgeTables EdgeTab;
@@ -5724,8 +5723,14 @@ void EdgeBlockRows(const uint32_t *frame, int stride, int w, int h, int y0, int 
 			if (side % 2 == 1) {
 				const int dx = side % 3 - 1, dy = side / 3 - 1;
 				for (int t = 0; t < n; ++t) {
-					const int ai = dx < 0 ? 0 : dx > 0 ? n - 1 : t, aj = dy < 0 ? 0 : dy > 0 ? n - 1 : t;
-					const int bi = dx < 0 ? n - 1 : dx > 0 ? 0 : t, bj = dy < 0 ? n - 1 : dy > 0 ? 0 : t;
+					const int ai = dx < 0 ? 0 : dx > 0 ? n - 1
+					                                   : t,
+					          aj = dy < 0 ? 0 : dy > 0 ? n - 1
+					                                   : t;
+					const int bi = dx < 0 ? n - 1 : dx > 0 ? 0
+					                                       : t,
+					          bj = dy < 0 ? n - 1 : dy > 0 ? 0
+					                                       : t;
 					diff += std::abs(luma(blk[static_cast<size_t>(aj) * stride + ai]) - luma(oblk[static_cast<size_t>(bj) * stride + bi]));
 				}
 				diff *= n; // (as if over n x n pixels)
