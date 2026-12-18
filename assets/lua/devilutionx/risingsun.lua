@@ -208,7 +208,7 @@ towns.addInterior(0, {
     { category = "healing", squares = { { 51, 73 } }, offsetY = -28 },
     { category = "rejuv",   squares = { { 52, 73 } }, offsetY = -28 },
     { category = "elixir",  squares = { { 53, 73 } }, offsetY = -28 },
-    { category = "scroll",  squares = { { 52, 76 }, { 52, 77 } }, offsetY = -24 },
+    { category = "scroll",  squares = { { 52, 76 }, { 52, 77 } }, offsetY = -24, spread = 0.62 }, -- the table top is 0.84 x 1.84 squares: the default slot spread put the 4th item per square past its SW edge
   },
   ledgers = {
     { x = 54, y = 73, offsetX = 4, offsetY = -44, vendor = "healer", sprite = "sprite/shelf/parchment_pepin.png",
@@ -315,13 +315,13 @@ towns.setSolidity(0, { x = 56, y = 56, rows = {
 towns.setSolidity(0, { x = 46, y = 72, rows = {
   "",
   "",
-  "         +.+",
+  "         +++",
   "         ....",
   "         ....",
   "         +...",
   "         ....",
-  "         ..#.",
-  "         ...",
+  "         ...#",
+  "         .++",
   "",
 } })
 -- N/NW ruins and wall

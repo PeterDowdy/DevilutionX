@@ -760,6 +760,7 @@ std::optional<TownShelf> ParseTownShelf(const sol::table &t)
 	TownShelf shelf;
 	shelf.category = *category;
 	shelf.offsetY = static_cast<int16_t>(std::clamp(t["offsetY"].get_or(-10), -256, 256));
+	shelf.spread = std::clamp(t["spread"].get_or(1.F), 0.F, 1.F);
 	if (sol::optional<sol::table> squares = t["squares"]) {
 		for (const auto &kv : *squares) {
 			const sol::table p = kv.second.as<sol::table>();
@@ -1055,7 +1056,7 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "open or close (250). From outside, nothing standing on the squares is drawn or can be clicked (players, NPCs, items).\n"
 	    "ambient: 0..15, the inside's own light where no light reaches (the town around stays as it is); tint = { r, g, b }: the\n"
 	    "colour of its light, given to its squares as they get darker (firelight); lights, decorations, questPieces: as register's,\n"
-	    "added to the town's; shelves: array of { category, squares = { { x, y }, ... }, offsetY? } displaying live shop\n"
+	    "added to the town's; shelves: array of { category, squares = { { x, y }, ... }, offsetY?, spread? (0..1, scales the slot offsets) } displaying live shop\n"
 	    "items (sword, axe, mace, bow, shield, helm, armor, premium, healing, rejuv, elixir, scroll). Kept when the town is registered again; in Tristram not in a Hellfire game.",
 	    LuaAddInterior);
 
