@@ -1411,7 +1411,9 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 		for (size_t s = 0; s < numSquares && cursor < total; s++) {
 			const size_t count = (total / numSquares) + (s < (total % numSquares) ? 1 : 0);
 			for (size_t k = 0; k < count && cursor < total; k++, cursor++) {
-				const auto [dx, dy] = ShelfSlotOffset(k, count, northSouthAxis);
+				auto [dx, dy] = ShelfSlotOffset(k, count, northSouthAxis);
+				dx = static_cast<int16_t>(std::lround(dx * shelf.spread));
+				dy = static_cast<int16_t>(std::lround(dy * shelf.spread));
 				result.push_back(ShelfDisplayItem {
 				    shelf.squares[s],
 				    dx,

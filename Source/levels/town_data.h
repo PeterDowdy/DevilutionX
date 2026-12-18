@@ -290,6 +290,8 @@ struct TownShelf {
 	ShelfCategory category = ShelfCategory::Sword;
 	std::vector<Point> squares;
 	int16_t offsetY = -10;
+	/** @brief Scales the per-square slot offsets (< 1 packs a row's items closer to the square centre, e.g. onto a narrow table top). */
+	float spread = 1.F;
 };
 
 /**
