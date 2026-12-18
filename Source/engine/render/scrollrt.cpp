@@ -1037,7 +1037,7 @@ void DrawShelfEntry(const Surface &out, const QueuedShelfDraw &q)
 	if (hd::Enabled()) {
 		char shelfPath[80];
 		shelfPath[0] = '\0';
-		if (item->_itype == ItemType::Sword && entry.category == ShelfCategory::Premium) {
+		if (item->_itype == ItemType::Sword && entry.category == ShelfCategory::Premium && entry.sprites.empty()) {
 			std::snprintf(shelfPath, sizeof(shelfPath), "sprite/shelf/c%03d_table.png", item->_iCurs);
 			if (!hd::HasPackImage(shelfPath))
 				shelfPath[0] = '\0';

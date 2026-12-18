@@ -1381,8 +1381,8 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 
 		// 3. Overflow any excess basic items onto spare slots of other basic rows (or least-loaded row) so zero items are dropped.
 		// An item whose own row is furniture (slots: stands, racks) and full goes where it still looks displayed, not on a rack made for
-		// other things: a row of the same furniture with room (axes <-> maces on the peg racks), else a table or counter (a row without
-		// slots: its own stand picture), before the old least-loaded rule.
+		// other things: a row of the same furniture with room (axes <-> maces on the peg racks), else the counter (the premium row, which
+		// has a picture for every kind of item) or a table, before the old least-loaded rule.
 		const auto overflowFor = [&](const AssignedEntry &entry) -> std::optional<size_t> {
 			const TownShelf *own = nullptr;
 			for (const TownShelf &shelf : interior.shelves) {
@@ -1400,7 +1400,7 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 			std::optional<size_t> best;
 			for (size_t r = 0; r < numRows; r++) {
 				const TownShelf &shelf = interior.shelves[r];
-				if (shelf.slots.empty() && !shelf.squares.empty() && rowItems[r].size() < rowCapacity(r)
+				if ((shelf.slots.empty() || shelf.category == ShelfCategory::Premium) && !shelf.squares.empty() && rowItems[r].size() < rowCapacity(r)
 				    && (!best.has_value() || rowItems[r].size() < rowItems[*best].size()))
 					best = r;
 			}
