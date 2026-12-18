@@ -71,7 +71,7 @@ int StormTick = 0;
 bool ScriptRead = false;
 bool LevelLoaded = false;
 bool StillDemo = false; ///< "still": the demo's recorded input is dropped (DropDemoInput)
-bool God = false; ///< "god": the hero's life and mana are refilled every tick (perf runs among many monsters)
+bool God = false;       ///< "god": the hero's life and mana are refilled every tick (perf runs among many monsters)
 bool ShowHero = false;
 bool KeepLight = false;
 bool KeepMonsters = false; ///< "monster": the script's monster stays (frozen: the game doesn't run it)
@@ -173,7 +173,7 @@ void WriteCamera(const std::string &name)
 		for (int y = 0; y < MAXDUNY; ++y)
 			out << (x + y > 0 ? "," : "") << dPiece[x][y];
 	// where the hero stands, and each square's solidity as the game decides it (TileHasAny: the pieces' and the town's overrides)
-	out << "],\"hero\":[" << MyPlayer->position.tile.x << ',' << MyPlayer->position.tile.y << "],\"solid\":[";
+	out << "],\"hero\":[" << static_cast<int>(MyPlayer->position.tile.x) << ',' << static_cast<int>(MyPlayer->position.tile.y) << "],\"solid\":[";
 	for (int x = 0; x < MAXDUNX; ++x)
 		for (int y = 0; y < MAXDUNY; ++y)
 			out << (x + y > 0 ? "," : "") << (TileHasAny({ x, y }, TileProperties::Solid) ? 1 : 0);
@@ -482,8 +482,8 @@ void AfterGameTick()
 		StillDemo = true;
 	} else if (command.verb == "pos") {
 		// pos [label]: the log says where the hero stands and is going (a walk traced without a dump)
-		LogInfo("HD showcase: pos {} {} {} -> {} {}", command.args.empty() ? "-" : command.args[0], MyPlayer->position.tile.x, MyPlayer->position.tile.y,
-		    MyPlayer->position.future.x, MyPlayer->position.future.y);
+		LogInfo("HD showcase: pos {} {} {} -> {} {}", command.args.empty() ? "-" : command.args[0], static_cast<int>(MyPlayer->position.tile.x),
+		    static_cast<int>(MyPlayer->position.tile.y), static_cast<int>(MyPlayer->position.future.x), static_cast<int>(MyPlayer->position.future.y));
 	} else if (command.verb == "walkto" && command.args.size() >= 2) {
 		// walkto <x> <y>: the hero walks to the square as a click there would send it (the game's own path finding)
 		NetSendCmdLoc(MyPlayerId, true, CMD_WALKXY, Point { Int(command, 0), Int(command, 1) });

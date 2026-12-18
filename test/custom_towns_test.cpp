@@ -2531,8 +2531,7 @@ TEST_F(CustomTownSaves, RisingSunBuildingsAreEnteredThroughTheirDoorsOnly)
 		EXPECT_GE(TownInteriorAt(door.inside), 0) << door.name << ": stepping in opens the roof";
 		EXPECT_LT(TownInteriorAt(door.outside), 0) << door.name;
 		int8_t path[MaxPathLengthPlayer];
-		EXPECT_GT(FindPath(CanStep, [](Point p) { return IsTileNotSolid(p); }, door.outside + Displacement { 0, 0 }, door.inside, path, MaxPathLengthPlayer), 0)
-		    << door.name;
+		EXPECT_GT(FindPath(CanStep, [](Point p) { return IsTileNotSolid(p); }, door.outside + Displacement { 0, 0 }, door.inside, path, MaxPathLengthPlayer), 0) << door.name;
 	}
 	// no other step leads from outside into a building: its walls are whole
 	int crossings = 0;

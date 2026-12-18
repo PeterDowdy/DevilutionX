@@ -52,6 +52,8 @@ Tristram (and any town without `ambient`) is drawn fully lit, exactly as before.
 | `towns.addSector(townId, { path, x, y })` | places a `.dun` over the town's own sectors; its empty (0) tiles keep their squares |
 | `towns.setAutomap(townId, { path, x, y })` | replaces the town's automap `.dun` |
 | `towns.addInterior(townId, interior)` | a building's inside under a per-viewer roof (below) |
+| `towns.addWalls(townId, walls)` | walls on the grid lines between squares (below, "What blocks the way") |
+| `towns.setSolidity(townId, { x, y, rows })` | per-square solidity over the pieces' SOL (below, "What blocks the way") |
 | `towns.travel(townId)` | takes the local player to a town |
 | `towns.current()`, `towns.exists(id)` | the current town id; whether an id is registered |
 
@@ -178,6 +180,21 @@ at 45, 63 (only drawn). Its tiles are made by `work/tavern3d/tristram_tileset.py
 moved by +18, +24 and quantised to town.pal, the closed building from the 3D town). Saves from earlier versions of the example that
 stand in its retired towns (1, the tavern as a map of its own; 2, a loft) load in Tristram at the tavern's door: a save in a town no
 mod registers any more loads at Tristram's town-switch arrival from that town (`towns.addEntry(0, { type = "townswitch", fromTown, ... })`).
+
+## What blocks the way (walls between squares, per-square solidity)
+
+Diablo blocks whole squares: each piece has one SOL byte (solid, blocks light, blocks missiles). A building whose walls are drawn as thin
+slabs on the edges of its squares (the floor on both sides of the wall is walkable) needs walls between squares instead:
+`towns.addWalls(townId, { { x0, y0, x1, y1 }, { path = { { x, y }, { x, y }, ... } }, ... })` puts walls on grid lines, given by grid
+vertices (vertex x, y is the top-left corner of square x, y), each segment horizontal or vertical. Nobody steps across a wall, nor
+diagonally past a corner one touches (`CanStep`, `PlrDirOK`); a door is a gap between two walls. Light and missiles are not stopped by
+these walls (towns have no fighting).
+
+`towns.setSolidity(townId, { x, y, rows = { "..#+", ... } })` sets squares' solidity over what their pieces say, one character a square
+from x, y on: `#` solid and blocking light and missiles, `+` solid only (low things), `.` open, a space keeps the piece's own bits.
+Both are level data built with the town (`ApplyTownCollision`, after the sectors and quest pieces), the same on every client; neither is
+saved or sent. They are left out when the town's added pieces are (a Hellfire Tristram). The Rising Sun uses walls for its three buildings
+and generates its solidity outside them from the drawn art (`work/rs_pathing/rs_solidity.py` in the remaster repo).
 
 ## Tileset files of a town of its own
 
