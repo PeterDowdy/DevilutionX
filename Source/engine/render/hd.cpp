@@ -98,10 +98,13 @@ struct HdImage {
 	bool font = false;                 ///< a font glyph's art ("sprite/fonts/"): graded per draw even through a text-colour TRN
 	bool isTile = false;               ///< a dungeon tile/pillar ("tile/...")
 	bool isProp = false;               ///< a 3D prop ("prop/...")
+	bool levelArt = false;             ///< a level's own sprite drawn as part of its walls (an arch, a door: "sprite/levels/...", not a patron)
 	bool hasShadow2 = false;           ///< PNG tEXt "hdextras" contains "shadow2" (baked ground ellipse beneath feet)
 	std::vector<uint8_t> normalRgb;    ///< optional companion normal+roughness map (storedRows*w*3 RGB: R=enc(Nx), G=enc(Ny), B=roughness; 0,0,0 = mask 0)
 	std::vector<uint8_t> laidNormal;   ///< a composed frame's normal map as ComposeLayers laid it (w*h RGBA), until LoadNormalMap keeps it as normalRgb
-	std::vector<uint8_t> normalKinds;  ///< a pillar's: per Scale x Scale block of its normal map, the share of its pixels that face up (0..250), 255 none with a normal
+	std::vector<uint8_t> normalKinds;  ///< a pillar's: per Scale x Scale block of its normal map, the share of its pixels that face up (0..250), 255 none with a
+	                                   ///< normal
+	std::vector<uint8_t> normalRaised; ///< a pillar's: per block, 1 when an upright face of the pillar stands below it, off its floor diamond (a raised top)
 	std::vector<uint8_t> cycle;        ///< optional companion cycle map (storedRows*w: per HD pixel the palette index it cycles as, 0 none; LoadCycleMap)
 	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> artSource;    ///< per original pixel: nearest reference-palette index of the HD art's block (for colour cycling)
@@ -1406,6 +1409,19 @@ void KeepNormalKinds(HdImage &img)
 	img.normalKinds.resize(up.size());
 	for (size_t i = 0; i < up.size(); ++i)
 		img.normalKinds[i] = all[i] == 0 ? 255 : static_cast<uint8_t>((up[i] * 250 + all[i] / 2) / all[i]);
+	// A raised top: a block with an upright face of the pillar below it in its column, that face off the floor diamond (a wall's cap over its
+	// face, a bone ridge). A top over ground only (a dirt fill's, a cave's) is not.
+	img.normalRaised.assign(up.size(), 0);
+	for (int bx = 0; bx < bw; ++bx) {
+		bool wallBelow = false;
+		for (int by = bh - 1; by >= 0; --by) {
+			const size_t i = static_cast<size_t>(by) * bw + bx;
+			img.normalRaised[i] = wallBelow ? 1 : 0;
+			const float up2 = static_cast<float>(bh - by) - 0.5f; // (original pixels up from the bottom row, at the block's centre)
+			const bool onDiamond = std::abs(bx + 0.5f - 32.0f) * (1.0f / 32.0f) + std::abs(up2 - 16.0f) * (1.0f / 16.0f) <= 1.0f;
+			if (!onDiamond && img.normalKinds[i] != 255 && img.normalKinds[i] < 125) wallBelow = true;
+		}
+	}
 }
 
 /**
@@ -1416,6 +1432,7 @@ void LoadNormalMap(const std::string &file, HdImage &img)
 {
 	img.normalRgb.clear();
 	img.normalKinds.clear();
+	img.normalRaised.clear();
 	std::vector<uint8_t> composed;
 	composed.swap(img.laidNormal);
 	if (img.w <= 0 || img.h <= 0 || img.storedRows <= 0) return;
@@ -1642,7 +1659,7 @@ void FinishLoad(const std::string &file, const std::string &palette, bool keepCl
 	LoadNormalMap(file, img);
 	LoadCycleMap(file, img);
 	img.bytes = 0;
-	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgb.size() + img.normalKinds.size() + img.cycle.size() + img.shadowMask.size());
+	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgb.size() + img.normalKinds.size() + img.normalRaised.size() + img.cycle.size() + img.shadowMask.size());
 	img.resident = true;
 	++LoadCount;
 }
@@ -1685,6 +1702,7 @@ void InstallPixels(HdImage &dst, HdImage &src)
 	dst.shadowMask = std::move(src.shadowMask);
 	dst.normalRgb = std::move(src.normalRgb);
 	dst.normalKinds = std::move(src.normalKinds);
+	dst.normalRaised = std::move(src.normalRaised);
 	dst.cycle = std::move(src.cycle);
 	dst.hasRef = src.hasRef;
 	dst.townRef = src.townRef;
@@ -1719,6 +1737,7 @@ void Unload(HdImage &img)
 	std::vector<uint8_t>().swap(img.outlineReach);
 	std::vector<uint8_t>().swap(img.normalRgb);
 	std::vector<uint8_t>().swap(img.normalKinds);
+	std::vector<uint8_t>().swap(img.normalRaised);
 	std::vector<uint8_t>().swap(img.cycle);
 	std::vector<uint8_t>().swap(img.shadowMask);
 	img.resident = false;
@@ -1972,6 +1991,11 @@ bool Reload(uint32_t id)
 	img.failed = true;
 	return false;
 }
+/** A level's own sprite drawn as part of its walls and arches ("sprite/levels/...", "sprite/nlevels/..."; a tavern's patrons are figures). */
+bool LevelArtFile(std::string_view file)
+{
+	return (file.rfind("sprite/levels/", 0) == 0 || file.rfind("sprite/nlevels/", 0) == 0) && file.find("/patrons/") == std::string_view::npos;
+}
 
 /** An image of the pack file ``file`` (PackImage: its reference palette ``palette``) for a sprite of ``loW`` x ``loH``, its pixels not loaded. */
 HdImage DescribeImage(const std::string &file, const std::string &palette, int loW, int loH)
@@ -1993,6 +2017,7 @@ HdImage DescribeImage(const std::string &file, const std::string &palette, int l
 	img.font = file.rfind("sprite/fonts/", 0) == 0;
 	img.isTile = file.rfind("tile/", 0) == 0;
 	img.isProp = file.rfind("prop/", 0) == 0;
+	img.levelArt = LevelArtFile(file);
 	if (file.compare(0, 7, "sprite/") == 0 || (held && !LayeredFile(file))) {
 		ReadBox(file, img); // (a composed frame's box is its layers')
 		const std::string extras = PackText(file, "hdextras");
@@ -4778,11 +4803,39 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		}
 	}
 	const bool isFloorBlock = p.floor != 0 || (img.isTile && repNrm.nz > 0.85f);
+	// A pillar's ground is its floor diamond (the bottom 32 rows' diamond of its picture). Above it, a pixel that faces up may be ground of
+	// the squares behind drawn over them (a cave's or a dirt fill's top) or a raised top (a wall's cap, a bone ridge): the floor model lights
+	// it as the ground behind, which for a raised top can lie in the dark. On a raised top (normalRaised: an upright face of the pillar below
+	// it, off the diamond) the floor model may only add light to the wall model's
+	// (each HD pixel: wall + share * max(0, floor - wall)), never take it away; on the diamond the two mix as they are. The change from one
+	// rule to the other fades over DiamondFade (diamond units: 1/16 is one original pixel up).
+	constexpr float DiamondFade = 0.125f;
+	const auto diamondDist = [&](float px, float py) { // (pillar picture coordinates, original pixels from its top-left)
+		const float up = static_cast<float>(img.loH) - py;
+		return std::abs(px - 32.0f) * (1.0f / 32.0f) + std::abs(up - 16.0f) * (1.0f / 16.0f);
+	};
+	int groundState = 1; // 1 the block lies wholly on the diamond, or isn't a raised top; 0 wholly off it (and its fade); 2 across its edge
+	if (img.isTile && p.floor == 0 && inArt && img.normalRaised.size() == static_cast<size_t>(img.loW) * img.loH
+	    && img.normalRaised[static_cast<size_t>(sy) * img.loW + sx] != 0) {
+		float dmin = 1e9f, dmax = 0.0f;
+		for (const float cy : { 0.0f, 1.0f })
+			for (const float cx : { 0.0f, 1.0f }) {
+				const float d = diamondDist(static_cast<float>(sx) + cx, static_cast<float>(sy) + cy);
+				dmin = std::min(dmin, d);
+				dmax = std::max(dmax, d);
+			}
+		// (the diamond's tips can lie inside a block whose corners are all off it)
+		const float tipX = std::clamp(32.0f, static_cast<float>(sx), static_cast<float>(sx + 1));
+		const float tipY = std::clamp(static_cast<float>(img.loH - 16), static_cast<float>(sy), static_cast<float>(sy + 1));
+		dmin = std::min(dmin, diamondDist(tipX, tipY));
+		groundState = dmin >= 1.0f + DiamondFade ? 0 : (dmax <= 1.0f ? 1 : 2);
+	}
 
 	// Each HD pixel's share of the floor model (upShare), from the blocks' shares (normalKinds) interpolated at the pixel; a block whose
 	// pixels all have its own model's share is lit by that model alone, as before. ``otherNrm``: the other model's normal.
 	bool mixed = false;
 	float upShare[64];
+	float onGround[64]; // (per HD pixel: 1 on the floor diamond, 0 off it: see groundState)
 	DecodedNormal otherNrm = isFloorBlock ? fallbackTile : fallbackFloor;
 	if (img.isTile && p.floor == 0 && inArt && hasNormal && exactScale && n <= 8 && img.normalKinds.size() == static_cast<size_t>(img.loW) * img.loH
 	    && img.normalKinds[static_cast<size_t>(sy) * img.loW + sx] != 255) {
@@ -4807,7 +4860,7 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 					break;
 				}
 			}
-		for (int j = 0; j < n && !allPure; ++j) {
+		for (int j = 0; j < n && !(allPure && (groundState == 1 || !isFloorBlock)); ++j) {
 			const float fy = (j + 0.5f) / n - 0.5f; // (from the block's centre, in blocks)
 			const int ny2 = fy < 0 ? sy - 1 : sy + 1;
 			const float wy = std::abs(fy);
@@ -4817,9 +4870,17 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 				const float wx = std::abs(fx);
 				const float top = own + (shareAt(nx2, sy) - own) * wx;
 				const float bottom = shareAt(sx, ny2) + (shareAt(nx2, ny2) - shareAt(sx, ny2)) * wx;
-				const float share = top + (bottom - top) * wy;
+				const float share = allPure ? target : top + (bottom - top) * wy;
+				float ground = 1.0f;
+				if (groundState == 0) {
+					ground = 0.0f;
+				} else if (groundState == 2) {
+					const float d = diamondDist(static_cast<float>(sx) + (i + 0.5f) / n, static_cast<float>(sy) + (j + 0.5f) / n);
+					ground = std::clamp((1.0f + DiamondFade - d) * (1.0f / DiamondFade), 0.0f, 1.0f);
+				}
 				upShare[j * n + i] = share;
-				if (std::abs(share - target) > 0.004f) mixed = true;
+				onGround[j * n + i] = ground;
+				if (std::abs(share - target) > 0.004f || (share > 0.004f && ground < 1.0f)) mixed = true;
 			}
 		}
 	}
@@ -5241,10 +5302,19 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 				shade4(other, !isFloorBlock, vOr, vOg, vOb);
 				// each lane by both models in its share (upShare: the floor model's)
 				const __m128 vUp = _mm_loadu_ps(&upShare[j * 4]);
-				const __m128 vOtherShare = isFloorBlock ? _mm_sub_ps(vOne, vUp) : vUp;
-				vCr = _mm_add_ps(vCr, _mm_mul_ps(_mm_sub_ps(vOr, vCr), vOtherShare));
-				vCg = _mm_add_ps(vCg, _mm_mul_ps(_mm_sub_ps(vOg, vCg), vOtherShare));
-				vCb = _mm_add_ps(vCb, _mm_mul_ps(_mm_sub_ps(vOb, vCb), vOtherShare));
+				const __m128 vGround = _mm_loadu_ps(&onGround[j * 4]);
+				// wall + share * (floor - wall), off the diamond only what the floor adds (see groundState)
+				const auto mixChannel = [&](__m128 vPrim, __m128 vOth) HD_INLINE_LAMBDA {
+					const __m128 vFloor = isFloorBlock ? vPrim : vOth;
+					const __m128 vWall = isFloorBlock ? vOth : vPrim;
+					const __m128 vD = _mm_sub_ps(vFloor, vWall);
+					const __m128 vDPos = _mm_max_ps(vD, vZero);
+					const __m128 vDUsed = _mm_add_ps(vDPos, _mm_mul_ps(vGround, _mm_sub_ps(vD, vDPos)));
+					return _mm_add_ps(vWall, _mm_mul_ps(vUp, vDUsed));
+				};
+				vCr = mixChannel(vCr, vOr);
+				vCg = mixChannel(vCg, vOg);
+				vCb = mixChannel(vCb, vOb);
 			}
 			store4ToneMapped(vCr, vCg, vCb, out);
 		}
@@ -5370,17 +5440,20 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 							shadePx(primary, cr, cg, cb);
 						} else {
 							const float up = upShare[j * n + i]; // (the floor model's share)
-							if (up >= 1.0f) {
+							const float ground = onGround[j * n + i];
+							if (up >= 1.0f && ground >= 1.0f) {
 								shadePx(floorModel, cr, cg, cb);
 							} else if (up <= 0.0f) {
 								shadePx(wallModel, cr, cg, cb);
 							} else {
+								// wall + share * (floor - wall), off the diamond only what the floor adds (see groundState)
 								float fr, fg, fb;
 								shadePx(floorModel, fr, fg, fb);
 								shadePx(wallModel, cr, cg, cb);
-								cr += (fr - cr) * up;
-								cg += (fg - cg) * up;
-								cb += (fb - cb) * up;
+								const auto add = [&](float f, float w) { const float d = f - w, dp = std::max(d, 0.0f); return w + up * (dp + ground * (d - dp)); };
+								cr = add(fr, cr);
+								cg = add(fg, cg);
+								cb = add(fb, cb);
 							}
 						}
 					}
@@ -5581,7 +5654,7 @@ void PrepareEdgeTables(int n)
 inline uint32_t EdgeOwnerOf(const HdImage *img, const PixelProvenance *p, uint8_t index)
 {
 	if (img != nullptr) {
-		if (!img->isTile || p->serial == 0) return 0;
+		if ((!img->isTile && !img->levelArt) || p->serial == 0) return 0;
 		const uint32_t draw = ((p->serial << 1) | (p->blend != 0 ? 1U : 0U)) & (EdgeFloorBit - 1);
 		return (draw != 0 ? draw : 2U) | (p->floor != 0 ? EdgeFloorBit : 0U);
 	}
@@ -5624,7 +5697,7 @@ void EdgeBlockRows(const uint32_t *frame, int stride, int w, int h, int y0, int 
 				}
 			}
 			if (b == 0) continue;
-			if ((a != EdgeVoid && (a & EdgeFloorBit) != 0) && (b != EdgeVoid && (b & EdgeFloorBit) != 0)) continue; // floor against floor
+			const bool floorPair = (a != EdgeVoid && (a & EdgeFloorBit) != 0) && (b != EdgeVoid && (b & EdgeFloorBit) != 0);
 			int maskA = 0, maskB = 0;
 			for (int k = 0; k < 9; ++k) {
 				if (nb[k] == a) maskA |= 1 << k;
@@ -5665,7 +5738,9 @@ void EdgeBlockRows(const uint32_t *frame, int stride, int w, int h, int y0, int 
 					}
 				diff = std::abs(lumA - lumB);
 			}
-			if (diff < static_cast<int64_t>(Gate * 1000.0f) * n * n) continue;
+			// (two floor pieces: their diamond borders are texture, kept unless what meets there is a real edge, a parapet's top against
+			// the dark floor beside it: three times the gate)
+			if (diff < static_cast<int64_t>((floorPair ? 3.0f : 1.0f) * Gate * 1000.0f) * n * n) continue;
 			EdgeBlock eb;
 			eb.at = static_cast<uint32_t>(blk - frame);
 			bool changed = false;
@@ -8494,6 +8569,7 @@ void RunSpritePreload(const PreloadJob &job, size_t threads, bool budgeted, cons
 			item.img.world = !item.fx; // (as ImageId has them)
 			item.img.figure = isFigure && !item.fx;
 			item.img.monster = isMonster && !item.fx;
+			item.img.levelArt = !item.fx && LevelArtFile(item.file);
 			item.img.fxDx = item.fxDx;
 			item.img.fxDy = item.fxDy;
 			item.img.lastUse = finishNow;
