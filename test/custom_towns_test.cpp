@@ -2553,6 +2553,17 @@ TEST_F(CustomTownSaves, RisingSunBuildingsAreEnteredThroughTheirDoorsOnly)
 		}
 	}
 	EXPECT_EQ(crossings, 4);
+	// Griswold's forge yard is open air: no square of it opens the smithy's roof, and the quarters behind the forge (its chimney, its roof)
+	// keep their closed piece, so the roof over the forge's side stays drawn while the hero works the yard (12-17: it opened whenever the
+	// hero cut through the yard's wall into 63..64, 59)
+	for (int x = 60; x <= 64; x++) {
+		for (int y = 60; y <= 63; y++)
+			EXPECT_LT(TownInteriorAt({ x, y }), 0) << Point(x, y);
+	}
+	for (int x = 60; x <= 63; x++) {
+		for (int y = 56; y <= 59; y++)
+			EXPECT_TRUE(TownRoofPieceAt({ x, y }).has_value()) << Point(x, y);
+	}
 	// the walls Peter walked through (12-17): the smithy's west wall, its yard wall, its east wall, the clinic's east and south walls
 	for (const auto &[from, to] : { std::pair<Point, Point> { { 59, 58 }, { 60, 58 } }, { { 64, 60 }, { 64, 59 } }, { { 72, 61 }, { 71, 61 } },
 	         { { 70, 63 }, { 70, 62 } }, { { 55, 75 }, { 54, 75 } }, { { 48, 81 }, { 48, 80 } }, { { 50, 72 }, { 50, 73 } }, { { 50, 64 }, { 50, 63 } } })
