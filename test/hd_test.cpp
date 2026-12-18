@@ -2936,8 +2936,8 @@ SDL_Surface *DrawStaircaseBetweenPillars(const std::string &name)
 			pal << c.r << c.g << c.b;
 		std::ofstream index(pack / "hd.txt");
 		index << "scale 2\n";
-		WriteTileArt(pack, "tile/t/7.png", BackArt, 128, 64, index);
-		WriteTileArt(pack, "tile/t/8.png", FrontArt, 128, 64, index);
+		WriteTileArt(pack, "tile/stair/7.png", BackArt, 128, 64, index);
+		WriteTileArt(pack, "tile/stair/8.png", FrontArt, 128, 64, index);
 	}
 	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
 	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
@@ -2948,7 +2948,7 @@ SDL_Surface *DrawStaircaseBetweenPillars(const std::string &name)
 	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
 	SDL_FillRect(pal, nullptr, 0);
 	hd::SetTarget(pal);
-	hd::SetTileset("t");
+	hd::SetTileset("stair"); // (a tileset of its own: pillar art by file name outlives hd::Init)
 	{
 		const Surface out(pal);
 		const FullLight light(pal);

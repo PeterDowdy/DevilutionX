@@ -5488,7 +5488,7 @@ void EdgeBlockRows(const uint32_t *frame, int stride, int w, int h, int y0, int 
 {
 	const int n = EdgeTab.n;
 	constexpr float Gate = 6.0f;   // mean luma (0..255) difference of the two sides below which they count as one surface
-	constexpr float Width = 0.35f; // half the width of the soft edge, as a share of the smoothed owner weight
+	constexpr float Width = 0.15f; // half the width of the soft edge, as a share of the smoothed owner weight (about one HD pixel each side)
 	const uint32_t *own = EdgeOwner.data();
 	const auto ownerAt = [&](int x, int y) -> uint32_t { return (x < 0 || y < 0 || x >= w || y >= h) ? 0 : own[static_cast<size_t>(y) * EdgeOwnerW + x]; };
 	const auto luma = [](uint32_t c) { return 299 * ((c >> 16) & 0xFF) + 587 * ((c >> 8) & 0xFF) + 114 * (c & 0xFF); };
