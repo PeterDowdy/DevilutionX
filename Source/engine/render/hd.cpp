@@ -8353,6 +8353,10 @@ void PreloadTileset(std::string_view name, int rows)
 			PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
 			RecordPaletteRef(item.img.palette, item.img);
 			item.img.world = true;
+			// (as ImageId has them: without, a preloaded pillar is lit by the dynamic lights as a sprite standing on its picture's bottom row,
+			// so neighbouring pillars disagree on where their pixels are and the light steps along their 1997 outlines)
+			item.img.isTile = item.file.rfind("tile/", 0) == 0;
+			item.img.isProp = item.file.rfind("prop/", 0) == 0;
 			item.img.lastUse = finishNow;
 			item.img.untouched = true;
 			Images.push_back(std::move(item.img));
