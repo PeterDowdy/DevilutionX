@@ -101,6 +101,7 @@ struct HdImage {
 	bool hasShadow2 = false;           ///< PNG tEXt "hdextras" contains "shadow2" (baked ground ellipse beneath feet)
 	std::vector<uint8_t> normalRgb;    ///< optional companion normal+roughness map (storedRows*w*3 RGB: R=enc(Nx), G=enc(Ny), B=roughness; 0,0,0 = mask 0)
 	std::vector<uint8_t> laidNormal;   ///< a composed frame's normal map as ComposeLayers laid it (w*h RGBA), until LoadNormalMap keeps it as normalRgb
+	std::vector<uint8_t> normalKinds;  ///< a pillar's: per Scale x Scale block of its normal map, bit 0 a pixel faces up (nz > 0.85), bit 1 one doesn't
 	std::vector<uint8_t> cycle;        ///< optional companion cycle map (storedRows*w: per HD pixel the palette index it cycles as, 0 none; LoadCycleMap)
 	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> artSource;    ///< per original pixel: nearest reference-palette index of the HD art's block (for colour cycling)
@@ -1378,12 +1379,36 @@ void KeepNormalMap(const std::vector<uint8_t> &rgba, HdImage &img)
 }
 
 /**
+ * Notes, per Scale x Scale block of a pillar's normal map, whether its pixels face up (the dynamic lights' floor model) or not (the wall
+ * model), or both (SampleBlockDynamicLit then gives each pixel its own): made once with the map, so a block of one kind costs nothing.
+ */
+void KeepNormalKinds(HdImage &img)
+{
+	img.normalKinds.clear();
+	const int n = Scale;
+	if (n <= 0 || img.w % n != 0 || img.h % n != 0 || img.normalRgb.empty()) return;
+	const int bw = img.w / n;
+	img.normalKinds.assign(static_cast<size_t>(bw) * (img.h / n), 0);
+	for (int r = 0; r < img.storedRows; ++r) {
+		const uint8_t *row = &img.normalRgb[static_cast<size_t>(r) * img.w * 3];
+		uint8_t *kinds = &img.normalKinds[static_cast<size_t>((img.storedTop + r) / n) * bw];
+		for (int x = 0; x < img.w; ++x) {
+			const uint8_t *rn = &row[x * 3];
+			if (rn[0] == 0 && rn[1] == 0) continue;
+			const float nx = rn[0] * (2.0f / 255.0f) - 1.0f, ny = rn[1] * (2.0f / 255.0f) - 1.0f;
+			kinds[x / n] |= (nx * nx + ny * ny < 0.2775f) ? 1 : 2; // (nz > 0.85: nx^2 + ny^2 < 1 - 0.85^2)
+		}
+	}
+}
+
+/**
  * Loads an optional companion normal+roughness PNG from ``normal/<file>`` into compact 3-byte/px ``img.normalRgb``. A composed frame has no
  * file of its own: its normal map is the one ComposeLayers laid from its pieces' (``img.laidNormal``).
  */
 void LoadNormalMap(const std::string &file, HdImage &img)
 {
 	img.normalRgb.clear();
+	img.normalKinds.clear();
 	std::vector<uint8_t> composed;
 	composed.swap(img.laidNormal);
 	if (img.w <= 0 || img.h <= 0 || img.storedRows <= 0) return;
@@ -1400,6 +1425,7 @@ void LoadNormalMap(const std::string &file, HdImage &img)
 	if (!ReadNormalRgba(file, rgba, w, h)) return;
 	if (w == img.w && h == img.h) {
 		KeepNormalMap(rgba, img);
+		if (file.compare(0, 5, "tile/") == 0) KeepNormalKinds(img);
 	} else {
 		LogWarn("HD: ignoring normal map normal/{} ({}x{} does not match albedo {}x{})", file, w, h, img.w, img.h);
 	}
@@ -1609,7 +1635,7 @@ void FinishLoad(const std::string &file, const std::string &palette, bool keepCl
 	LoadNormalMap(file, img);
 	LoadCycleMap(file, img);
 	img.bytes = 0;
-	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgb.size() + img.cycle.size() + img.shadowMask.size());
+	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgb.size() + img.normalKinds.size() + img.cycle.size() + img.shadowMask.size());
 	img.resident = true;
 	++LoadCount;
 }
@@ -1651,6 +1677,7 @@ void InstallPixels(HdImage &dst, HdImage &src)
 	dst.shadowIndex = src.shadowIndex;
 	dst.shadowMask = std::move(src.shadowMask);
 	dst.normalRgb = std::move(src.normalRgb);
+	dst.normalKinds = std::move(src.normalKinds);
 	dst.cycle = std::move(src.cycle);
 	dst.hasRef = src.hasRef;
 	dst.townRef = src.townRef;
@@ -1684,6 +1711,7 @@ void Unload(HdImage &img)
 	std::vector<uint8_t>().swap(img.outlineAlpha);
 	std::vector<uint8_t>().swap(img.outlineReach);
 	std::vector<uint8_t>().swap(img.normalRgb);
+	std::vector<uint8_t>().swap(img.normalKinds);
 	std::vector<uint8_t>().swap(img.cycle);
 	std::vector<uint8_t>().swap(img.shadowMask);
 	img.resident = false;
@@ -4657,6 +4685,13 @@ inline DecodedNormal DecodeNormalFast(uint8_t r, uint8_t g, uint8_t b, const Col
 	return out;
 }
 
+// (the per-block light models and the 4-wide shading below are lambdas for clarity; they must cost what the inline code did)
+#if defined(__GNUC__) || defined(__clang__)
+#define HD_INLINE_LAMBDA __attribute__((always_inline))
+#else
+#define HD_INLINE_LAMBDA
+#endif
+
 bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, int y, SDL_Color c, uint32_t *dst, int outW, const uint32_t *under,
     float floorFactor, int footRow, const SDL_Color *live, OutlineCache *outlineCache)
 {
@@ -4740,7 +4775,8 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 	// The other kind's normal, when the block holds both (a pillar's pixel above its floor diamond, with a normal map)
 	bool mixed = false;
 	DecodedNormal otherNrm = isFloorBlock ? fallbackTile : fallbackFloor;
-	if (img.isTile && p.floor == 0 && inArt && hasNormal) {
+	if (img.isTile && p.floor == 0 && inArt && hasNormal && exactScale && img.normalKinds.size() == static_cast<size_t>(img.loW) * img.loH
+	    && img.normalKinds[static_cast<size_t>(sy) * img.loW + sx] == 3) {
 		for (int j = 0; j < n && !mixed; ++j) {
 			const int v = exactScale ? (sy * n + j) : std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n));
 			const uint8_t *rnRow = RowNormal(img, v);
@@ -4748,10 +4784,11 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			for (int i = 0; i < n; ++i) {
 				const uint8_t *rn = &rnRow[us[i] * 3];
 				if (rn[0] == 0 && rn[1] == 0) continue;
-				const DecodedNormal d = DecodeNormalFast(rn[0], rn[1], rn[2], luts);
-				if ((d.nz > 0.85f) != isFloorBlock) {
+				// (nz > 0.85 is nx^2 + ny^2 < 1 - 0.85^2: no square root for the pixels that agree with the block)
+				const float nx = luts.normalComp[rn[0]], ny = luts.normalComp[rn[1]];
+				if ((nx * nx + ny * ny < 0.2775f) != isFloorBlock) {
 					mixed = true;
-					otherNrm = d;
+					otherNrm = DecodeNormalFast(rn[0], rn[1], rn[2], luts);
 					break;
 				}
 			}
@@ -4783,7 +4820,7 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		int count = 0;
 		bool anyShadow = false;
 	};
-	const auto buildModel = [&](bool floorModel, const DecodedNormal &mn, LightModel &m) {
+	const auto buildModel = [&](bool floorModel, const DecodedNormal &mn, LightModel &m) HD_INLINE_LAMBDA {
 		float footSy = cy1;
 		float pz = 0.0f;
 		if (!floorModel) {
@@ -5078,7 +5115,7 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			const __m128 vUpLanes = _mm_cmpgt_ps(vNz, v085); // (the HD pixels whose normal faces up: the floor model's, in a mixed block)
 			const bool matte = rn[2] >= 216 && rn[5] >= 216 && rn[8] >= 216 && rn[11] >= 216;
 			// the four pixels' linear colour lit by the light model ``m`` (``floorLit``: the floor model, which sprite shadows fall on)
-			const auto shade4 = [&](const LightModel &m, bool floorLit, __m128 &oR, __m128 &oG, __m128 &oB) {
+			const auto shade4 = [&](const LightModel &m, bool floorLit, __m128 &oR, __m128 &oG, __m128 &oB) HD_INLINE_LAMBDA {
 				const __m128 vFloorMask = floorLit ? vAllLanes : (isTileImg ? vUpLanes : vZero);
 				__m128 vDiffR = _mm_set1_ps(m.ambR);
 				__m128 vDiffG = _mm_set1_ps(m.ambG);
