@@ -231,8 +231,8 @@ towns.addInterior(0, {
 towns.addSector(0, { path = "levels\\risingsun\\ruins_nw.dun", x = 16, y = 32 })
 
 local RUINS_NW_BRAZIERS = {
-  { x = 23, y = 41, radius = 5, intensity = 13, ox = -17, oy = -21 }, -- Cathedral Gate West Cresset (on the post, off the walkway)
-  { x = 27, y = 41, radius = 5, intensity = 13, ox = -30, oy = -27 }, -- Cathedral Gate East Cresset (on the post, off the walkway)
+  { x = 23, y = 41, radius = 5, intensity = 13, fire = "cresset", ox = -5, oy = -67 }, -- Cathedral Gate West Cresset (on the post, off the walkway)
+  { x = 27, y = 41, radius = 5, intensity = 13, fire = "cresset", ox = -17, oy = -73 }, -- Cathedral Gate East Cresset (on the post, off the walkway)
   { x = 36, y = 42, radius = 4, intensity = 11 }, -- Cathedral Road Bend Brazier (H6), north verge
   { x = 53, y = 35, radius = 5, intensity = 12 }, -- NE Watch-Gap West Brazier
   { x = 58, y = 35, radius = 5, intensity = 12 }, -- NE Watch-Gap East Brazier
@@ -240,9 +240,14 @@ local RUINS_NW_BRAZIERS = {
   { x = 41, y = 51, radius = 4, intensity = 10 }, -- Inner Transition Corner Brazier (H1)
 }
 
+-- Flames (12-18): their own looping sprites, levels\risingsun\brazier_fire (the tripods' dished bowl) and cresset_fire (the gate
+-- posts' fire baskets), 64 x 96 frames, 24 frames at a frame a tick. The fire bed's centre is the frame's (32, 80): the offset puts
+-- it on the bowl, from the square's bottom-left: a bowl in the middle of its square at rim height 1.2 (x 32, y -63) -> 0, -47; the
+-- cressets hang off the posts at (23.70, 41.84) / (27.30, 41.84), coals at height 1.96. (They used the forge's smithy_fire, whose
+-- frames are only the bits of fire seen through the forge's mouth: a few orange pixels.)
 for _, b in ipairs(RUINS_NW_BRAZIERS) do
   towns.addLight(0, { x = b.x, y = b.y, radius = b.radius, intensity = b.intensity, flicker = "fire", color = { 255, 138, 48 }, exterior = true })
-  towns.addDecoration(0, { x = b.x, y = b.y, sprite = "levels\\risingsun\\smithy_fire", width = 96, delay = 2, offsetX = b.ox or -12, offsetY = b.oy or -2 })
+  towns.addDecoration(0, { x = b.x, y = b.y, sprite = "levels\\risingsun\\" .. (b.fire or "brazier") .. "_fire", width = 64, delay = 1, offsetX = b.ox or 0, offsetY = b.oy or -47 })
 end
 
 -- Walls (12-18). The tavern, the smithy and the clinic draw their walls as thin slabs on the edges of their squares (the squares on

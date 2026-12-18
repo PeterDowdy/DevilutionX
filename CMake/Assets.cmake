@@ -170,6 +170,8 @@ set(devilutionx_assets
   levels/risingsun/pepin_town.dun
   levels/risingsun/ruins_nw.dun
   levels/risingsun/smithy_fire.cl2
+  levels/risingsun/brazier_fire.cl2
+  levels/risingsun/cresset_fire.cl2
   levels/risingsun/smithy_roof.dun
   levels/risingsun/smithy_leanto.dun
   levels/risingsun/smithy_town.dun
