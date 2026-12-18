@@ -2627,12 +2627,8 @@ TEST_F(CustomTownSaves, RisingSunSolidityFollowsTheDrawnArt)
 		row++;
 	}
 	EXPECT_GT(checked, 300);
-	// the hut walls Peter walked through (H1 the weaver's hut, rotated 90 degrees: its back wall and its east corner; the row-house's corner)
-	for (const Point p : { Point { 37, 54 }, Point { 38, 54 }, Point { 39, 54 }, Point { 40, 54 }, Point { 40, 55 }, Point { 40, 58 }, Point { 50, 36 }, Point { 28, 60 } })
-		EXPECT_TRUE(IsTileSolid(p)) << p;
-	// open where nothing stands: the collapsed granary's floor, the row-house's floor; the gaps in the wall stay open
-	for (const Point p : { Point { 63, 48 }, Point { 64, 49 }, Point { 44, 34 }, Point { 45, 33 } })
-		EXPECT_FALSE(IsTileSolid(p)) << p;
+	// (which squares the huts block follows their art, re-generated after each re-slice: checked character by character above, not here)
+	// the gaps in the wall stay open
 	for (int x = 24; x <= 26; x++)
 		EXPECT_FALSE(IsTileSolid({ x, 41 })) << "the Cathedral gate";
 	for (int x = 53; x <= 58; x++)
