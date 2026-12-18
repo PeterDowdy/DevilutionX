@@ -4794,7 +4794,20 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			return k == 255 ? own : k * (1.0f / 250.0f);
 		};
 		const float target = isFloorBlock ? 1.0f : 0.0f;
-		for (int j = 0; j < n; ++j) {
+		// (most blocks: they and the eight round them are all of the block's own kind: nothing to interpolate)
+		const uint8_t pure = isFloorBlock ? 250 : 0;
+		bool allPure = true;
+		for (int dy = -1; dy <= 1 && allPure; ++dy)
+			for (int dx = -1; dx <= 1; ++dx) {
+				const int bx2 = sx + dx, by2 = sy + dy;
+				if (bx2 < 0 || by2 < 0 || bx2 >= img.loW || by2 >= img.loH) continue;
+				const uint8_t k = kinds[static_cast<size_t>(by2) * img.loW + bx2];
+				if (k != pure && k != 255) {
+					allPure = false;
+					break;
+				}
+			}
+		for (int j = 0; j < n && !allPure; ++j) {
 			const float fy = (j + 0.5f) / n - 0.5f; // (from the block's centre, in blocks)
 			const int ny2 = fy < 0 ? sy - 1 : sy + 1;
 			const float wy = std::abs(fy);
