@@ -231,18 +231,18 @@ towns.addInterior(0, {
 towns.addSector(0, { path = "levels\\risingsun\\ruins_nw.dun", x = 16, y = 32 })
 
 local RUINS_NW_BRAZIERS = {
-  { x = 23, y = 42, radius = 5, intensity = 13 }, -- Cathedral Gate West Brazier
-  { x = 27, y = 42, radius = 5, intensity = 13 }, -- Cathedral Gate East Brazier
-  { x = 36, y = 43, radius = 4, intensity = 11 }, -- Cathedral Road Bend Brazier (H6)
+  { x = 23, y = 41, radius = 5, intensity = 13, ox = -17, oy = -21 }, -- Cathedral Gate West Cresset (on the post, off the walkway)
+  { x = 27, y = 41, radius = 5, intensity = 13, ox = -30, oy = -27 }, -- Cathedral Gate East Cresset (on the post, off the walkway)
+  { x = 36, y = 42, radius = 4, intensity = 11 }, -- Cathedral Road Bend Brazier (H6), north verge
   { x = 53, y = 35, radius = 5, intensity = 12 }, -- NE Watch-Gap West Brazier
   { x = 58, y = 35, radius = 5, intensity = 12 }, -- NE Watch-Gap East Brazier
-  { x = 25, y = 63, radius = 4, intensity = 11 }, -- NW Sally-Gap Watch-Post Brazier
+  { x = 26, y = 63, radius = 4, intensity = 11 }, -- NW Sally-Gap Watch-Post Brazier, beside the cart
   { x = 41, y = 51, radius = 4, intensity = 10 }, -- Inner Transition Corner Brazier (H1)
 }
 
 for _, b in ipairs(RUINS_NW_BRAZIERS) do
   towns.addLight(0, { x = b.x, y = b.y, radius = b.radius, intensity = b.intensity, flicker = "fire", color = { 255, 138, 48 }, exterior = true })
-  towns.addDecoration(0, { x = b.x, y = b.y, sprite = "levels\\risingsun\\smithy_fire", width = 96, delay = 2, offsetX = -12, offsetY = -2 })
+  towns.addDecoration(0, { x = b.x, y = b.y, sprite = "levels\\risingsun\\smithy_fire", width = 96, delay = 2, offsetX = b.ox or -12, offsetY = b.oy or -2 })
 end
 
 -- Walls (12-18). The tavern, the smithy and the clinic draw their walls as thin slabs on the edges of their squares (the squares on
@@ -334,11 +334,11 @@ towns.setSolidity(0, { x = 16, y = 32, rows = {
   "                         #   .              ####.  #",
   "                         #                   .      +.",
   " +#####      ++##+#######",
-  " #######   #+######",
+  " #######   ########",
   " #######...## ##++#",
-  " #######   #  #####",
-  " +#+#+#  .       .  #",
-  " ######",
+  " ######       ##### #",
+  " +#+#+#",
+  " ######.         .",
   " ##",
   "  #####                                       #####",
   "  ##..+                                       ##..+",
@@ -357,7 +357,7 @@ towns.setSolidity(0, { x = 16, y = 32, rows = {
   "   #     ####                 .....             .",
   "            #                                   .",
   "          ++                                    +",
-  "         #                                  +........",
+  "          #                                 +........",
   "                                ....",
   "                                      ..",
 } })
