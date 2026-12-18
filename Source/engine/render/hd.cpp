@@ -4716,6 +4716,10 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 	const DecodedNormal fallbackSprite { 0.38f, 0.38f, 0.84f, 0.72f };
 
 	// Precompute smooth per-1x-pixel world position, dLight fog-of-war envelope, and active light vectors once for the entire n x n HD block.
+	// A pillar's pixel lies on the ground under it when its normal faces up (a floor, a table top, a beam's top), else on a wall standing on
+	// the pillar's own square: the two give the light different places in the world. A block whose HD pixels are of both kinds (where a
+	// surface turns, a beam's top against the wall's face) gets both (LightModel), and each HD pixel takes the one its own normal says, so the
+	// light follows the art's edges, not the 1x blocks.
 	const float cx1 = static_cast<float>(x) + 0.5f;
 	const float cy1 = static_cast<float>(y) + 0.5f;
 	DecodedNormal repNrm = p.floor != 0 ? fallbackFloor : (img.isTile ? fallbackTile : fallbackSprite);
@@ -4732,26 +4736,27 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		}
 	}
 	const bool isFloorBlock = p.floor != 0 || (img.isTile && repNrm.nz > 0.85f);
-	float footSy = cy1;
-	float pz = 0.0f;
-	if (!isFloorBlock) {
-		if (img.isTile) {
-			const float wallSlope = 0.5f * std::clamp(repNrm.ny - repNrm.nx, -1.0f, 1.0f);
-			footSy = static_cast<float>(p.top + img.loH - 16) + wallSlope * (cx1 - static_cast<float>(p.left + 32));
-		} else {
-			footSy = static_cast<float>(footRow); // (the draw's own floor point: FootRowOf)
-		}
-		pz = std::max(0.0f, (footSy - cy1) * (1.0f / 32.0f));
-	}
-	const float dxCam = cx1 - dl.camCx;
-	const float dyCam = footSy - dl.camCy;
-	const float tx = dl.camTx + dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
-	const float ty = dl.camTy - dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
 
-	const float dlTx = isFloorBlock ? tx : tx + repNrm.nx * 0.35f;
-	const float dlTy = isFloorBlock ? ty : ty + repNrm.ny * 0.35f;
-	float dLightVal = dl.dungeonLightGrid.empty() ? static_cast<float>(p.light) : SampleDLightBilinear(dl, dlTx, dlTy);
-	if (p.shade == ShadeLevel && p.light == 15 && dLightVal >= 14.5f) dLightVal = 15.0f;
+	// The other kind's normal, when the block holds both (a pillar's pixel above its floor diamond, with a normal map)
+	bool mixed = false;
+	DecodedNormal otherNrm = isFloorBlock ? fallbackTile : fallbackFloor;
+	if (img.isTile && p.floor == 0 && inArt && hasNormal) {
+		for (int j = 0; j < n && !mixed; ++j) {
+			const int v = exactScale ? (sy * n + j) : std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n));
+			const uint8_t *rnRow = RowNormal(img, v);
+			if (rnRow == nullptr) break;
+			for (int i = 0; i < n; ++i) {
+				const uint8_t *rn = &rnRow[us[i] * 3];
+				if (rn[0] == 0 && rn[1] == 0) continue;
+				const DecodedNormal d = DecodeNormalFast(rn[0], rn[1], rn[2], luts);
+				if ((d.nz > 0.85f) != isFloorBlock) {
+					mixed = true;
+					otherNrm = d;
+					break;
+				}
+			}
+		}
+	}
 
 	// A caster's pixels (CastGlowScope): its spell lights them from all sides, even where the dungeon is dark
 	const CastGlow *glow = nullptr;
@@ -4759,18 +4764,6 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		const auto found = Src.drawGlows->find(p.serial);
 		if (found != Src.drawGlows->end()) glow = &found->second;
 	}
-	const bool pitchBlack = dLightVal >= 14.95f && glow == nullptr;
-	if (pitchBlack && !outlined && inArt && !suppressShadow2 && BlockAllOpaque(img, p, x, y, n)) {
-		FillBlock(dst, outW, n, 0xFF000000U);
-		return true;
-	}
-
-	// Use dLight strictly as the dark-edge fog-of-war envelope (dLight >= 11.5..15) so interior lit tiles are not double-darkened.
-	const float fogMask = std::clamp((15.0f - dLightVal) * (1.0f / 3.5f), 0.0f, 1.0f);
-	// (the glow is non-directional: it adds to the ambient, which no normal turns away)
-	const float ambR = (img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->r : 0.0f);
-	const float ambG = (img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->g : 0.0f);
-	const float ambB = (img.figure ? 0.44f : 0.32f) * fogMask + (glow != nullptr ? glow->b : 0.0f);
 
 	constexpr float Vx = 0.6123724f;
 	constexpr float Vy = 0.6123724f;
@@ -4783,10 +4776,46 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		float wr, wg, wb;
 		int shadowLayer;
 	};
-	BlockLight blkLights[MaxBlockLights];
-	int blkCount = 0;
-	bool anyShadow = false;
-	if (!pitchBlack && bin.count > 0) {
+	struct LightModel {
+		float dLightVal = 15.0f;
+		float ambR = 0, ambG = 0, ambB = 0;
+		BlockLight lights[MaxBlockLights];
+		int count = 0;
+		bool anyShadow = false;
+	};
+	const auto buildModel = [&](bool floorModel, const DecodedNormal &mn, LightModel &m) {
+		float footSy = cy1;
+		float pz = 0.0f;
+		if (!floorModel) {
+			if (img.isTile) {
+				const float wallSlope = 0.5f * std::clamp(mn.ny - mn.nx, -1.0f, 1.0f);
+				footSy = static_cast<float>(p.top + img.loH - 16) + wallSlope * (cx1 - static_cast<float>(p.left + 32));
+			} else {
+				footSy = static_cast<float>(footRow); // (the draw's own floor point: FootRowOf)
+			}
+			pz = std::max(0.0f, (footSy - cy1) * (1.0f / 32.0f));
+		}
+		const float dxCam = cx1 - dl.camCx;
+		const float dyCam = footSy - dl.camCy;
+		const float tx = dl.camTx + dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
+		const float ty = dl.camTy - dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
+
+		const float dlTx = floorModel ? tx : tx + mn.nx * 0.35f;
+		const float dlTy = floorModel ? ty : ty + mn.ny * 0.35f;
+		m.dLightVal = dl.dungeonLightGrid.empty() ? static_cast<float>(p.light) : SampleDLightBilinear(dl, dlTx, dlTy);
+		if (p.shade == ShadeLevel && p.light == 15 && m.dLightVal >= 14.5f) m.dLightVal = 15.0f;
+		const bool black = m.dLightVal >= 14.95f && glow == nullptr;
+
+		// Use dLight strictly as the dark-edge fog-of-war envelope (dLight >= 11.5..15) so interior lit tiles are not double-darkened.
+		const float fogMask = std::clamp((15.0f - m.dLightVal) * (1.0f / 3.5f), 0.0f, 1.0f);
+		// (the glow is non-directional: it adds to the ambient, which no normal turns away)
+		m.ambR = (img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->r : 0.0f);
+		m.ambG = (img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->g : 0.0f);
+		m.ambB = (img.figure ? 0.44f : 0.32f) * fogMask + (glow != nullptr ? glow->b : 0.0f);
+
+		m.count = 0;
+		m.anyShadow = false;
+		if (black || bin.count == 0) return;
 		struct CandLight {
 			float score;
 			float dx, dy, dz, d2, weight;
@@ -4794,8 +4823,8 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		};
 		CandLight cands[MaxBlockLights];
 		int candCount = 0;
-		const float visTx = isFloorBlock ? tx : tx + repNrm.nx * 0.45f;
-		const float visTy = isFloorBlock ? ty : ty + repNrm.ny * 0.45f;
+		const float visTx = floorModel ? tx : tx + mn.nx * 0.45f;
+		const float visTy = floorModel ? ty : ty + mn.ny * 0.45f;
 		for (uint8_t k = 0; k < bin.count; ++k) {
 			const uint8_t li = bin.idx[k];
 			const PreparedLight &pl = FrameLights[li];
@@ -4819,14 +4848,14 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 				cands[candCount++] = { score, dx, dy, dz, d2, weight, li };
 			} else {
 				int weakest = 0;
-				for (int m = 1; m < MaxBlockLights; ++m)
-					if (cands[m].score < cands[weakest].score) weakest = m;
+				for (int q = 1; q < MaxBlockLights; ++q)
+					if (cands[q].score < cands[weakest].score) weakest = q;
 				if (score > cands[weakest].score)
 					cands[weakest] = { score, dx, dy, dz, d2, weight, li };
 			}
 		}
 
-		const bool canShadow = isFloorBlock || img.isTile;
+		const bool canShadow = floorModel || img.isTile;
 		const int blkSx0 = x * ShadowScale;
 		const int blkSy0 = y * ShadowScale;
 		const int blkSx1 = blkSx0 + ShadowScale - 1;
@@ -4848,15 +4877,33 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 				const ShadowLayer &sl = ShadowLayers[pl.shadowLayer];
 				if (sl.maxX >= sl.minX && blkSx1 >= sl.minX - 1 && blkSx0 <= sl.maxX + 1 && blkSy1 >= sl.minY - 1 && blkSy0 <= sl.maxY + 1) {
 					sLayer = pl.shadowLayer;
-					anyShadow = true;
+					m.anyShadow = true;
 				}
 			}
-			blkLights[blkCount++] = { lx, ly, lz, hx * invH, hy * invH, hz * invH, L.r * cl.weight, L.g * cl.weight, L.b * cl.weight, sLayer };
+			m.lights[m.count++] = { lx, ly, lz, hx * invH, hy * invH, hz * invH, L.r * cl.weight, L.g * cl.weight, L.b * cl.weight, sLayer };
 		}
+	};
+
+	LightModel primary, other;
+	buildModel(isFloorBlock, repNrm, primary);
+	if (mixed) buildModel(!isFloorBlock, otherNrm, other);
+	const float dLightVal = mixed ? std::min(primary.dLightVal, other.dLightVal) : primary.dLightVal;
+	const bool pitchBlack = dLightVal >= 14.95f && glow == nullptr;
+	if (pitchBlack && !outlined && inArt && !suppressShadow2 && BlockAllOpaque(img, p, x, y, n)) {
+		FillBlock(dst, outW, n, 0xFF000000U);
+		return true;
 	}
+	// the floor model and the wall model, for a pixel whose normal faces up (nz > 0.85) or not
+	const LightModel &floorModel = isFloorBlock ? primary : other;
+	const LightModel &wallModel = isFloorBlock ? other : primary;
+	const float ambR = primary.ambR, ambG = primary.ambG, ambB = primary.ambB;
+	const BlockLight *blkLights = primary.lights;
+	const int blkCount = primary.count;
+	const bool anyShadow = primary.anyShadow || (mixed && other.anyShadow);
+
 
 	// Fast path for images without normal maps OR ambient-only blocks (blkCount == 0): compute irradiance ONCE per 1x PalSurface pixel!
-	const bool flatLit = !hasNormal || blkCount == 0;
+	const bool flatLit = !hasNormal || (blkCount == 0 && !mixed);
 	float flatGainR = ambR, flatGainG = ambG, flatGainB = ambB;
 	float flatAddR = 0.0f, flatAddG = 0.0f, flatAddB = 0.0f;
 	if (!hasNormal && !pitchBlack && blkCount > 0) {
@@ -4916,9 +4963,6 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		const __m128 vOne = _mm_set1_ps(1.0f);
 		const __m128 v022 = _mm_set1_ps(0.22f);
 		const __m128 v4095 = _mm_set1_ps(4095.0f);
-		const __m128 vAmbR = _mm_set1_ps(ambR);
-		const __m128 vAmbG = _mm_set1_ps(ambG);
-		const __m128 vAmbB = _mm_set1_ps(ambB);
 		const __m128 vGainR = _mm_set1_ps(flatGainR);
 		const __m128 vGainG = _mm_set1_ps(flatGainG);
 		const __m128 vGainB = _mm_set1_ps(flatGainB);
@@ -5030,32 +5074,38 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			const int sy2 = anyShadow ? ((y << 1) + (j >> 1)) : 0;
 			const bool rowShadowValid = sx2InBounds && sy2 >= 0 && sy2 < ShadowH;
 			const size_t rowShadowOff = rowShadowValid ? static_cast<size_t>(sy2) * ShadowW + sx2_0 : 0;
-			const __m128 vFloorMask = isFloorBlock ? _mm_cmpeq_ps(vZero, vZero) : (isTileImg ? _mm_cmpgt_ps(vNz, v085) : vZero);
-
-			__m128 vDiffR = vAmbR;
-			__m128 vDiffG = vAmbG;
-			__m128 vDiffB = vAmbB;
-
-			if (rn[2] >= 216 && rn[5] >= 216 && rn[8] >= 216 && rn[11] >= 216) {
-				// Fast matte SSE2 path (stone floors, walls, dirt, wood)
-				for (int k = 0; k < blkCount; ++k) {
-					const BlockLight &bl = blkLights[k];
-					const __m128 vNdotl = _mm_add_ps(_mm_add_ps(_mm_mul_ps(vNx, _mm_set1_ps(bl.lx)), _mm_mul_ps(vNy, _mm_set1_ps(bl.ly))), _mm_mul_ps(vNz, _mm_set1_ps(bl.lz)));
-					__m128 vDiff = _mm_min_ps(vOne, _mm_max_ps(vZero, _mm_mul_ps(_mm_add_ps(vNdotl, vWWrap), vInvWrap)));
-					if (rowShadowValid && bl.shadowLayer >= 0) {
-						const uint8_t *sp = &ShadowLayers[bl.shadowLayer].map[rowShadowOff];
-						const float vs0 = sp[0] * (1.0f / 255.0f);
-						const float vs1 = sp[1] * (1.0f / 255.0f);
-						const __m128 vS = _mm_set_ps(vs1, vs1, vs0, vs0);
-						const __m128 vSprite = _mm_or_ps(_mm_and_ps(vFloorMask, vS), _mm_andnot_ps(vFloorMask, vOne));
-						vDiff = _mm_mul_ps(vDiff, vSprite);
+			const __m128 vAllLanes = _mm_cmpeq_ps(vZero, vZero);
+			const __m128 vUpLanes = _mm_cmpgt_ps(vNz, v085); // (the HD pixels whose normal faces up: the floor model's, in a mixed block)
+			const bool matte = rn[2] >= 216 && rn[5] >= 216 && rn[8] >= 216 && rn[11] >= 216;
+			// the four pixels' linear colour lit by the light model ``m`` (``floorLit``: the floor model, which sprite shadows fall on)
+			const auto shade4 = [&](const LightModel &m, bool floorLit, __m128 &oR, __m128 &oG, __m128 &oB) {
+				const __m128 vFloorMask = floorLit ? vAllLanes : (isTileImg ? vUpLanes : vZero);
+				__m128 vDiffR = _mm_set1_ps(m.ambR);
+				__m128 vDiffG = _mm_set1_ps(m.ambG);
+				__m128 vDiffB = _mm_set1_ps(m.ambB);
+				if (matte) {
+					// Fast matte SSE2 path (stone floors, walls, dirt, wood)
+					for (int k = 0; k < m.count; ++k) {
+						const BlockLight &bl = m.lights[k];
+						const __m128 vNdotl = _mm_add_ps(_mm_add_ps(_mm_mul_ps(vNx, _mm_set1_ps(bl.lx)), _mm_mul_ps(vNy, _mm_set1_ps(bl.ly))), _mm_mul_ps(vNz, _mm_set1_ps(bl.lz)));
+						__m128 vDiff = _mm_min_ps(vOne, _mm_max_ps(vZero, _mm_mul_ps(_mm_add_ps(vNdotl, vWWrap), vInvWrap)));
+						if (rowShadowValid && bl.shadowLayer >= 0) {
+							const uint8_t *sp = &ShadowLayers[bl.shadowLayer].map[rowShadowOff];
+							const float vs0 = sp[0] * (1.0f / 255.0f);
+							const float vs1 = sp[1] * (1.0f / 255.0f);
+							const __m128 vS = _mm_set_ps(vs1, vs1, vs0, vs0);
+							const __m128 vSprite = _mm_or_ps(_mm_and_ps(vFloorMask, vS), _mm_andnot_ps(vFloorMask, vOne));
+							vDiff = _mm_mul_ps(vDiff, vSprite);
+						}
+						vDiffR = _mm_add_ps(vDiffR, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wr)));
+						vDiffG = _mm_add_ps(vDiffG, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wg)));
+						vDiffB = _mm_add_ps(vDiffB, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wb)));
 					}
-					vDiffR = _mm_add_ps(vDiffR, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wr)));
-					vDiffG = _mm_add_ps(vDiffG, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wg)));
-					vDiffB = _mm_add_ps(vDiffB, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wb)));
+					oR = _mm_mul_ps(vAr, vDiffR);
+					oG = _mm_mul_ps(vAg, vDiffG);
+					oB = _mm_mul_ps(vAb, vDiffB);
+					return;
 				}
-				store4ToneMapped(_mm_mul_ps(vAr, vDiffR), _mm_mul_ps(vAg, vDiffG), _mm_mul_ps(vAb, vDiffB), out);
-			} else {
 				// Full SSE2 diffuse + specular path (metal armor, weapons, glossy surfaces)
 				const __m128 vSpecPow = _mm_set_ps(re3.specPow, re2.specPow, re1.specPow, re0.specPow);
 				const __m128 vKSpec = _mm_set_ps(re3.kSpec, re2.kSpec, re1.kSpec, re0.kSpec);
@@ -5064,8 +5114,8 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 				__m128 vSpecR = vZero;
 				__m128 vSpecG = vZero;
 				__m128 vSpecB = vZero;
-				for (int k = 0; k < blkCount; ++k) {
-					const BlockLight &bl = blkLights[k];
+				for (int k = 0; k < m.count; ++k) {
+					const BlockLight &bl = m.lights[k];
 					const __m128 vNdotl = _mm_add_ps(_mm_add_ps(_mm_mul_ps(vNx, _mm_set1_ps(bl.lx)), _mm_mul_ps(vNy, _mm_set1_ps(bl.ly))), _mm_mul_ps(vNz, _mm_set1_ps(bl.lz)));
 					__m128 vSprite = vOne;
 					if (rowShadowValid && bl.shadowLayer >= 0) {
@@ -5095,12 +5145,22 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 						vSpecB = _mm_add_ps(vSpecB, _mm_mul_ps(vSpec, vWb));
 					}
 				}
-				store4ToneMapped(
-				    _mm_add_ps(_mm_mul_ps(vAr, _mm_add_ps(vDiffR, _mm_mul_ps(vMetal, vSpecR))), _mm_mul_ps(vDiel, vSpecR)),
-				    _mm_add_ps(_mm_mul_ps(vAg, _mm_add_ps(vDiffG, _mm_mul_ps(vMetal, vSpecG))), _mm_mul_ps(vDiel, vSpecG)),
-				    _mm_add_ps(_mm_mul_ps(vAb, _mm_add_ps(vDiffB, _mm_mul_ps(vMetal, vSpecB))), _mm_mul_ps(vDiel, vSpecB)),
-				    out);
+				oR = _mm_add_ps(_mm_mul_ps(vAr, _mm_add_ps(vDiffR, _mm_mul_ps(vMetal, vSpecR))), _mm_mul_ps(vDiel, vSpecR));
+				oG = _mm_add_ps(_mm_mul_ps(vAg, _mm_add_ps(vDiffG, _mm_mul_ps(vMetal, vSpecG))), _mm_mul_ps(vDiel, vSpecG));
+				oB = _mm_add_ps(_mm_mul_ps(vAb, _mm_add_ps(vDiffB, _mm_mul_ps(vMetal, vSpecB))), _mm_mul_ps(vDiel, vSpecB));
+			};
+			__m128 vCr, vCg, vCb;
+			shade4(primary, isFloorBlock, vCr, vCg, vCb);
+			if (mixed) {
+				__m128 vOr, vOg, vOb;
+				shade4(other, !isFloorBlock, vOr, vOg, vOb);
+				// each lane takes the model its own normal says (up: the floor model)
+				const __m128 vTakeOther = isFloorBlock ? _mm_andnot_ps(vUpLanes, vAllLanes) : vUpLanes;
+				vCr = _mm_or_ps(_mm_and_ps(vTakeOther, vOr), _mm_andnot_ps(vTakeOther, vCr));
+				vCg = _mm_or_ps(_mm_and_ps(vTakeOther, vOg), _mm_andnot_ps(vTakeOther, vCg));
+				vCb = _mm_or_ps(_mm_and_ps(vTakeOther, vOb), _mm_andnot_ps(vTakeOther, vCb));
 			}
+			store4ToneMapped(vCr, vCg, vCb, out);
 		}
 		if (handledAll) return true;
 	}
@@ -5168,13 +5228,15 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 						const bool pxShadowValid = s2Valid && sx2 >= 0 && sx2 < ShadowW;
 						const size_t pxShadowIdx = pxShadowValid ? sy2Row + sx2 : 0;
 
-						float diffR = ambR;
-						float diffG = ambG;
-						float diffB = ambB;
+						// the light model this pixel's own normal says (a mixed block: up is the floor model)
+						const LightModel &lm = !mixed ? primary : (nrm.nz > 0.85f ? floorModel : wallModel);
+						float diffR = lm.ambR;
+						float diffG = lm.ambG;
+						float diffB = lm.ambB;
 						if (re.kSpec <= 0.02f) {
 							// Fast matte path (most stone floors, walls, dirt, wood): skip specular entirely
-							for (int k = 0; k < blkCount; ++k) {
-								const BlockLight &bl = blkLights[k];
+							for (int k = 0; k < lm.count; ++k) {
+								const BlockLight &bl = lm.lights[k];
 								float vSprite = 1.0f;
 								if (pxShadowValid && bl.shadowLayer >= 0)
 									vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
@@ -5191,8 +5253,8 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 							float specR = 0.0f;
 							float specG = 0.0f;
 							float specB = 0.0f;
-							for (int k = 0; k < blkCount; ++k) {
-								const BlockLight &bl = blkLights[k];
+							for (int k = 0; k < lm.count; ++k) {
+								const BlockLight &bl = lm.lights[k];
 								float vSprite = 1.0f;
 								if (pxShadowValid && bl.shadowLayer >= 0)
 									vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
