@@ -1795,6 +1795,90 @@ assert(ok)
 	BuiltInTownAdditions = true;
 }
 
+TEST_F(CustomTowns, ShelfSlotsHoldOneItemEachAtTheirPlaceAndDrawWithTheirSquare)
+{
+	BuiltInTownAdditions = false;
+	LuaInitialize();
+	GetTownRegistry().ResetModTowns();
+	InitializeTristram();
+
+	{
+		sol::environment sandbox = CreateLuaSandbox();
+		const char *script = R"(
+local towns = require("devilutionx.towns")
+local ok = towns.addInterior(0, {
+  name = "Griswold's Smithy",
+  squares = { { x0 = 64, y0 = 55, x1 = 72, y1 = 63 } },
+  shelves = {
+    { category = "armor", offsetY = 0, draw = "front", sprites = "sprite/shelf/armorstand",
+      slots = { { 66.00, 56.62 }, { 68.00, 56.62 } } },
+    { category = "axe", offsetY = 0, draw = "square", sprites = "sprite/shelf/pegrack", slots = { { 66.50, 58.55 } } },
+    { category = "premium", squares = { { 71, 57 } }, offsetY = -30 },
+  },
+})
+assert(ok)
+)";
+		ASSERT_TRUE(GetLuaState().safe_script(script, sandbox).valid());
+	}
+	InitializeTristram();
+
+	const TownConfig &tristram = GetTownRegistry().GetTown(TristramTownId);
+	ASSERT_EQ(tristram.interiors.size(), 1U);
+	const TownInterior &interior = tristram.interiors[0];
+	ASSERT_EQ(interior.shelves.size(), 3U);
+	const TownShelf &stands = interior.shelves[0];
+	ASSERT_EQ(stands.slots.size(), 2U);
+	EXPECT_EQ(stands.draw, ShelfDraw::Front);
+	EXPECT_EQ(stands.sprites, "sprite/shelf/armorstand");
+	ASSERT_EQ(stands.squares.size(), 2U) << "the slots' squares";
+	// 66.00, 56.62 = square 66, 56, half a square left and 0.12 down of its centre: (32 (-0.5 - 0.12), 16 (-0.5 + 0.12)) px
+	EXPECT_EQ(stands.slots[0].square, Point(66, 56));
+	EXPECT_EQ(stands.slots[0].offsetX, -20);
+	EXPECT_EQ(stands.slots[0].offsetY, -6);
+	EXPECT_EQ(interior.shelves[1].draw, ShelfDraw::Square);
+	EXPECT_EQ(interior.shelves[2].draw, ShelfDraw::Over);
+	EXPECT_TRUE(interior.shelves[2].slots.empty());
+
+	InitStores();
+	SmithItems.push_back(MakeTestShelfItem(ItemType::LightArmor, ICLASS_ARMOR, "Quilted Armor", 200, 0, 0, 7));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::MediumArmor, ICLASS_ARMOR, "Chain Mail", 1250, 0, 0, 20));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::HeavyArmor, ICLASS_ARMOR, "Plate Mail", 4600, 0, 0, 45));
+	SmithItems.push_back(MakeTestShelfItem(ItemType::Axe, ICLASS_WEAPON, "Axe", 450, 4, 12));
+	const std::vector<ShelfDisplayItem> placed = BuildShelfDisplayItems(interior);
+	ASSERT_EQ(placed.size(), 4U) << "no item dropped";
+	int onStands = 0;
+	for (const ShelfDisplayItem &entry : placed) {
+		if (entry.sprites == "sprite/shelf/armorstand") {
+			onStands++;
+			EXPECT_EQ(entry.category, ShelfCategory::Armor);
+			EXPECT_EQ(entry.draw, ShelfDraw::Front);
+			EXPECT_EQ(entry.drawTile, (entry.tile + Displacement { 0, 1 })) << "drawn with the square in front of the stand";
+			EXPECT_EQ(entry.sprites, "sprite/shelf/armorstand");
+		}
+		if (entry.category == ShelfCategory::Axe && entry.itemIndex == 3) {
+			EXPECT_EQ(entry.tile, Point(66, 58));
+			EXPECT_EQ(entry.drawTile, entry.tile);
+			EXPECT_EQ(entry.offsetX, -2) << "66.50, 58.55: 0.05 below the centre = (32 (-0.05), 16 (0.05)) px";
+			EXPECT_EQ(entry.offsetY, 1);
+		}
+	}
+	EXPECT_EQ(onStands, 2) << "two stands hold two armours";
+	const auto extra = std::find_if(placed.begin(), placed.end(), [](const ShelfDisplayItem &e) {
+		return e.category == ShelfCategory::Armor && e.sprites != "sprite/shelf/armorstand";
+	});
+	ASSERT_NE(extra, placed.end());
+	EXPECT_EQ(extra->tile, Point(71, 57)) << "the third goes on the counter (a row without slots), not on the axe rack";
+	EXPECT_EQ(extra->draw, ShelfDraw::Over);
+	EXPECT_EQ(placed[0].tile, Point(66, 56)) << "first slot first";
+	EXPECT_EQ(placed[1].tile, Point(68, 56));
+	InitStores();
+
+	GetTownRegistry().ResetModTowns();
+	InitializeTristram();
+	LuaShutdown();
+	BuiltInTownAdditions = true;
+}
+
 TEST(LiveItemShelfShop, MapsAllClassesAndKeepsAll26ItemsWithZeroDrops)
 {
 	InitStores();

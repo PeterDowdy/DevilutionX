@@ -1,6 +1,7 @@
 #include "lua/modules/towns.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <string>
@@ -777,9 +778,40 @@ std::optional<TownShelf> ParseTownShelf(const sol::table &t)
 			shelf.squares.push_back({ *x, *y });
 		}
 	}
+	// slots = { { x, y }, ... }: fixed places on the furniture in map squares with fractions (65.5, 56.5 = the middle of square 65, 56)
+	if (sol::optional<sol::table> slots = t["slots"]) {
+		for (const auto &kv : *slots) {
+			const sol::table p = kv.second.as<sol::table>();
+			sol::optional<double> x = p["x"];
+			sol::optional<double> y = p["y"];
+			if (!x || !y) {
+				x = p[1];
+				y = p[2];
+			}
+			const Point square { static_cast<int>(std::floor(x.value_or(-1.0))), static_cast<int>(std::floor(y.value_or(-1.0))) };
+			if (!x || !y || !InDungeonBounds(square)) {
+				LogError("towns.addInterior: shelves[].slots has a place that is not x, y on the map");
+				return std::nullopt;
+			}
+			const double fu = *x - square.x - 0.5;
+			const double fv = *y - square.y - 0.5;
+			shelf.slots.push_back({ square, static_cast<int16_t>(std::lround(32.0 * (fu - fv))), static_cast<int16_t>(std::lround(16.0 * (fu + fv))) });
+			if (std::find(shelf.squares.begin(), shelf.squares.end(), square) == shelf.squares.end())
+				shelf.squares.push_back(square);
+		}
+	}
 	if (shelf.squares.empty()) {
 		LogError("towns.addInterior: shelves[] '{}' has no squares", *catStr);
 		return std::nullopt;
+	}
+	shelf.sprites = t["sprites"].get_or<std::string>("");
+	const std::string drawStr = t["draw"].get_or<std::string>("over");
+	if (drawStr == "square") {
+		shelf.draw = ShelfDraw::Square;
+	} else if (drawStr == "front") {
+		shelf.draw = ShelfDraw::Front;
+	} else if (drawStr != "over") {
+		LogError("towns.addInterior: unknown shelves[].draw '{}' (expected over, square or front)", drawStr);
 	}
 	return shelf;
 }

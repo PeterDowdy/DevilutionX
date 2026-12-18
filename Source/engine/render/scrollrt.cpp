@@ -1019,6 +1019,68 @@ struct QueuedLedgerDraw {
 };
 std::vector<QueuedLedgerDraw> QueuedLedgerDraws;
 
+/** Draws one live shop item at its place (TownShelf: its own picture folder, else the shared one, else its 1997 drop sprite) and records
+ * where it went for hovering and clicking. */
+void DrawShelfEntry(const Surface &out, const QueuedShelfDraw &q)
+{
+	const ShelfDisplayItem &entry = q.entry;
+	const Item *item = GetShelfItem(entry.vendor, entry.itemIndex);
+	if (item == nullptr)
+		return;
+
+	const Point anchor { q.targetBufferPosition.x + 32 + entry.offsetX, q.targetBufferPosition.y - 16 + entry.offsetY };
+	const bool isHovered = IsShelfItemHovered(entry.vendor, entry.itemIndex);
+	const uint8_t outlineColor = isHovered ? GetOutlineColor(*item, false) : 0;
+
+	Rectangle dest {};
+	bool drawn = false;
+	if (hd::Enabled()) {
+		char shelfPath[80];
+		shelfPath[0] = '\0';
+		if (item->_itype == ItemType::Sword && entry.category == ShelfCategory::Premium) {
+			std::snprintf(shelfPath, sizeof(shelfPath), "sprite/shelf/c%03d_table.png", item->_iCurs);
+			if (!hd::HasPackImage(shelfPath))
+				shelfPath[0] = '\0';
+		}
+		if (shelfPath[0] == '\0' && !entry.sprites.empty()) {
+			std::snprintf(shelfPath, sizeof(shelfPath), "%.*s/c%03d.png", static_cast<int>(std::min<size_t>(entry.sprites.size(), 60)), entry.sprites.data(), item->_iCurs);
+			if (!hd::HasPackImage(shelfPath))
+				shelfPath[0] = '\0';
+		}
+		if (shelfPath[0] == '\0')
+			std::snprintf(shelfPath, sizeof(shelfPath), "sprite/shelf/c%03d.png", item->_iCurs);
+		drawn = hd::DrawShelfSprite(out, shelfPath, anchor, q.lightTableIndex,
+		    LightTables[0].data(), NumLightingLevels, isHovered, outlineColor, dest);
+	}
+
+	if (!drawn) {
+		const std::optional<ClxSprite> dropSprite = GetItemRestingDropSprite(*item);
+		if (!dropSprite.has_value())
+			return;
+		const Point drawPos { anchor.x - dropSprite->width() / 2, anchor.y };
+		const int hitW = std::min<int>(dropSprite->width(), 36);
+		const int hitH = std::min<int>(dropSprite->height(), 32);
+		dest = Rectangle { { anchor.x - hitW / 2, anchor.y - hitH + 1 }, { hitW, hitH } };
+
+		const hd::ItemGraphic itemGraphic = HdItemGraphic(*item, true);
+		const hd::OutlineScope hdOutline(out, *dropSprite, isHovered, outlineColor, /*skipShadow=*/true);
+		if (isHovered && !hdOutline.active()) {
+			ClxDrawOutlineSkipColorZero(out, outlineColor, drawPos, *dropSprite);
+		}
+		ClxDrawLight(out, drawPos, *dropSprite, q.lightTableIndex);
+	}
+
+	Rectangle screenBounds = dest;
+	if (ZoomView) {
+		const int viewportOffsetX = (CanPanelsCoverView() && IsLeftPanelOpen()) ? SidePanelSize.width : 0;
+		screenBounds = {
+			{ viewportOffsetX + dest.position.x * 2, dest.position.y * 2 },
+			{ dest.size.width * 2, dest.size.height * 2 },
+		};
+	}
+	RecordRenderedShelfItem(screenBounds, entry.isPremium, entry.itemIndex, entry.category, entry.vendor);
+}
+
 void DrawTownShelfItems(const Surface &out)
 {
 	// Draw interactive hanging wall ledgers first (mounted on walls behind shelf stands)
@@ -1055,59 +1117,8 @@ void DrawTownShelfItems(const Surface &out)
 		const int by = b.targetBufferPosition.y - 16 + b.entry.offsetY;
 		return ay < by;
 	});
-	for (const QueuedShelfDraw &q : QueuedShelfDraws) {
-		const ShelfDisplayItem &entry = q.entry;
-		const Item *item = GetShelfItem(entry.vendor, entry.itemIndex);
-		if (item == nullptr)
-			continue;
-
-		const Point anchor { q.targetBufferPosition.x + 32 + entry.offsetX, q.targetBufferPosition.y - 16 + entry.offsetY };
-		const bool isHovered = IsShelfItemHovered(entry.vendor, entry.itemIndex);
-		const uint8_t outlineColor = isHovered ? GetOutlineColor(*item, false) : 0;
-
-		Rectangle dest {};
-		bool drawn = false;
-		if (hd::Enabled()) {
-			char shelfPath[80];
-			shelfPath[0] = '\0';
-			if (item->_itype == ItemType::Sword && entry.category == ShelfCategory::Premium) {
-				std::snprintf(shelfPath, sizeof(shelfPath), "sprite/shelf/c%03d_table.png", item->_iCurs);
-				if (!hd::HasPackImage(shelfPath))
-					shelfPath[0] = '\0';
-			}
-			if (shelfPath[0] == '\0')
-				std::snprintf(shelfPath, sizeof(shelfPath), "sprite/shelf/c%03d.png", item->_iCurs);
-			drawn = hd::DrawShelfSprite(out, shelfPath, anchor, q.lightTableIndex,
-			    LightTables[0].data(), NumLightingLevels, isHovered, outlineColor, dest);
-		}
-
-		if (!drawn) {
-			const std::optional<ClxSprite> dropSprite = GetItemRestingDropSprite(*item);
-			if (!dropSprite.has_value())
-				continue;
-			const Point drawPos { anchor.x - dropSprite->width() / 2, anchor.y };
-			const int hitW = std::min<int>(dropSprite->width(), 36);
-			const int hitH = std::min<int>(dropSprite->height(), 32);
-			dest = Rectangle { { anchor.x - hitW / 2, anchor.y - hitH + 1 }, { hitW, hitH } };
-
-			const hd::ItemGraphic itemGraphic = HdItemGraphic(*item, true);
-			const hd::OutlineScope hdOutline(out, *dropSprite, isHovered, outlineColor, /*skipShadow=*/true);
-			if (isHovered && !hdOutline.active()) {
-				ClxDrawOutlineSkipColorZero(out, outlineColor, drawPos, *dropSprite);
-			}
-			ClxDrawLight(out, drawPos, *dropSprite, q.lightTableIndex);
-		}
-
-		Rectangle screenBounds = dest;
-		if (ZoomView) {
-			const int viewportOffsetX = (CanPanelsCoverView() && IsLeftPanelOpen()) ? SidePanelSize.width : 0;
-			screenBounds = {
-				{ viewportOffsetX + dest.position.x * 2, dest.position.y * 2 },
-				{ dest.size.width * 2, dest.size.height * 2 },
-			};
-		}
-		RecordRenderedShelfItem(screenBounds, entry.isPremium, entry.itemIndex, entry.category, entry.vendor);
-	}
+	for (const QueuedShelfDraw &q : QueuedShelfDraws)
+		DrawShelfEntry(out, q);
 	QueuedShelfDraws.clear();
 }
 
@@ -1129,11 +1140,27 @@ void DrawDungeonContent(const Surface &out, const Lightmap &lightmap, Point tile
 				ClxDraw(out, position, sprite);
 		}
 
-		// Queue live shop shelf items and interactive wall ledgers anchored to this tile
+		// Live shop shelf items: those over the whole view are queued (DrawTownShelfItems); those drawn with this square (a rack's, or the
+		// square in front of a stand against the back wall: TownShelf::draw) go here, back to front, before what stands on the square.
+		static std::vector<QueuedShelfDraw> hereDraws;
+		hereDraws.clear();
 		for (const ShelfDisplayItem &entry : GetFrameShelfItems()) {
-			if (entry.tile != tilePosition)
+			if (entry.draw == ShelfDraw::Over) {
+				if (entry.tile == tilePosition)
+					QueuedShelfDraws.push_back({ entry, targetBufferPosition, lightTableIndex });
 				continue;
-			QueuedShelfDraws.push_back({ entry, targetBufferPosition, lightTableIndex });
+			}
+			if (entry.drawTile != tilePosition)
+				continue;
+			const Displacement d = entry.tile - entry.drawTile; // (where its own square is drawn)
+			hereDraws.push_back({ entry, targetBufferPosition + Displacement { 32 * (d.deltaX - d.deltaY), 16 * (d.deltaX + d.deltaY) }, lightTableIndex });
+		}
+		if (!hereDraws.empty()) {
+			std::stable_sort(hereDraws.begin(), hereDraws.end(), [](const QueuedShelfDraw &a, const QueuedShelfDraw &b) {
+				return a.targetBufferPosition.y + a.entry.offsetY < b.targetBufferPosition.y + b.entry.offsetY;
+			});
+			for (const QueuedShelfDraw &q : hereDraws)
+				DrawShelfEntry(out, q);
 		}
 		for (const TownLedger &ledger : GetFrameTownLedgers()) {
 			if (ledger.square != tilePosition)

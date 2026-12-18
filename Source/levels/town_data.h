@@ -282,6 +282,27 @@ constexpr bool IsHealerShelfCategory(ShelfCategory category)
 }
 
 /**
+ * @brief A fixed place on a shelf's furniture (one armour stand, one slot of a sword rack): its square and where on it, in screen pixels from
+ * the square's centre (TownShelf::offsetY added). Items fill a shelf's slots in order, one item each.
+ */
+struct TownShelfSlot {
+	Point square;
+	int16_t offsetX = 0;
+	int16_t offsetY = 0;
+};
+
+/** @brief When a shelf's items are drawn (TownShelf::draw). */
+enum class ShelfDraw : uint8_t {
+	/** After the whole view (over everything but the roofs): items lying on tables and counters. */
+	Over,
+	/** With their square, in the game's back-to-front order, before what stands on it: what stands on its own in the room (a rack). */
+	Square,
+	/** With the square in front (+y) of theirs, before what stands there: tall things against a wall at the back (the later wall pieces
+	 * stay behind them, a hero in front stays in front). */
+	Front,
+};
+
+/**
  * @brief A row of display shelf squares inside a town interior (Griswold's showroom):
  * live items from SmithItems (by class) or PremiumItems are drawn on these squares,
  * hoverable for name/stats/price, and clickable to purchase with confirmation.
@@ -292,6 +313,12 @@ struct TownShelf {
 	int16_t offsetY = -10;
 	/** @brief Scales the per-square slot offsets (< 1 packs a row's items closer to the square centre, e.g. onto a narrow table top). */
 	float spread = 1.F;
+	/** Fixed places on the furniture (Lua ``slots``): when there are any, the shelf holds one item per slot, each at its slot. */
+	std::vector<TownShelfSlot> slots;
+	/** Pack folder of the shelf's own item pictures (Lua ``sprites``): "<sprites>/c<curs>.png" when the pack has it, else the shared
+	 * "sprite/shelf/c<curs>.png" (an item that overflowed from another row). */
+	std::string sprites;
+	ShelfDraw draw = ShelfDraw::Over;
 };
 
 /**

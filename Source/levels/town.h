@@ -207,6 +207,11 @@ struct ShelfDisplayItem {
 	int itemIndex = -1;
 	ShelfCategory category = ShelfCategory::Sword;
 	ShelfVendor vendor = ShelfVendor::Smith;
+	/** When it is drawn (TownShelf::draw), and with which square (``drawTile``) when not over the whole view. */
+	ShelfDraw draw = ShelfDraw::Over;
+	Point drawTile;
+	/** The shelf's own picture folder (TownShelf::sprites; empty: the shared one). Points into the interior's shelf. */
+	std::string_view sprites;
 };
 
 /** @brief Screen-space hit record for a rendered shelf item. */

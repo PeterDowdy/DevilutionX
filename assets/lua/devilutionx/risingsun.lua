@@ -110,7 +110,7 @@ towns.addEntry(0, { type = "townswitch", fromTown = 1, x = 53, y = 64 })
 towns.addEntry(0, { type = "townswitch", fromTown = 2, x = 53, y = 64 })
 
 -- Griswold's Smithy: open-air Forge Yard on the southwest, Personal Quarters behind the stone chimney, and the Armory Showroom
--- displaying live SmithItems and PremiumItems across 8 shelf rows.
+-- displaying live SmithItems on armour stands and weapon racks, and PremiumItems on the velvet counter.
 towns.addSector(0, { path = "levels\\risingsun\\smithy_town.dun", x = 56, y = 56 })
 
 towns.addInterior(0, {
@@ -134,14 +134,23 @@ towns.addInterior(0, {
   decorations = {
     { x = 62, y = 60, sprite = "levels\\risingsun\\smithy_fire", width = 96, delay = 2, offsetX = -32, offsetY = 0 },
   },
+  -- The showroom's furniture (12-18): armour stands and racks the items hang on (slots = map places, fractions of squares; pictures
+  -- sprite/shelf/<rack>/c<curs>.png drawn with the rack's square, or the square in front of a stand against the north wall).
   shelves = {
-    { category = "armor",   squares = { { 65, 56 }, { 66, 56 }, { 67, 56 }, { 68, 56 } }, offsetY = -18 },
-    { category = "sword",   squares = { { 69, 56 }, { 70, 56 } }, offsetY = -31 },
-    { category = "axe",     squares = { { 66, 58 } }, offsetY = -28 },
-    { category = "mace",    squares = { { 68, 58 } }, offsetY = -28 },
-    { category = "bow",     squares = { { 66, 60 } }, offsetY = -28 },
-    { category = "shield",  squares = { { 68, 60 } }, offsetY = -28 },
-    { category = "helm",    squares = { { 68, 62 }, { 69, 62 } }, offsetY = -26 },
+    { category = "armor", offsetY = 0, draw = "front", sprites = "sprite/shelf/armorstand",
+      slots = { { 66.00, 56.62 }, { 68.00, 56.62 }, { 66.67, 56.62 }, { 67.33, 56.62 }, { 65.33, 56.62 }, { 68.67, 56.62 } } },
+    { category = "sword", offsetY = 0, draw = "front", sprites = "sprite/shelf/swordrack",
+      slots = { { 69.58, 56.40 }, { 70.42, 56.40 }, { 69.86, 56.40 }, { 70.14, 56.40 }, { 69.30, 56.40 }, { 70.70, 56.40 } } },
+    { category = "axe", offsetY = 0, draw = "square", sprites = "sprite/shelf/pegrack",
+      slots = { { 66.50, 58.55 }, { 66.28, 58.55 }, { 66.72, 58.55 } } },
+    { category = "mace", offsetY = 0, draw = "square", sprites = "sprite/shelf/pegrack",
+      slots = { { 68.50, 58.55 }, { 68.28, 58.55 }, { 68.72, 58.55 } } },
+    { category = "bow", offsetY = 0, draw = "square", sprites = "sprite/shelf/bowrack",
+      slots = { { 66.41, 60.47 }, { 66.59, 60.47 }, { 66.23, 60.47 }, { 66.77, 60.47 } } },
+    { category = "shield", offsetY = 0, draw = "square", sprites = "sprite/shelf/shieldrack",
+      slots = { { 68.22, 60.47 }, { 68.78, 60.47 }, { 68.50, 60.47 } } },
+    { category = "helm", offsetY = 0, draw = "square", sprites = "sprite/shelf/helmbench",
+      slots = { { 68.28, 62.40 }, { 69.28, 62.40 }, { 68.72, 62.40 }, { 69.72, 62.40 } } },
     { category = "premium", squares = { { 71, 57 }, { 71, 58 }, { 71, 59 }, { 71, 60 } }, offsetY = -30 },
   },
   ledgers = {

@@ -1308,7 +1308,8 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 		std::vector<AssignedEntry> overflowPremium;
 
 		const auto rowCapacity = [&](size_t r) -> size_t {
-			return interior.shelves[r].squares.size() * TargetSlotsPerSquare;
+			const TownShelf &shelf = interior.shelves[r];
+			return shelf.slots.empty() ? shelf.squares.size() * TargetSlotsPerSquare : shelf.slots.size();
 		};
 
 		const auto findLeastLoadedRow = [&](bool wantPremium, bool requireSpare) -> std::optional<size_t> {
@@ -1323,7 +1324,9 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 					continue;
 				if (requireSpare && rowItems[r].size() >= rowCapacity(r))
 					continue;
-				const double load = static_cast<double>(rowItems[r].size()) / static_cast<double>(shelf.squares.size());
+				// (items per square for rows that spread over squares; a row with slots counts its slots as squares of one)
+				const size_t places = shelf.slots.empty() ? shelf.squares.size() : (shelf.slots.size() + TargetSlotsPerSquare - 1) / TargetSlotsPerSquare;
+				const double load = static_cast<double>(rowItems[r].size()) / static_cast<double>(std::max<size_t>(places, 1));
 				if (!best.has_value() || load < bestLoad) {
 					best = r;
 					bestLoad = load;
@@ -1377,8 +1380,36 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 		}
 
 		// 3. Overflow any excess basic items onto spare slots of other basic rows (or least-loaded row) so zero items are dropped.
+		// An item whose own row is furniture (slots: stands, racks) and full goes where it still looks displayed, not on a rack made for
+		// other things: a row of the same furniture with room (axes <-> maces on the peg racks), else a table or counter (a row without
+		// slots: its own stand picture), before the old least-loaded rule.
+		const auto overflowFor = [&](const AssignedEntry &entry) -> std::optional<size_t> {
+			const TownShelf *own = nullptr;
+			for (const TownShelf &shelf : interior.shelves) {
+				if (shelf.category == entry.category && !shelf.squares.empty())
+					own = &shelf;
+			}
+			if (own == nullptr || own->slots.empty())
+				return std::nullopt;
+			for (size_t r = 0; r < numRows; r++) {
+				const TownShelf &shelf = interior.shelves[r];
+				if (&shelf != own && !shelf.slots.empty() && !own->sprites.empty() && shelf.sprites == own->sprites
+				    && rowItems[r].size() < rowCapacity(r))
+					return r;
+			}
+			std::optional<size_t> best;
+			for (size_t r = 0; r < numRows; r++) {
+				const TownShelf &shelf = interior.shelves[r];
+				if (shelf.slots.empty() && !shelf.squares.empty() && rowItems[r].size() < rowCapacity(r)
+				    && (!best.has_value() || rowItems[r].size() < rowItems[*best].size()))
+					best = r;
+			}
+			return best;
+		};
 		for (const AssignedEntry &entry : overflowBasic) {
-			std::optional<size_t> target = findLeastLoadedRow(/*wantPremium=*/false, /*requireSpare=*/true);
+			std::optional<size_t> target = overflowFor(entry);
+			if (!target.has_value())
+				target = findLeastLoadedRow(/*wantPremium=*/false, /*requireSpare=*/true);
 			if (!target.has_value())
 				target = findLeastLoadedRow(/*wantPremium=*/false, /*requireSpare=*/false);
 			if (!target.has_value())
@@ -1403,6 +1434,30 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 		const auto &entries = rowItems[r];
 		if (shelf.squares.empty() || entries.empty())
 			continue;
+		const auto drawTileOf = [&shelf](Point square) {
+			return shelf.draw == ShelfDraw::Front ? square + Displacement { 0, 1 } : square;
+		};
+		if (!shelf.slots.empty()) {
+			// one item per fixed place on the furniture, in the slots' order (more items than slots: the extra ones lean on the first ones)
+			const size_t numSlots = shelf.slots.size();
+			for (size_t k = 0; k < entries.size(); k++) {
+				const TownShelfSlot &slot = shelf.slots[k % numSlots];
+				const int16_t extra = static_cast<int16_t>(4 * (k / numSlots));
+				result.push_back(ShelfDisplayItem {
+				    slot.square,
+				    static_cast<int16_t>(slot.offsetX - extra),
+				    static_cast<int16_t>(shelf.offsetY + slot.offsetY - extra / 2),
+				    entries[k].isPremium,
+				    entries[k].itemIndex,
+				    entries[k].category,
+				    entries[k].vendor,
+				    shelf.draw,
+				    drawTileOf(slot.square),
+				    shelf.sprites,
+				});
+			}
+			continue;
+		}
 		const bool northSouthAxis = shelf.category == ShelfCategory::Premium
 		    || (shelf.squares.size() >= 2 && shelf.squares[0].x == shelf.squares[1].x);
 		const size_t numSquares = shelf.squares.size();
@@ -1422,6 +1477,9 @@ std::vector<ShelfDisplayItem> BuildShelfDisplayItems(const TownInterior &interio
 				    entries[cursor].itemIndex,
 				    entries[cursor].category,
 				    entries[cursor].vendor,
+				    shelf.draw,
+				    drawTileOf(shelf.squares[s]),
+				    shelf.sprites,
 				});
 			}
 		}
