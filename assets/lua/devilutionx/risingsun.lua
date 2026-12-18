@@ -218,7 +218,8 @@ towns.addInterior(0, {
     { category = "healing", squares = { { 51, 73 } }, offsetY = -28 },
     { category = "rejuv",   squares = { { 52, 73 } }, offsetY = -28 },
     { category = "elixir",  squares = { { 53, 73 } }, offsetY = -28 },
-    { category = "scroll",  squares = { { 52, 76 }, { 52, 77 } }, offsetY = -24, spread = 0.62 }, -- the table top is 0.84 x 1.84 squares: the default slot spread put the 4th item per square past its SW edge
+    { category = "scroll",  offsetY = -28, -- slots on the table top (0.84 x 1.84 squares, x 52.08..52.92, y 76.08..77.92), clear of the mortar, bowl, lantern, bottle, jar and linen roll baked into its art
+      slots = { { 52.50, 76.66 }, { 52.55, 77.00 }, { 52.38, 77.28 }, { 52.50, 77.60 } } },
   },
   ledgers = {
     { x = 54, y = 73, offsetX = 4, offsetY = -44, vendor = "healer", sprite = "sprite/shelf/parchment_pepin.png",
