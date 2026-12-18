@@ -16,6 +16,10 @@
  *   face <direction 0-7>                             the player stands facing that way
  *   attack <direction 0-7>                           the player swings at the next square that way
  *   walk <direction 0-7> [squares]                   the player walks that way (one square unless told)
+ *   walkto <x> <y>                                   the player walks to the square as a click there sends it (the game's path finding)
+ *   pos [label]                                      log where the player stands (and is going): a walk traced without dumps
+ *   still                                            from here on the demo's recorded mouse and keys are dropped (only the script moves
+ *                                                    the player; the demo's ticks still run the game)
  *   die [keep]                                       the player dies where they stand; a death in the dungeon drops everything worn, so
  *                                                    it plays the light armour's death: `keep` leaves the armour on (as a duel's death does)
  *   shot <name>                                      dump <name>.json (the camera) and hd-/low-/ids-<name>.png
@@ -34,6 +38,9 @@ namespace devilution::hd_showcase {
 
 /** Whether DEVILUTIONX_HD_SHOWCASE names a script. */
 bool Active();
+
+/** Whether the script said `still`: the demo's recorded mouse and keys are dropped (its game ticks still run). */
+bool DropDemoInput();
 
 /** The chunk the `map` command asked for, and the palette to load after it ("" for the level's usual one). */
 const std::string &MapPath();

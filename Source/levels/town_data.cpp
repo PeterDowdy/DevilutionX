@@ -64,6 +64,8 @@ void TownRegistry::Additions::ApplyAdditions(TownConfig &town) const
 	town.lights.insert(town.lights.end(), lights.begin(), lights.end());
 	town.decorations.insert(town.decorations.end(), decorations.begin(), decorations.end());
 	town.interiors.insert(town.interiors.end(), interiors.begin(), interiors.end());
+	town.walls.insert(town.walls.end(), walls.begin(), walls.end());
+	town.solidity.insert(town.solidity.end(), solidity.begin(), solidity.end());
 	if (automapPath.has_value()) {
 		town.automapPath = *automapPath;
 		town.automapOrigin = automapOrigin;
@@ -123,6 +125,21 @@ void TownRegistry::AddDecoration(uint8_t townId, const TownDecoration &decoratio
 	additions[townId].decorations.push_back(decoration);
 	if (const auto town = towns.find(townId); town != towns.end() && !(townId == TristramTownId && gbIsHellfire))
 		town->second.decorations.push_back(decoration);
+}
+
+void TownRegistry::AddWalls(uint8_t townId, const std::vector<TownWall> &walls)
+{
+	std::vector<TownWall> &added = additions[townId].walls;
+	added.insert(added.end(), walls.begin(), walls.end());
+	if (const auto town = towns.find(townId); town != towns.end() && !(townId == TristramTownId && gbIsHellfire))
+		town->second.walls.insert(town->second.walls.end(), walls.begin(), walls.end());
+}
+
+void TownRegistry::AddSolidity(uint8_t townId, const TownSolidity &solidity)
+{
+	additions[townId].solidity.push_back(solidity);
+	if (const auto town = towns.find(townId); town != towns.end() && !(townId == TristramTownId && gbIsHellfire))
+		town->second.solidity.push_back(solidity);
 }
 
 void TownRegistry::SetNpc(uint8_t townId, const TownNpc &npc)

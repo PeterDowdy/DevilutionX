@@ -32,12 +32,14 @@
 #include "engine/assets.hpp"
 #include "engine/light_tables.hpp"
 #include "engine/load_cl2.hpp"
+#include "engine/path.h"
 #include "engine/render/hd.hpp"
 #include "game_mode.hpp"
 #include "headless_mode.hpp"
 #include "init.hpp"
 #include "levels/dun_tile_data.hpp"
 #include "levels/gendung.h"
+#include "levels/tile_properties.hpp"
 #include "levels/town.h"
 #include "levels/town_data.h"
 #include "lighting.h"
@@ -2410,6 +2412,235 @@ TEST_F(CustomTownSaves, RisingSunWave2TristramMergedTilesetAndFullBfsWalkability
 	EXPECT_TRUE(visited[55][79]) << "Pepin Clinic spawn (55, 79) unreachable";
 	EXPECT_TRUE(visited[51][77]) << "Pepin Clinic interior (51, 77) unreachable";
 
+	FreeGameMem();
+}
+
+// ------------------------------------------------------------------ walls between squares and per-square solidity (12-18)
+
+TEST(TownWalls, EdgeWallsBlockStepsAcrossThemAndPastTheirCorners)
+{
+	ClearTileOverrides();
+	const TileProperties floor = SOLData[0];
+	SOLData[0] = TileProperties::None;
+	for (auto &column : dPiece)
+		std::fill(std::begin(column), std::end(column), 0);
+	// a wall on the line x = 10 from y = 10 to 13 (between the squares 9, y and 10, y for y 10..12), and one on y = 20 from x = 30 to 32
+	AddEdgeWall({ 10, 10 }, { 10, 13 });
+	AddEdgeWall({ 32, 20 }, { 30, 20 });
+	EXPECT_FALSE(CanStep({ 9, 11 }, { 10, 11 }));
+	EXPECT_FALSE(CanStep({ 10, 12 }, { 9, 12 }));
+	EXPECT_TRUE(CanStep({ 9, 9 }, { 10, 9 })) << "past its end";
+	EXPECT_TRUE(CanStep({ 9, 13 }, { 10, 13 })) << "past its end";
+	EXPECT_TRUE(CanStep({ 10, 11 }, { 10, 12 })) << "along it";
+	EXPECT_FALSE(CanStep({ 9, 9 }, { 10, 10 })) << "diagonally past the corner it starts at";
+	EXPECT_FALSE(CanStep({ 9, 12 }, { 10, 13 })) << "diagonally past the corner it ends at";
+	EXPECT_TRUE(CanStep({ 9, 13 }, { 10, 14 })) << "a corner it doesn't touch";
+	EXPECT_FALSE(CanStep({ 31, 19 }, { 31, 20 }));
+	EXPECT_TRUE(CanStep({ 32, 19 }, { 32, 20 }));
+	EXPECT_FALSE(CanStep({ 32, 19 }, { 31, 20 }));
+	// the squares themselves stay walkable floor, and a path goes round the wall
+	EXPECT_FALSE(IsTileSolid({ 9, 11 }));
+	EXPECT_FALSE(IsTileSolid({ 10, 11 }));
+	int8_t path[MaxPathLengthPlayer];
+	const int steps = FindPath(CanStep, [](Point p) { return IsTileNotSolid(p); }, { 9, 11 }, { 10, 11 }, path, MaxPathLengthPlayer);
+	EXPECT_GE(steps, 5) << "round the end of the wall, not through it";
+	// per-square overrides: the bits named are the override's, the others the piece's
+	SetTileOverride({ 5, 5 }, TileProperties::Solid | TileProperties::BlockLight | TileProperties::BlockMissile, TileProperties::Solid);
+	EXPECT_TRUE(TileHasAny({ 5, 5 }, TileProperties::Solid));
+	EXPECT_FALSE(TileHasAny({ 5, 5 }, TileProperties::BlockLight));
+	SOLData[0] = TileProperties::Solid | TileProperties::BlockMissile;
+	SetTileOverride({ 6, 6 }, TileProperties::Solid, TileProperties::None);
+	EXPECT_FALSE(TileHasAny({ 6, 6 }, TileProperties::Solid));
+	EXPECT_TRUE(TileHasAny({ 6, 6 }, TileProperties::BlockMissile)) << "a bit the override doesn't name";
+	ClearTileOverrides();
+	EXPECT_TRUE(TileHasAny({ 6, 6 }, TileProperties::Solid));
+	EXPECT_TRUE(CanStep({ 9, 11 }, { 10, 11 }));
+	SOLData[0] = floor;
+}
+
+namespace {
+
+/** Builds Tristram with the Rising Sun as the game does (the script, then the town). */
+void BuildRisingSunTristram()
+{
+	sol::environment sandbox = CreateLuaSandbox();
+	ASSERT_TRUE(GetLuaState().safe_script_file(DEVILUTIONX_RISINGSUN_DIR "/lua/devilutionx/risingsun.lua", sandbox).valid());
+	InitializeTristram();
+	gbIsSpawn = false;
+	gbIsHellfire = false;
+	gbIsMultiplayer = false;
+	GetTownRegistry().SetCurrentTown(TristramTownId);
+	MyPlayer->_pCurrentTownId = TristramTownId;
+	setlevel = false;
+	currlevel = 0;
+	leveltype = DTYPE_TOWN;
+	MyPlayer->setLevel(0);
+	ASSERT_TRUE(LoadGameLevel(false, ENTRY_MAIN).has_value());
+	ASSERT_TRUE(AreTownAddedTilesLoaded());
+	ASSERT_TRUE(HasTownInteriors());
+}
+
+/** Every square a hero reaches from the town's spawn by the game's own rules (solidity, walls, corners). */
+std::set<std::pair<int, int>> ReachableFromSpawn()
+{
+	const Point start { 75, 68 };
+	std::set<std::pair<int, int>> seen { { start.x, start.y } };
+	std::queue<Point> todo;
+	todo.push(start);
+	while (!todo.empty()) {
+		const Point p = todo.front();
+		todo.pop();
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dy = -1; dy <= 1; dy++) {
+				const Point n = p + Displacement { dx, dy };
+				if ((dx == 0 && dy == 0) || !InDungeonBounds(n) || IsTileSolid(n) || seen.count({ n.x, n.y }) != 0 || !CanStep(p, n))
+					continue;
+				seen.insert({ n.x, n.y });
+				todo.push(n);
+			}
+		}
+	}
+	return seen;
+}
+
+} // namespace
+
+TEST_F(CustomTownSaves, RisingSunBuildingsAreEnteredThroughTheirDoorsOnly)
+{
+	BuildRisingSunTristram();
+	if (HasFailure())
+		return;
+	const std::set<std::pair<int, int>> reached = ReachableFromSpawn();
+	// the doors: the square inside, the square outside it
+	struct Door {
+		const char *name;
+		Point inside;
+		Point outside;
+	};
+	const Door doors[] = {
+		{ "the Rising Sun's street door", { 53, 63 }, { 53, 64 } },
+		{ "the smithy's yard door (D1)", { 65, 61 }, { 64, 61 } },
+		{ "the smithy's street door (D2)", { 67, 62 }, { 67, 63 } },
+		{ "the clinic's door (D1)", { 54, 78 }, { 55, 78 } },
+	};
+	for (const Door &door : doors) {
+		EXPECT_FALSE(IsTileSolid(door.inside)) << door.name;
+		EXPECT_FALSE(IsTileSolid(door.outside)) << door.name;
+		EXPECT_TRUE(CanStep(door.outside, door.inside)) << door.name;
+		EXPECT_EQ(reached.count({ door.outside.x, door.outside.y }), 1U) << door.name << " is reached from the town";
+		EXPECT_GE(TownInteriorAt(door.inside), 0) << door.name << ": stepping in opens the roof";
+		EXPECT_LT(TownInteriorAt(door.outside), 0) << door.name;
+		int8_t path[MaxPathLengthPlayer];
+		EXPECT_GT(FindPath(CanStep, [](Point p) { return IsTileNotSolid(p); }, door.outside + Displacement { 0, 0 }, door.inside, path, MaxPathLengthPlayer), 0)
+		    << door.name;
+	}
+	// no other step leads from outside into a building: its walls are whole
+	int crossings = 0;
+	for (int x = 1; x < MAXDUNX - 1; x++) {
+		for (int y = 1; y < MAXDUNY - 1; y++) {
+			const Point p { x, y };
+			if (TownInteriorAt(p) >= 0 || IsTileSolid(p))
+				continue;
+			for (int dx = -1; dx <= 1; dx++) {
+				for (int dy = -1; dy <= 1; dy++) {
+					const Point n = p + Displacement { dx, dy };
+					if (TownInteriorAt(n) < 0 || IsTileSolid(n) || !CanStep(p, n))
+						continue;
+					const bool isDoor = std::any_of(std::begin(doors), std::end(doors), [&](const Door &d) { return d.inside == n && d.outside == p; });
+					EXPECT_TRUE(isDoor) << "a way in through a wall: " << p << " -> " << n;
+					crossings += isDoor ? 1 : 0;
+				}
+			}
+		}
+	}
+	EXPECT_EQ(crossings, 4);
+	// the walls Peter walked through (12-17): the smithy's west wall, its yard wall, its east wall, the clinic's east and south walls
+	for (const auto &[from, to] : { std::pair<Point, Point> { { 59, 58 }, { 60, 58 } }, { { 64, 60 }, { 64, 59 } }, { { 72, 61 }, { 71, 61 } },
+	         { { 70, 63 }, { 70, 62 } }, { { 55, 75 }, { 54, 75 } }, { { 48, 81 }, { 48, 80 } }, { { 50, 72 }, { 50, 73 } }, { { 50, 64 }, { 50, 63 } } })
+		EXPECT_FALSE(CanStep(from, to)) << from << " -> " << to;
+	// inside, everything walkable is reached (through the doors), and the people who sell are within reach (71, 56: the armory's corner
+	// behind the premium counter and the sword table, the premium ledger's wall, is walled in by them)
+	for (int x = 0; x < MAXDUNX; x++) {
+		for (int y = 0; y < MAXDUNY; y++) {
+			if (TownInteriorAt({ x, y }) >= 0 && !IsTileSolid({ x, y }) && Point(x, y) != Point(71, 56))
+				EXPECT_EQ(reached.count({ x, y }), 1U) << "cut off inside: " << Point(x, y);
+		}
+	}
+	for (const auto &[role, at] : { std::pair<const char *, Point> { "Griswold", { 62, 62 } }, { "Pepin", { 55, 79 } }, { "Ogden", { 49, 61 } } }) {
+		int beside = 0;
+		for (int dx = -1; dx <= 1; dx++)
+			for (int dy = -1; dy <= 1; dy++)
+				beside += (dx != 0 || dy != 0) && reached.count({ at.x + dx, at.y + dy }) != 0 && CanStep(at + Displacement { dx, dy }, at) ? 1 : 0;
+		EXPECT_GT(beside, 0) << role << " can be walked up to";
+	}
+	FreeGameMem();
+}
+
+TEST_F(CustomTownSaves, RisingSunSolidityFollowsTheDrawnArt)
+{
+	BuildRisingSunTristram();
+	if (HasFailure())
+		return;
+	// the blocks rs_solidity.py wrote into the script: the engine applies each character
+	std::ifstream in(DEVILUTIONX_RISINGSUN_DIR "/lua/devilutionx/risingsun.lua", std::ios::binary);
+	std::string line;
+	std::optional<Point> origin;
+	int row = 0, checked = 0;
+	while (std::getline(in, line)) {
+		if (!line.empty() && line.back() == '\r')
+			line.pop_back();
+		int x = 0, y = 0;
+		if (std::sscanf(line.c_str(), "towns.setSolidity(0, { x = %d, y = %d", &x, &y) == 2) {
+			origin = Point { x, y };
+			row = 0;
+			continue;
+		}
+		if (!origin.has_value())
+			continue;
+		if (line.rfind("} })", 0) == 0) {
+			origin = std::nullopt;
+			continue;
+		}
+		const size_t open = line.find('"'), close = line.rfind('"');
+		if (open == std::string::npos || close <= open)
+			continue;
+		const std::string chars = line.substr(open + 1, close - open - 1);
+		for (size_t i = 0; i < chars.size(); i++) {
+			const Point p = *origin + Displacement { static_cast<int>(i), row };
+			switch (chars[i]) {
+			case '#':
+				EXPECT_TRUE(TileHasAny(p, TileProperties::Solid) && TileHasAny(p, TileProperties::BlockLight) && TileHasAny(p, TileProperties::BlockMissile)) << p;
+				checked++;
+				break;
+			case '+':
+				EXPECT_TRUE(TileHasAny(p, TileProperties::Solid)) << p;
+				EXPECT_FALSE(TileHasAny(p, TileProperties::BlockLight)) << p;
+				checked++;
+				break;
+			case '.':
+				EXPECT_FALSE(TileHasAny(p, TileProperties::Solid | TileProperties::BlockLight | TileProperties::BlockMissile)) << p;
+				checked++;
+				break;
+			default:
+				break;
+			}
+		}
+		row++;
+	}
+	EXPECT_GT(checked, 300);
+	// the hut walls Peter walked through (H1 the weaver's hut, rotated 90 degrees: its back wall and its east corner; the row-house's corner)
+	for (const Point p : { Point { 37, 54 }, Point { 38, 54 }, Point { 39, 54 }, Point { 40, 54 }, Point { 40, 55 }, Point { 40, 58 }, Point { 50, 36 }, Point { 28, 60 } })
+		EXPECT_TRUE(IsTileSolid(p)) << p;
+	// open where nothing stands: the collapsed granary's floor, the row-house's floor; the gaps in the wall stay open
+	for (const Point p : { Point { 63, 48 }, Point { 64, 49 }, Point { 44, 34 }, Point { 45, 33 } })
+		EXPECT_FALSE(IsTileSolid(p)) << p;
+	for (int x = 24; x <= 26; x++)
+		EXPECT_FALSE(IsTileSolid({ x, 41 })) << "the Cathedral gate";
+	for (int x = 53; x <= 58; x++)
+		EXPECT_FALSE(IsTileSolid({ x, 34 })) << "the NE watch-gap";
+	const std::set<std::pair<int, int>> reached = ReachableFromSpawn();
+	for (const Point p : { Point { 25, 29 }, Point { 12, 53 }, Point { 18, 69 }, Point { 49, 22 }, Point { 55, 34 }, Point { 25, 43 } })
+		EXPECT_EQ(reached.count({ p.x, p.y }), 1U) << "reached: " << p;
 	FreeGameMem();
 }
 

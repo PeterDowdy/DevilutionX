@@ -233,6 +233,7 @@ void DrlgTPass3()
 		FillSector(sector.filePath.c_str(), sector.x, sector.y, config->emptyPiece, sector.overlay);
 	}
 	ApplyTownQuestPieces(*config);
+	ApplyTownCollision(*config);
 	BuildTownInteriors(*config);
 
 	if (!config->automapPath.empty()) {
@@ -328,6 +329,36 @@ void ApplyTownQuestPieces(const TownConfig &config)
 		if (Quests[qp.quest]._qactive == QUEST_DONE)
 			dPiece[qp.position.x][qp.position.y] = qp.piece;
 	}
+}
+
+void ApplyTownCollision(const TownConfig &config)
+{
+	if (config.assets.added.has_value() && !AreTownAddedTilesLoaded())
+		return; // (the buildings they describe weren't added: a Hellfire Tristram)
+	constexpr TileProperties Bits = TileProperties::Solid | TileProperties::BlockLight | TileProperties::BlockMissile;
+	for (const TownSolidity &solidity : config.solidity) {
+		for (size_t j = 0; j < solidity.rows.size(); j++) {
+			const std::string &row = solidity.rows[j];
+			for (size_t i = 0; i < row.size(); i++) {
+				const Point p = solidity.origin + Displacement { static_cast<int>(i), static_cast<int>(j) };
+				switch (row[i]) {
+				case '#':
+					SetTileOverride(p, Bits, Bits);
+					break;
+				case '+':
+					SetTileOverride(p, Bits, TileProperties::Solid);
+					break;
+				case '.':
+					SetTileOverride(p, Bits, TileProperties::None);
+					break;
+				default:
+					break;
+				}
+			}
+		}
+	}
+	for (const TownWall &wall : config.walls)
+		AddEdgeWall(wall.from, wall.to);
 }
 
 void RefreshTownQuestPieces()

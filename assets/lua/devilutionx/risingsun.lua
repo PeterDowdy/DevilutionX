@@ -233,3 +233,121 @@ for _, b in ipairs(RUINS_NW_BRAZIERS) do
   towns.addLight(0, { x = b.x, y = b.y, radius = b.radius, intensity = b.intensity, flicker = "fire", color = { 255, 138, 48 }, exterior = true })
   towns.addDecoration(0, { x = b.x, y = b.y, sprite = "levels\\risingsun\\smithy_fire", width = 96, delay = 2, offsetX = -32, offsetY = -12 })
 end
+
+-- Walls (12-18). The tavern, the smithy and the clinic draw their walls as thin slabs on the edges of their squares (the squares on
+-- both sides are floor), so the walls are lines between squares (towns.addWalls: grid vertices, x, y = the top-left corner of square
+-- x, y): nobody walks through them, and a door is the gap between two of them. Their furniture blocks by its pieces' SOL.
+-- The doors (CONTRACT.md in the remaster's rs-pathing notes keeps the art to them):
+--   The Rising Sun: the street door 53, 63 (from 53, 64).
+--   Griswold's Smithy: D1 yard -> armory 65, 61 (from 64, 61); D2 street -> armory 67, 62 (from the porch 67, 63); D3 quarters 63, 58 <-> 64, 58.
+--   Pepin's Clinic: D1 54, 78 (from the porch 55, 78); D2 (the curtain) quarters 50, 75 <-> infirmary 51, 75.
+towns.addWalls(0, {
+  -- The Rising Sun: the hall 51..56 x 57..63 and its wing (bar, kitchen) 45..50 x 61..63
+  { path = { { 53, 64 }, { 45, 64 }, { 45, 61 }, { 51, 61 }, { 51, 57 }, { 57, 57 }, { 57, 64 }, { 54, 64 } } },
+  -- Griswold's Smithy: the quarters 60..63 x 56..59, the armory 64..71 x 56..59 and its south wing 65..71 x 60..62
+  { path = { { 65, 61 }, { 65, 60 }, { 60, 60 }, { 60, 56 }, { 72, 56 }, { 72, 63 }, { 68, 63 } } },
+  { path = { { 67, 63 }, { 65, 63 }, { 65, 62 } } },
+  { 64, 56, 64, 58 }, { 64, 59, 64, 60 },     -- the quarters' partition (D3 between)
+  -- Pepin's Clinic: 47..54 x 73..80
+  { path = { { 55, 78 }, { 55, 73 }, { 47, 73 }, { 47, 81 }, { 55, 81 }, { 55, 79 } } },
+  { 51, 73, 51, 75 }, { 51, 76, 51, 77 },     -- the quarters' partition (D2 between)
+  { 47, 77, 50, 77 },                         -- the waist wall between the quarters and the sickbed ward
+})
+
+-- Outside the buildings, what blocks the way is what is drawn: tools/rs_solidity.py (the remaster's rs-pathing tools) reads the HD pillars
+-- of every added piece outside the interiors and writes these blocks ('#' tall, '+' low, '.' open, ' ' as the piece's SOL says).
+
+-- BEGIN rs_solidity.py (generated: per-square solidity from the drawn art; do not edit by hand, see CONTRACT.md)
+-- tavern yard
+towns.setSolidity(0, { x = 44, y = 46, rows = {
+  "",
+  "",
+  "       ..",
+  "      ....  .",
+  "      ....  .",
+  "    .  ..",
+  "       ..",
+  "",
+  "  .........",
+  "  ......... ..",
+  "  ........+....",
+  "  .....      ..",
+  "  .....",
+  "  .....",
+  "  .....",
+  "",
+  "",
+  "",
+  "    ....",
+  "          ..",
+  "          ..",
+  "",
+  "",
+  "",
+} })
+-- smithy yard and porch
+towns.setSolidity(0, { x = 56, y = 56, rows = {
+  "...",
+  " ..",
+  "",
+  "",
+  "    +##+.",
+  "    +....",
+  "    .+..+",
+  "    +........",
+  "",
+  "",
+  "",
+  "",
+} })
+-- Pepin's garden
+towns.setSolidity(0, { x = 46, y = 72, rows = {
+  "",
+  "",
+  "         +++",
+  "         ....",
+  "         ..+.",
+  "         +.+.",
+  "         ....",
+  "         ..#.",
+  "         ...",
+  "",
+} })
+-- N/NW ruins and wall
+towns.setSolidity(0, { x = 16, y = 32, rows = {
+  "                           ##.#####",
+  "                           #...##+###     ##.###",
+  "                           #..##### #       #####",
+  "                         ###..#####  #    # #### #",
+  "                         # #++#####         ####  #",
+  "                         #   .              ####+  #",
+  "                         #                   .      +#",
+  " +#####      #+##########",
+  " ######     #######",
+  " ####.##...## #####",
+  " #+##..#   #  #####",
+  " #+##.#  .       .  #",
+  " ####.#",
+  " ##",
+  "  ####.                                       ####.",
+  "  ####+                                       ####+",
+  "  #.#.+ .                          ..         #.#.+",
+  "  #....    +###                   ....  .     #....",
+  "  .+.+.    ##+#                   ....  .     .+.+.",
+  "  #        ####          #      .  ..           .",
+  "  #        ##..                    ..",
+  "   #",
+  "   #                .####     .........",
+  "    #               .####     ......... ..",
+  "    #    .###    +  .####     ........+....",
+  "    #    ####       ..###     .....      ..",
+  "    +    ####      +#####     .....",
+  "    #    ####                 .....",
+  "   #     ####                 .....         +##+.",
+  "            #                               +....",
+  "          ++                                .+..+",
+  "         #                                  +........",
+  "                                ....",
+  "                                      ..",
+} })
+-- END rs_solidity.py

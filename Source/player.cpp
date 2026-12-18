@@ -112,6 +112,9 @@ bool PlrDirOK(const Player &player, Direction dir)
 	if (futurePosition.x < 0 || !PosOkPlayer(player, futurePosition)) {
 		return false;
 	}
+	if (StepCrossesEdgeWall(position, futurePosition)) {
+		return false; // (a wall on the line between the squares: a town's building, TownWall)
+	}
 
 	if (dir == Direction::East) {
 		return !IsTileSolid(position + Direction::SouthEast);

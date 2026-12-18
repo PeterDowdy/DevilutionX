@@ -789,6 +789,8 @@ bool FetchMessage(SDL_Event *event, uint16_t *modState)
 			const bool hasEvent = CreateSdlEvent(dmsg, *event, *modState);
 			ProgressToNextGameTick = dmsg.progressToNextGameTick;
 			CurrentDemoMessage = std::nullopt;
+			if (hd_showcase::Active() && hd_showcase::DropDemoInput())
+				return false; // (the showcase script alone moves the hero: "still")
 			return hasEvent;
 		}
 	}

@@ -221,6 +221,28 @@ struct TownDecoration {
 	std::optional<Point> hideWhenRoofOpen;
 };
 
+/**
+ * @brief A wall on the grid lines between squares (a building's outline, a partition inside it), from vertex `from` to vertex `to` (vertex
+ * (x, y) is the top-left corner of square (x, y)); horizontal or vertical. Nobody steps across it, nor diagonally past a corner it touches.
+ * For buildings whose walls are drawn as thin slabs on the edges of their squares (the Rising Sun's smithy and clinic): the squares on
+ * both sides stay walkable floor. A door is a gap between two walls. Level data, the same on every client (pathing is computed by each).
+ */
+struct TownWall {
+	Point from;
+	Point to;
+};
+
+/**
+ * @brief Per-square solidity a town sets over what its pieces' SOL says (TownRegistry::AddSolidity), so that what blocks the way follows the
+ * drawn art whatever pieces the art was sliced into. `rows` from the square `origin` on, one character a square:
+ *   '#' solid, blocks light and missiles (a wall, a hut, a tall prop)   '+' solid only (low furniture, rubble, fences: seen and shot over)
+ *   '.' open (walkable, nothing blocked)                                ' ' (or any other) as the piece says
+ */
+struct TownSolidity {
+	Point origin;
+	std::vector<std::string> rows;
+};
+
 /** @brief An inclusive rectangle of squares (TownInterior::squares). */
 struct TownRect {
 	Point min;
@@ -466,6 +488,10 @@ struct TownConfig {
 	std::vector<TownDecoration> decorations;
 	/** @brief Buildings whose inside is part of the town, under a roof each player's view takes away (see TownInterior). */
 	std::vector<TownInterior> interiors;
+	/** @brief Walls on the lines between squares (see TownWall). */
+	std::vector<TownWall> walls;
+	/** @brief Squares whose solidity the town sets itself (see TownSolidity), applied in order after the sectors and quest pieces. */
+	std::vector<TownSolidity> solidity;
 
 	/**
 	 * @brief Gets the spawn point for a given entry type and warp source (the dungeon level for ENTRY_TWARPUP, the
@@ -492,6 +518,8 @@ private:
 		std::vector<TownLight> lights;
 		std::vector<TownDecoration> decorations;
 		std::vector<TownInterior> interiors;
+		std::vector<TownWall> walls;
+		std::vector<TownSolidity> solidity;
 		std::optional<std::string> automapPath;
 		Point automapOrigin = { 0, 0 };
 		void ApplyAdditions(TownConfig &town) const;
@@ -540,6 +568,10 @@ public:
 	void AddLight(uint8_t townId, const TownLight &light);
 	/** @brief Adds a decoration to a town (not in a Hellfire game, as SetAssets). */
 	void AddDecoration(uint8_t townId, const TownDecoration &decoration);
+	/** @brief Adds walls between squares to a town (see TownWall; not in a Hellfire game, as SetAssets). */
+	void AddWalls(uint8_t townId, const std::vector<TownWall> &walls);
+	/** @brief Adds a per-square solidity override to a town (see TownSolidity; not in a Hellfire game, as SetAssets). */
+	void AddSolidity(uint8_t townId, const TownSolidity &solidity);
 	/** @brief The NPC placements mods asked for in this town (PlaceNpc), in call order. */
 	const std::vector<TownNpcPlacement> &GetNpcPlacements(uint8_t townId) const;
 	/** @brief Forgets every mod town and what mods added (before the active mods run again); Tristram stays, as built in. */

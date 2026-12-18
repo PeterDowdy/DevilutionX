@@ -80,6 +80,11 @@ std::optional<int8_t> ParseTownQuestName(std::string_view name);
 /** @brief Gives the town's quest squares (TownConfig::questPieces) their piece for quests that are done; part of building a town. */
 void ApplyTownQuestPieces(const TownConfig &config);
 /**
+ * @brief Puts the town's own solidity over its pieces' (TownConfig::solidity) and its walls between squares (TownConfig::walls); part of
+ * building a town (after its sectors and quest pieces). Nothing when the town's added pieces weren't added (its buildings aren't there).
+ */
+void ApplyTownCollision(const TownConfig &config);
+/**
  * @brief In a town, its quest squares again (a quest another player finished while this one stands in the town: a trophy on the tavern's wall
  * in Tristram). The squares' pieces change, never their solidity (a quest piece must keep its square's).
  */

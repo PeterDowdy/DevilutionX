@@ -67,6 +67,8 @@ bool CanStep(Point startPosition, Point destinationPosition)
 {
 	// These checks are written as if working backwards from the destination to the source, given
 	// both tiles are expected to be adjacent this doesn't matter beyond being a bit confusing
+	if (StepCrossesEdgeWall(startPosition, destinationPosition))
+		return false; // (a wall on the line between squares: a town's building, TownWall)
 	bool rv = true;
 	switch (GetPathDirection(startPosition, destinationPosition)) {
 	case 5: // Stepping north

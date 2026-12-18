@@ -46,6 +46,7 @@ OptionalOwnedClxSpriteList pSpecialCels;
 std::unique_ptr<MegaTile[]> pMegaTiles;
 std::unique_ptr<std::byte[]> pDungeonCels;
 TileProperties SOLData[MAXTILES];
+TileOverrides LevelTileOverrides;
 WorldTilePosition dminPosition;
 WorldTilePosition dmaxPosition;
 dungeon_type leveltype;
@@ -185,8 +186,77 @@ void ApplyLevelSOLDataFixes(dungeon_type type)
 	}
 }
 
+void ClearTileOverrides()
+{
+	LevelTileOverrides.active = false;
+	memset(LevelTileOverrides.mask, 0, sizeof(LevelTileOverrides.mask));
+	memset(LevelTileOverrides.value, 0, sizeof(LevelTileOverrides.value));
+	memset(LevelTileOverrides.edgeWalls, 0, sizeof(LevelTileOverrides.edgeWalls));
+}
+
+void SetTileOverride(Point position, TileProperties mask, TileProperties value)
+{
+	if (!InDungeonBounds(position))
+		return;
+	TileProperties &m = LevelTileOverrides.mask[position.x][position.y];
+	TileProperties &v = LevelTileOverrides.value[position.x][position.y];
+	m |= mask;
+	v = (v & ~mask) | (value & mask);
+	LevelTileOverrides.active = true;
+}
+
+void AddEdgeWall(Point from, Point to)
+{
+	if (from.x != to.x && from.y != to.y)
+		return;
+	LevelTileOverrides.active = true;
+	if (from.y == to.y) {
+		// a horizontal line y: between the squares (x, y - 1) and (x, y)
+		for (int x = std::min(from.x, to.x); x < std::max(from.x, to.x); x++) {
+			if (InDungeonBounds({ x, from.y }))
+				LevelTileOverrides.edgeWalls[x][from.y] |= EdgeWallNorth;
+		}
+	} else {
+		// a vertical line x: between the squares (x - 1, y) and (x, y)
+		for (int y = std::min(from.y, to.y); y < std::max(from.y, to.y); y++) {
+			if (InDungeonBounds({ from.x, y }))
+				LevelTileOverrides.edgeWalls[from.x][y] |= EdgeWallWest;
+		}
+	}
+}
+
+namespace {
+
+/** Whether a wall stands between two squares side by side (4 directions). */
+bool EdgeWallBetween(Point a, Point b)
+{
+	if (a.x == b.x) {
+		const Point lower { a.x, std::max(a.y, b.y) };
+		return InDungeonBounds(lower) && (LevelTileOverrides.edgeWalls[lower.x][lower.y] & EdgeWallNorth) != 0;
+	}
+	const Point right { std::max(a.x, b.x), a.y };
+	return InDungeonBounds(right) && (LevelTileOverrides.edgeWalls[right.x][right.y] & EdgeWallWest) != 0;
+}
+
+} // namespace
+
+bool StepCrossesEdgeWall(Point from, Point to)
+{
+	if (!LevelTileOverrides.active)
+		return false;
+	const int dx = to.x - from.x;
+	const int dy = to.y - from.y;
+	if (dx == 0 || dy == 0)
+		return EdgeWallBetween(from, to);
+	// a diagonal step passes the corner the four squares share: no wall may touch it from any side
+	const Point viaX { to.x, from.y };
+	const Point viaY { from.x, to.y };
+	return EdgeWallBetween(from, viaX) || EdgeWallBetween(viaX, to) || EdgeWallBetween(from, viaY) || EdgeWallBetween(viaY, to);
+}
+
 std::expected<void, std::string> LoadLevelSOLData()
 {
+	ClearTileOverrides(); // (a level's own pieces alone; a town puts its overrides back as it builds its map)
 	switch (leveltype) {
 	case DTYPE_TOWN: {
 		const TownAssets &active = GetActiveTownConfigForTileLoad().assets;

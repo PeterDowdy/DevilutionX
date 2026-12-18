@@ -646,6 +646,65 @@ bool LuaAddSector(int townId, const sol::table &sector)
 	return true;
 }
 
+bool LuaAddWalls(int townId, const sol::table &walls)
+{
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId) {
+		LogError("towns.addWalls: town id {} is out of range", townId);
+		return false;
+	}
+	std::vector<TownWall> parsed;
+	const auto addSegment = [&parsed](Point from, Point to) {
+		// (vertices run 0..MAXDUNX: the far edge of the last square)
+		const auto onMap = [](Point v) { return v.x >= 0 && v.y >= 0 && v.x <= MAXDUNX && v.y <= MAXDUNY; };
+		if ((from.x != to.x && from.y != to.y) || !onMap(from) || !onMap(to)) {
+			LogError("towns.addWalls: a wall runs along a grid line (same x or same y) on the map: {},{} to {},{}", from.x, from.y, to.x, to.y);
+			return false;
+		}
+		parsed.push_back({ from, to });
+		return true;
+	};
+	for (const auto &[key, value] : walls) {
+		if (value.get_type() != sol::type::table)
+			continue;
+		const sol::table wall = value.as<sol::table>();
+		if (sol::optional<sol::table> path = wall["path"]) {
+			// a polyline: { path = { { x, y }, { x, y }, ... } }
+			std::optional<Point> last;
+			for (size_t i = 1; i <= path->size(); i++) {
+				sol::optional<sol::table> v = (*path)[i];
+				if (!v || !(*v)[1].valid() || !(*v)[2].valid())
+					continue;
+				const Point p { (*v)[1].get_or(0), (*v)[2].get_or(0) };
+				if (last.has_value() && !addSegment(*last, p))
+					return false;
+				last = p;
+			}
+		} else {
+			// a segment: { x0, y0, x1, y1 }
+			if (!addSegment({ wall[1].get_or(0), wall[2].get_or(0) }, { wall[3].get_or(0), wall[4].get_or(0) }))
+				return false;
+		}
+	}
+	GetTownRegistry().AddWalls(static_cast<uint8_t>(townId), parsed);
+	return true;
+}
+
+bool LuaSetSolidity(int townId, const sol::table &solidity)
+{
+	sol::optional<int> sx = solidity["x"];
+	sol::optional<int> sy = solidity["y"];
+	sol::optional<sol::table> rows = solidity["rows"];
+	if (townId < static_cast<int>(TristramTownId) || townId > MaxTownId || !sx || !sy || !rows || !InDungeonBounds({ *sx, *sy })) {
+		LogError("towns.setSolidity: needs a town id, x, y on the map and rows");
+		return false;
+	}
+	TownSolidity parsed { { *sx, *sy }, {} };
+	for (size_t i = 1; i <= rows->size(); i++)
+		parsed.rows.push_back((*rows)[i].get_or(std::string {}));
+	GetTownRegistry().AddSolidity(static_cast<uint8_t>(townId), parsed);
+	return true;
+}
+
 bool LuaSetAutomap(int townId, const sol::table &automap)
 {
 	sol::optional<std::string> path = automap["path"];
@@ -969,6 +1028,19 @@ sol::table LuaTownsModule(sol::state_view &lua)
 	    "Places a .dun { path, x, y } over a town's own sectors (Tristram included): its megatiles replace the squares it covers\n"
 	    "(an empty tile, 0, gets the town's emptyPiece). Kept when the town is registered again; in Tristram not in a Hellfire game.",
 	    LuaAddSector);
+
+	LuaSetDocFn(table, "addWalls", "(townId: integer, walls: table) -> boolean",
+	    "Adds walls on the grid lines between squares (a building drawn with thin walls on its squares' edges): each entry is a\n"
+	    "segment { x0, y0, x1, y1 } or a polyline { path = { { x, y }, ... } } of grid vertices (vertex x, y = the top-left corner\n"
+	    "of square x, y), horizontal or vertical. Nobody steps across a wall, nor diagonally past a corner it touches; a door is a\n"
+	    "gap. Kept when the town is registered again; in Tristram not in a Hellfire game.",
+	    LuaAddWalls);
+
+	LuaSetDocFn(table, "setSolidity", "(townId: integer, solidity: table) -> boolean",
+	    "Sets squares' solidity over their pieces' { x, y, rows = { \"..#+\", ... } }, one character a square from x, y on:\n"
+	    "'#' solid and blocks light and missiles, '+' solid only (low things seen and shot over), '.' open, ' ' as the piece\n"
+	    "says. Applied in call order after the sectors. Kept when the town is registered again; in Tristram not in a Hellfire game.",
+	    LuaSetSolidity);
 
 	LuaSetDocFn(table, "setAutomap", "(townId: integer, automap: table) -> boolean",
 	    "Replaces a town's automap .dun { path, x, y } (as register's automap). Kept; in Tristram not in a Hellfire game.",

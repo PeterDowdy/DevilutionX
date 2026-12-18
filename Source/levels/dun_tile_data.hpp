@@ -201,9 +201,44 @@ constexpr bool IsTileLit(Point position)
 	return InDungeonBounds(position) && HasAnyOf(dFlags[position.x][position.y], DungeonFlag::Lit);
 }
 
+/**
+ * @brief Per-square overrides of the solidity bits (Solid, BlockLight, BlockMissile) a level's pieces give (a town's buildings: see
+ * TownSolidity), and walls on the lines between squares (TownWall). Level data: built with the level the same way on every client, never
+ * saved or sent; cleared whenever a level's solidity is loaded (LoadLevelSOLData), so only a town that asks for them has any.
+ */
+struct TileOverrides {
+	/** whether any square has an override or a wall (the fast path of TileHasAny skips the arrays otherwise) */
+	bool active = false;
+	/** the bits of SOLData a square's own value replaces */
+	TileProperties mask[MAXDUNX][MAXDUNY];
+	TileProperties value[MAXDUNX][MAXDUNY];
+	/** EdgeWallWest: a wall on the line between (x - 1, y) and (x, y); EdgeWallNorth: between (x, y - 1) and (x, y) */
+	uint8_t edgeWalls[MAXDUNX][MAXDUNY];
+};
+inline constexpr uint8_t EdgeWallWest = 1 << 0;
+inline constexpr uint8_t EdgeWallNorth = 1 << 1;
+extern DVL_API_FOR_TEST TileOverrides LevelTileOverrides;
+
+/** @brief Forgets every square's override and every wall (a level's solidity is the pieces' alone again). */
+void ClearTileOverrides();
+/** @brief The square's solidity bits in `mask` become those of `value` (other bits stay the piece's). */
+void SetTileOverride(Point position, TileProperties mask, TileProperties value);
+/**
+ * @brief Puts a wall on the grid line from vertex `from` to vertex `to` (a square's top-left corner is vertex (x, y)); the line must be
+ * horizontal or vertical. Nobody steps across it, nor diagonally past a square corner it touches.
+ */
+void AddEdgeWall(Point from, Point to);
+/** @brief Whether a step from `from` to the neighbouring square `to` (8 directions) crosses a wall line (AddEdgeWall). */
+[[nodiscard]] bool StepCrossesEdgeWall(Point from, Point to);
+
 [[nodiscard]] DVL_ALWAYS_INLINE bool TileHasAny(Point coords, TileProperties property)
 {
-	return HasAnyOf(SOLData[dPiece[coords.x][coords.y]], property);
+	TileProperties properties = SOLData[dPiece[coords.x][coords.y]];
+	if (LevelTileOverrides.active) {
+		const TileProperties mask = LevelTileOverrides.mask[coords.x][coords.y];
+		properties = (properties & ~mask) | (LevelTileOverrides.value[coords.x][coords.y] & mask);
+	}
+	return HasAnyOf(properties, property);
 }
 
 void ApplyLevelSOLDataFixes(dungeon_type type);
