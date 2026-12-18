@@ -5407,7 +5407,7 @@ void TintBlock(uint32_t *block, int count, SDL_Color c, int times)
  * the owners of its 3 x 3 neighbourhood, smoothed with a Gaussian of one original pixel (EdgeTables), say how much of each HD pixel lies on
  * its own side of the smooth edge, and the pixel is blended with the other owner's colour there (its nearest block's nearest HD pixel).
  * Left alone: a block with another owner on two opposite sides (a feature one original pixel wide, a rope, a hanging sack: it would melt),
- * two floor pieces (a floor's diamond borders are its texture, not an edge), two owners of about the same colour (a floor that continues
+ * a straight edge (owners that change along rows only or columns only: a wall's vertical side, a piece's level top or bottom), two floor pieces (a floor's diamond borders are its texture, not an edge), two owners of about the same colour (a floor that continues
  * across), and anything that isn't a pillar (sprites, props and the panels keep their own edges). DEVILUTIONX_HD_EDGEAA=0 turns it off.
  */
 constexpr uint32_t EdgeFloorBit = 1U << 30;
@@ -5526,6 +5526,12 @@ void EdgeBlockRows(const uint32_t *frame, int stride, int w, int h, int y0, int 
 				if (nb[k] == a) maskA |= 1 << k;
 				if (k != 4 && nb[k] == b) maskB |= 1 << (k < 4 ? k : k - 1);
 			}
+			// a straight edge (the owners round it change along rows only, or columns only) is drawn as it is: only a staircase is smoothed
+			const auto uniform = [&](int a0, int step) {
+				const int bits = ((maskA >> a0) & 1) | (((maskA >> (a0 + step)) & 1) << 1) | (((maskA >> (a0 + 2 * step)) & 1) << 2);
+				return bits == 0 || bits == 7;
+			};
+			if ((uniform(0, 1) && uniform(3, 1) && uniform(6, 1)) || (uniform(0, 3) && uniform(1, 3) && uniform(2, 3))) continue;
 			// the two sides' colours: this block and the nearest side block of b
 			const uint32_t *blk = frame + static_cast<size_t>(by) * n * stride + static_cast<size_t>(bx) * n;
 			int side = -1;
