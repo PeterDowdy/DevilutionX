@@ -5397,6 +5397,186 @@ void TintBlock(uint32_t *block, int count, SDL_Color c, int times)
 	}
 }
 
+/**
+ * Edge smoothing between pillars. The layer picks the picture of each N x N block by the original pixel, so where two pillars meet the HD
+ * art changes along the 1997 masks: a straight edge of the art (a wall cap against what is behind it, a table against the floor, a lintel
+ * against the ground) is drawn as a staircase of N-pixel steps (8 x 4 for a 2:1 edge at scale 4, 16 x 8 in the Z zoom), as is the line
+ * where a wall's see-through part starts (the 1997 see-through masks) and a pillar's edge against the black the game fills unlit squares
+ * with. ComposeRows notes each pixel's owner (EdgeOwner: the pillar draw and whether it is its see-through part, or that black); afterwards
+ * (EdgeBlockRows, EdgeWriteRows, a band of rows per compose thread) every block of an owner with another owner beside it is drawn again:
+ * the owners of its 3 x 3 neighbourhood, smoothed with a Gaussian of one original pixel (EdgeTables), say how much of each HD pixel lies on
+ * its own side of the smooth edge, and the pixel is blended with the other owner's colour there (its nearest block's nearest HD pixel).
+ * Left alone: a block with another owner on two opposite sides (a feature one original pixel wide, a rope, a hanging sack: it would melt),
+ * two floor pieces (a floor's diamond borders are its texture, not an edge), two owners of about the same colour (a floor that continues
+ * across), and anything that isn't a pillar (sprites, props and the panels keep their own edges). DEVILUTIONX_HD_EDGEAA=0 turns it off.
+ */
+constexpr uint32_t EdgeFloorBit = 1U << 30;
+constexpr uint32_t EdgeVoid = 0xFFFFFFFFU;
+std::vector<uint32_t> EdgeOwner; ///< per original pixel of the picture being composed (ComposeRows): 0 none, EdgeVoid, else a pillar draw
+int EdgeOwnerW = 0;              ///< its width, 0 while edge smoothing is off for the picture
+struct EdgeBlock {
+	uint32_t at;    ///< frame index of the block's top-left HD pixel
+	uint32_t px[64];
+};
+std::vector<std::vector<EdgeBlock>> EdgeBlocks; ///< per compose thread: the blocks drawn again, written after every thread is done
+struct EdgeTables {
+	int n = 0;
+	std::vector<float> own;      ///< [n * n][512]: the smoothed share of the block's owner at each HD pixel, by which of the 3 x 3 are its
+	std::vector<uint8_t> nearest; ///< [n * n][256]: of the 8 neighbours (bit k), the one nearest each HD pixel (its index 0..8, 4 = none)
+};
+EdgeTables EdgeTab;
+
+bool EdgeAAEnabled()
+{
+	static const bool on = [] { const char *e = std::getenv("DEVILUTIONX_HD_EDGEAA"); return e == nullptr || std::atoi(e) != 0; }();
+	return on;
+}
+
+void PrepareEdgeTables(int n)
+{
+	if (EdgeTab.n == n) return;
+	EdgeTab.n = n;
+	EdgeTab.own.assign(static_cast<size_t>(n) * n * 512, 0.0f);
+	EdgeTab.nearest.assign(static_cast<size_t>(n) * n * 256, 4);
+	for (int j = 0; j < n; ++j) {
+		for (int i = 0; i < n; ++i) {
+			const float px = (i + 0.5f) / n - 0.5f, py = (j + 0.5f) / n - 0.5f;
+			float wt[9], dist[9];
+			float tot = 0;
+			for (int k = 0; k < 9; ++k) {
+				const float dx = px - (k % 3 - 1), dy = py - (k / 3 - 1);
+				dist[k] = dx * dx + dy * dy;
+				wt[k] = std::exp(-dist[k] / 2.0f); // (sigma: one original pixel)
+				tot += wt[k];
+			}
+			const size_t at = static_cast<size_t>(j * n + i);
+			for (int mask = 0; mask < 512; ++mask) {
+				float own = 0;
+				for (int k = 0; k < 9; ++k)
+					if ((mask >> k) & 1) own += wt[k];
+				EdgeTab.own[at * 512 + mask] = own / tot;
+			}
+			for (int mask = 0; mask < 256; ++mask) {
+				float best = 1e9f;
+				uint8_t pick = 4;
+				for (int b = 0; b < 8; ++b) {
+					if (((mask >> b) & 1) == 0) continue;
+					const int k = b < 4 ? b : b + 1; // (bit b of the 8 neighbours, the centre 4 left out)
+					if (dist[k] < best) {
+						best = dist[k];
+						pick = static_cast<uint8_t>(k);
+					}
+				}
+				EdgeTab.nearest[at * 256 + mask] = pick;
+			}
+		}
+	}
+}
+
+/** The owner ComposeRows notes for a pixel: its pillar draw (and see-through part and floor pass), the black of an unlit square, or none. */
+inline uint32_t EdgeOwnerOf(const HdImage *img, const PixelProvenance *p, uint8_t index)
+{
+	if (img != nullptr) {
+		if (!img->isTile || p->serial == 0) return 0;
+		const uint32_t draw = ((p->serial << 1) | (p->blend != 0 ? 1U : 0U)) & (EdgeFloorBit - 1);
+		return (draw != 0 ? draw : 2U) | (p->floor != 0 ? EdgeFloorBit : 0U);
+	}
+	return index == 0 && (p == nullptr || p->blend == 0) ? EdgeVoid : 0;
+}
+
+void EdgeBlockRows(const uint32_t *frame, int stride, int w, int h, int y0, int y1, std::vector<EdgeBlock> &out)
+{
+	const int n = EdgeTab.n;
+	constexpr float Gate = 6.0f;   // mean luma (0..255) difference of the two sides below which they count as one surface
+	constexpr float Width = 0.35f; // half the width of the soft edge, as a share of the smoothed owner weight
+	const uint32_t *own = EdgeOwner.data();
+	const auto ownerAt = [&](int x, int y) -> uint32_t { return (x < 0 || y < 0 || x >= w || y >= h) ? 0 : own[static_cast<size_t>(y) * EdgeOwnerW + x]; };
+	const auto luma = [](uint32_t c) { return 299 * ((c >> 16) & 0xFF) + 587 * ((c >> 8) & 0xFF) + 114 * (c & 0xFF); };
+	for (int by = y0; by < y1; ++by) {
+		const uint32_t *row = own + static_cast<size_t>(by) * EdgeOwnerW;
+		for (int bx = 0; bx < w; ++bx) {
+			const uint32_t a = row[bx];
+			if (a == 0) continue;
+			const uint32_t l = bx > 0 ? row[bx - 1] : 0, r = bx + 1 < w ? row[bx + 1] : 0;
+			const uint32_t u = ownerAt(bx, by - 1), d = ownerAt(bx, by + 1);
+			const bool dl = l != a && l != 0, dr = r != a && r != 0, du = u != a && u != 0, dd = d != a && d != 0;
+			if (!(dl || dr || du || dd)) continue;
+			if ((l != a && r != a) || (u != a && d != a)) continue; // one original pixel wide: kept as it is
+			uint32_t nb[9];
+			for (int k = 0; k < 9; ++k)
+				nb[k] = ownerAt(bx + k % 3 - 1, by + k / 3 - 1);
+			// the other owner: the one beside it most (sides count twice, corners once)
+			uint32_t b = 0;
+			int bestW = 0;
+			for (int k = 0; k < 9; ++k) {
+				const uint32_t o = nb[k];
+				if (o == 0 || o == a) continue;
+				int wsum = 0;
+				for (int k2 = 0; k2 < 9; ++k2)
+					if (nb[k2] == o) wsum += (k2 % 2 == 1) ? 2 : 1;
+				if (wsum > bestW) {
+					bestW = wsum;
+					b = o;
+				}
+			}
+			if (b == 0) continue;
+			if ((a != EdgeVoid && (a & EdgeFloorBit) != 0) && (b != EdgeVoid && (b & EdgeFloorBit) != 0)) continue; // floor against floor
+			int maskA = 0, maskB = 0;
+			for (int k = 0; k < 9; ++k) {
+				if (nb[k] == a) maskA |= 1 << k;
+				if (k != 4 && nb[k] == b) maskB |= 1 << (k < 4 ? k : k - 1);
+			}
+			// the two sides' colours: this block and the nearest side block of b
+			const uint32_t *blk = frame + static_cast<size_t>(by) * n * stride + static_cast<size_t>(bx) * n;
+			int side = -1;
+			for (const int k : { 1, 3, 5, 7, 0, 2, 6, 8 })
+				if (nb[k] == b) {
+					side = k;
+					break;
+				}
+			const uint32_t *oblk = frame + static_cast<size_t>(by + side / 3 - 1) * n * stride + static_cast<size_t>(bx + side % 3 - 1) * n;
+			int64_t lumA = 0, lumB = 0;
+			for (int j = 0; j < n; ++j)
+				for (int i = 0; i < n; ++i) {
+					lumA += luma(blk[static_cast<size_t>(j) * stride + i]);
+					lumB += luma(oblk[static_cast<size_t>(j) * stride + i]);
+				}
+			if (std::abs(lumA - lumB) < static_cast<int64_t>(Gate * 1000.0f) * n * n) continue;
+			EdgeBlock eb;
+			eb.at = static_cast<uint32_t>(blk - frame);
+			bool changed = false;
+			for (int j = 0; j < n; ++j) {
+				for (int i = 0; i < n; ++i) {
+					const size_t t = static_cast<size_t>(j * n + i);
+					const uint32_t mine = blk[static_cast<size_t>(j) * stride + i];
+					const float cov = std::clamp((EdgeTab.own[t * 512 + maskA] - 0.5f) / (2 * Width) + 0.5f, 0.0f, 1.0f);
+					if (cov >= 1.0f) {
+						eb.px[t] = mine;
+						continue;
+					}
+					const int k = EdgeTab.nearest[t * 256 + maskB];
+					const int sx = std::clamp(bx * n + i, (bx + k % 3 - 1) * n, (bx + k % 3 - 1) * n + n - 1);
+					const int sy = std::clamp(by * n + j, (by + k / 3 - 1) * n, (by + k / 3 - 1) * n + n - 1);
+					const uint32_t theirs = frame[static_cast<size_t>(sy) * stride + sx];
+					const uint32_t c8 = static_cast<uint32_t>(cov * 256.0f + 0.5f);
+					const auto mix = [&](int s) { return ((((mine >> s) & 0xFF) * c8 + ((theirs >> s) & 0xFF) * (256 - c8) + 128) >> 8) << s; };
+					eb.px[t] = 0xFF000000U | mix(16) | mix(8) | mix(0);
+					changed = true;
+				}
+			}
+			if (changed) out.push_back(eb);
+		}
+	}
+}
+
+void EdgeWriteRows(uint32_t *frame, int stride, const std::vector<EdgeBlock> &blocks)
+{
+	const int n = EdgeTab.n;
+	for (const EdgeBlock &eb : blocks)
+		for (int j = 0; j < n; ++j)
+			std::memcpy(frame + eb.at + static_cast<size_t>(j) * stride, eb.px + j * n, sizeof(uint32_t) * n);
+}
+
 void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frameStride, std::atomic<int> *nextRow = nullptr, int chunk = 0)
 {
 	const int w = pal->w;
@@ -5495,6 +5675,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	};
 	auto runRange = [&](int ry0, int ry1) {
 		for (int y = ry0; y < ry1; ++y) {
+			uint32_t *ownerRow = EdgeOwnerW == w ? &EdgeOwner[static_cast<size_t>(y) * EdgeOwnerW] : nullptr; // (edge smoothing: each pixel's owner)
 			for (int x = 0; x < w; ++x) {
 				const size_t at = static_cast<size_t>(y) * pal->pitch + x;
 				const uint8_t index = pixels[at];
@@ -5503,7 +5684,9 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 				uint32_t *dst = &frameBuf[static_cast<size_t>(y) * n * outW + static_cast<size_t>(x) * n];
 				const PixelProvenance *p = havePlane ? &Src.plane[at] : nullptr; // (PrepareRows cleared the pixels drawn before the view was drawn anew)
 				const HdImage *img = p != nullptr && p->image != 0 && p->written == index ? &Images[p->image] : nullptr;
+				if (ownerRow != nullptr) ownerRow[x] = EdgeOwnerOf(img, p, index);
 				if (img == nullptr && p != nullptr && zoomed(*p, index, x, y)) {
+					if (ownerRow != nullptr) ownerRow[x] = 0;
 					zoomBlock(x, y, dst, outW);
 					continue;
 				}
@@ -6111,6 +6294,14 @@ struct ComposePool {
 		}
 		const int y0 = t * rows;
 		const int y1 = std::min(pal->h, y0 + rows);
+		if (myPhase == 6) { // edge smoothing (EdgeBlockRows): this thread's band, read only
+			if (y0 < y1) EdgeBlockRows(buf, stride, pal->w, pal->h, y0, y1, EdgeBlocks[t]);
+			return;
+		}
+		if (myPhase == 7) { // ... and its blocks written, once every band is read
+			EdgeWriteRows(buf, stride, EdgeBlocks[t]);
+			return;
+		}
 		if (y0 < y1) RunBand(myPhase, pal, buf, stride, y0, y1);
 	}
 
@@ -6272,9 +6463,24 @@ void ComposePass(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 		PrepareGrades(pal->format->palette->colors);
 	}
 	PrepareDynamicLighting(pal);
+	const bool edges = havePlane && EdgeAAEnabled() && Scale >= 2 && Scale <= 8;
+	if (edges) {
+		PrepareEdgeTables(Scale);
+		EdgeOwner.resize(static_cast<size_t>(pal->w) * pal->h); // (ComposeRows writes every pixel's)
+		EdgeOwnerW = pal->w;
+	}
 	{
 		const PhaseTimer timer(perf::Rows);
 		pool.Dispatch(2, pal, frameBuf, frameStride, rows, grading);
+	}
+	if (edges) {
+		const PhaseTimer timer(perf::Edges);
+		EdgeBlocks.resize(std::max(threads, 1));
+		for (auto &v : EdgeBlocks)
+			v.clear();
+		pool.Dispatch(6, pal, frameBuf, frameStride, rows, grading);
+		pool.Dispatch(7, pal, frameBuf, frameStride, rows, grading);
+		EdgeOwnerW = 0;
 	}
 	if (!Src.overlays->empty()) {
 		// by bands of rows on the compose threads (perf-1201: 30-55 ms on the main thread in a fight); each band takes the layers in their
