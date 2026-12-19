@@ -52,7 +52,7 @@ double ProcessCpuMs()
 }
 
 constexpr const char *Names[PhaseCount] = { "drawview", "drawui", "drawmain", "collect", "spawn", "prepare", "merge", "rows", "overlays", "icons", "dump",
-	"upload", "copy", "flip", "wait", "snap" };
+	"upload", "copy", "flip", "wait", "snap", "edges" };
 
 long RssKb()
 {

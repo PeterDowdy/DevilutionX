@@ -29,6 +29,7 @@ enum Phase : uint8_t {
 	Flip,     ///< SDL_RenderPresent
 	Wait,     ///< (pipelined) the main thread waiting for the frame being composed
 	Snap,     ///< (pipelined) copying what composing the frame reads (hd.cpp TakeSnapshot)
+	Edges,    ///< Compose: edge smoothing between pillars (EdgeBlockRows, EdgeWriteRows)
 	PhaseCount
 };
 
