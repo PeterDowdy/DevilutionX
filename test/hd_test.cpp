@@ -2921,6 +2921,77 @@ TEST(HdTest, ASeeThroughWallShowsWhatIsBehindItAndLeavesItsLightLevelAlone)
 	SDL_FreeSurface(frame);
 }
 
+/** Pillar 7 (BackArt) drawn whole, and pillar 8 (FrontArt) over it as a left triangle: the 1997 staircase edge between two pillars. */
+SDL_Surface *DrawStaircaseBetweenPillars(const std::string &name)
+{
+	const fs::path pack = fs::temp_directory_path() / ("devilutionx_hd_" + name);
+	const fs::path dump = pack / "dump";
+	fs::remove_all(pack);
+	fs::create_directories(dump);
+	const std::array<SDL_Color, 256> colors = Palette();
+	{
+		fs::create_directories(pack / "palettes");
+		std::ofstream pal(pack / "palettes/test.pal", std::ios::binary);
+		for (const SDL_Color &c : colors)
+			pal << c.r << c.g << c.b;
+		std::ofstream index(pack / "hd.txt");
+		index << "scale 2\n";
+		WriteTileArt(pack, "tile/stair/7.png", BackArt, 128, 64, index);
+		WriteTileArt(pack, "tile/stair/8.png", FrontArt, 128, 64, index);
+	}
+	setenv("DEVILUTIONX_HD_PACK", pack.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP", dump.string().c_str(), 1);
+	setenv("DEVILUTIONX_HD_DUMP_EVERY", "1", 1);
+	hd::Init();
+	if (!hd::Enabled()) return nullptr;
+	SDL_Surface *pal = SDL_CreateRGBSurfaceWithFormat(0, 64, 32, 8, SDL_PIXELFORMAT_INDEX8);
+	SDL_SetPaletteColors(pal->format->palette, colors.data(), 0, 256);
+	SDL_FillRect(pal, nullptr, 0);
+	hd::SetTarget(pal);
+	hd::SetTileset("stair"); // (a tileset of its own: pillar art by file name outlives hd::Init)
+	{
+		const Surface out(pal);
+		const FullLight light(pal);
+		{
+			const hd::PillarScope pillar(out, { 0, 31 }, 7, 1);
+			hd::DrawTile(out, light.map(), { 0, 31 }, TileType::Square, 32, MaskType::Solid);
+		}
+		const hd::PillarScope pillar(out, { 0, 31 }, 8, 1);
+		hd::DrawTile(out, light.map(), { 0, 31 }, TileType::LeftTriangle, 32, MaskType::Solid);
+	}
+	hd::Present(nullptr, pal);
+	SDL_Surface *frame = LoadFrame(dump);
+	hd::SetTileset("");
+	SDL_FreeSurface(pal);
+	fs::remove_all(pack);
+	return frame;
+}
+
+TEST(HdTest, TheStaircaseBetweenTwoPillarsIsDrawnAsASmoothEdge)
+{
+	SDL_Surface *frame = DrawStaircaseBetweenPillars("staircase");
+	ASSERT_NE(frame, nullptr);
+	// away from the edge each pillar is its own art
+	ExpectColor(At(frame, 4, 62), BackArt.r, BackArt.g, BackArt.b, "the pillar behind, away from the edge");
+	ExpectColor(At(frame, 62, 46), FrontArt.r, FrontArt.g, FrontArt.b, "the pillar in front, away from the edge");
+	// along the staircase (original row 23: the front pillar from x 14) the HD pixels blend the two: a smooth edge, not 2 x 2 steps
+	int mixed = 0;
+	for (int y = 40; y < 56; ++y) {
+		for (int x = 0; x < 64; ++x) {
+			const SDL_Color c = At(frame, x, y);
+			const bool front = c.r == FrontArt.r && c.g == FrontArt.g && c.b == FrontArt.b;
+			const bool back = c.r == BackArt.r && c.g == BackArt.g && c.b == BackArt.b;
+			if (!front && !back) {
+				++mixed;
+				EXPECT_GE(c.g, FrontArt.g) << "a blend of the two at " << x << "," << y;
+				EXPECT_LE(c.g, BackArt.g) << "a blend of the two at " << x << "," << y;
+			}
+		}
+	}
+	EXPECT_GT(mixed, 16) << "the staircase's HD pixels are blended along the edge";
+	SDL_FreeSurface(frame);
+}
+
 TEST(HdTest, APillarDrawsItsArtForThePositionWhenThePackHasSome)
 {
 	SDL_Surface *variant = DrawPillarAt("tile_variant", "tileperiod t 2\n", { 17, 20 }); // 17 % 2 = 1, 20 % 2 = 0: 7@1-0

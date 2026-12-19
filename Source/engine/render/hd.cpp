@@ -98,9 +98,13 @@ struct HdImage {
 	bool font = false;                 ///< a font glyph's art ("sprite/fonts/"): graded per draw even through a text-colour TRN
 	bool isTile = false;               ///< a dungeon tile/pillar ("tile/...")
 	bool isProp = false;               ///< a 3D prop ("prop/...")
+	bool levelArt = false;             ///< a level's own sprite drawn as part of its walls (an arch, a door: "sprite/levels/...", not a patron)
 	bool hasShadow2 = false;           ///< PNG tEXt "hdextras" contains "shadow2" (baked ground ellipse beneath feet)
 	std::vector<uint8_t> normalRgb;    ///< optional companion normal+roughness map (storedRows*w*3 RGB: R=enc(Nx), G=enc(Ny), B=roughness; 0,0,0 = mask 0)
 	std::vector<uint8_t> laidNormal;   ///< a composed frame's normal map as ComposeLayers laid it (w*h RGBA), until LoadNormalMap keeps it as normalRgb
+	std::vector<uint8_t> normalKinds;  ///< a pillar's: per Scale x Scale block of its normal map, the share of its pixels that face up (0..250), 255 none with a
+	                                   ///< normal
+	std::vector<uint8_t> normalRaised; ///< a pillar's: per block, 1 when an upright face of the pillar stands below it, off its floor diamond (a raised top)
 	std::vector<uint8_t> cycle;        ///< optional companion cycle map (storedRows*w: per HD pixel the palette index it cycles as, 0 none; LoadCycleMap)
 	std::vector<uint8_t> reach;        ///< per original pixel: the art is opaque somewhere in its block (free silhouettes; made when first needed)
 	std::vector<uint8_t> artSource;    ///< per original pixel: nearest reference-palette index of the HD art's block (for colour cycling)
@@ -1382,12 +1386,57 @@ void KeepNormalMap(const std::vector<uint8_t> &rgba, HdImage &img)
 }
 
 /**
+ * Notes, per Scale x Scale block of a pillar's normal map, the share of its pixels that face up (nz > 0.85: the dynamic lights' floor
+ * model; the rest the wall model). SampleBlockDynamicLit lights each HD pixel by both models in that share, the shares of the blocks round
+ * it interpolated, so where a surface turns the light follows it smoothly instead of in blocks, and a noisy normal map makes no speckle.
+ * Made once with the map: a block of one kind costs nothing.
+ */
+void KeepNormalKinds(HdImage &img)
+{
+	img.normalKinds.clear();
+	const int n = Scale;
+	if (n <= 0 || img.w % n != 0 || img.h % n != 0 || img.normalRgb.empty()) return;
+	const int bw = img.w / n;
+	const int bh = img.h / n;
+	std::vector<uint16_t> up(static_cast<size_t>(bw) * bh, 0), all(static_cast<size_t>(bw) * bh, 0);
+	for (int r = 0; r < img.storedRows; ++r) {
+		const uint8_t *row = &img.normalRgb[static_cast<size_t>(r) * img.w * 3];
+		const size_t at = static_cast<size_t>((img.storedTop + r) / n) * bw;
+		for (int x = 0; x < img.w; ++x) {
+			const uint8_t *rn = &row[x * 3];
+			if (rn[0] == 0 && rn[1] == 0) continue;
+			const float nx = rn[0] * (2.0f / 255.0f) - 1.0f, ny = rn[1] * (2.0f / 255.0f) - 1.0f;
+			++all[at + x / n];
+			if (nx * nx + ny * ny < 0.2775f) ++up[at + x / n]; // (nz > 0.85: nx^2 + ny^2 < 1 - 0.85^2)
+		}
+	}
+	img.normalKinds.resize(up.size());
+	for (size_t i = 0; i < up.size(); ++i)
+		img.normalKinds[i] = all[i] == 0 ? 255 : static_cast<uint8_t>((up[i] * 250 + all[i] / 2) / all[i]);
+	// A raised top: a block with an upright face of the pillar below it in its column, that face off the floor diamond (a wall's cap over its
+	// face, a bone ridge). A top over ground only (a dirt fill's, a cave's) is not.
+	img.normalRaised.assign(up.size(), 0);
+	for (int bx = 0; bx < bw; ++bx) {
+		bool wallBelow = false;
+		for (int by = bh - 1; by >= 0; --by) {
+			const size_t i = static_cast<size_t>(by) * bw + bx;
+			img.normalRaised[i] = wallBelow ? 1 : 0;
+			const float up2 = static_cast<float>(bh - by) - 0.5f; // (original pixels up from the bottom row, at the block's centre)
+			const bool onDiamond = std::abs(bx + 0.5f - 32.0f) * (1.0f / 32.0f) + std::abs(up2 - 16.0f) * (1.0f / 16.0f) <= 1.0f;
+			if (!onDiamond && img.normalKinds[i] != 255 && img.normalKinds[i] < 125) wallBelow = true;
+		}
+	}
+}
+
+/**
  * Loads an optional companion normal+roughness PNG from ``normal/<file>`` into compact 3-byte/px ``img.normalRgb``. A composed frame has no
  * file of its own: its normal map is the one ComposeLayers laid from its pieces' (``img.laidNormal``).
  */
 void LoadNormalMap(const std::string &file, HdImage &img)
 {
 	img.normalRgb.clear();
+	img.normalKinds.clear();
+	img.normalRaised.clear();
 	std::vector<uint8_t> composed;
 	composed.swap(img.laidNormal);
 	if (img.w <= 0 || img.h <= 0 || img.storedRows <= 0) return;
@@ -1404,6 +1453,7 @@ void LoadNormalMap(const std::string &file, HdImage &img)
 	if (!ReadNormalRgba(file, rgba, w, h)) return;
 	if (w == img.w && h == img.h) {
 		KeepNormalMap(rgba, img);
+		if (file.compare(0, 5, "tile/") == 0) KeepNormalKinds(img);
 	} else {
 		LogWarn("HD: ignoring normal map normal/{} ({}x{} does not match albedo {}x{})", file, w, h, img.w, img.h);
 	}
@@ -1613,7 +1663,7 @@ void FinishLoad(const std::string &file, const std::string &palette, bool keepCl
 	LoadNormalMap(file, img);
 	LoadCycleMap(file, img);
 	img.bytes = 0;
-	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgb.size() + img.cycle.size() + img.shadowMask.size());
+	AddBytes(img, img.px.size() * sizeof(uint32_t) + img.idx.size() + img.colours.size() * sizeof(uint32_t) + img.normalRgb.size() + img.normalKinds.size() + img.normalRaised.size() + img.cycle.size() + img.shadowMask.size());
 	img.resident = true;
 	++LoadCount;
 }
@@ -1655,6 +1705,8 @@ void InstallPixels(HdImage &dst, HdImage &src)
 	dst.shadowIndex = src.shadowIndex;
 	dst.shadowMask = std::move(src.shadowMask);
 	dst.normalRgb = std::move(src.normalRgb);
+	dst.normalKinds = std::move(src.normalKinds);
+	dst.normalRaised = std::move(src.normalRaised);
 	dst.cycle = std::move(src.cycle);
 	dst.hasRef = src.hasRef;
 	dst.townRef = src.townRef;
@@ -1688,6 +1740,8 @@ void Unload(HdImage &img)
 	std::vector<uint8_t>().swap(img.outlineAlpha);
 	std::vector<uint8_t>().swap(img.outlineReach);
 	std::vector<uint8_t>().swap(img.normalRgb);
+	std::vector<uint8_t>().swap(img.normalKinds);
+	std::vector<uint8_t>().swap(img.normalRaised);
 	std::vector<uint8_t>().swap(img.cycle);
 	std::vector<uint8_t>().swap(img.shadowMask);
 	img.resident = false;
@@ -1941,6 +1995,11 @@ bool Reload(uint32_t id)
 	img.failed = true;
 	return false;
 }
+/** A level's own sprite drawn as part of its walls and arches ("sprite/levels/...", "sprite/nlevels/..."; a tavern's patrons are figures). */
+bool LevelArtFile(std::string_view file)
+{
+	return (file.rfind("sprite/levels/", 0) == 0 || file.rfind("sprite/nlevels/", 0) == 0) && file.find("/patrons/") == std::string_view::npos;
+}
 
 /** An image of the pack file ``file`` (PackImage: its reference palette ``palette``) for a sprite of ``loW`` x ``loH``, its pixels not loaded. */
 HdImage DescribeImage(const std::string &file, const std::string &palette, int loW, int loH)
@@ -1964,6 +2023,7 @@ HdImage DescribeImage(const std::string &file, const std::string &palette, int l
 	img.font = file.rfind("sprite/fonts/", 0) == 0;
 	img.isTile = file.rfind("tile/", 0) == 0;
 	img.isProp = file.rfind("prop/", 0) == 0;
+	img.levelArt = LevelArtFile(file);
 	if (file.compare(0, 7, "sprite/") == 0 || (held && !LayeredFile(file))) {
 		ReadBox(file, img); // (a composed frame's box is its layers')
 		const std::string extras = PackText(file, "hdextras");
@@ -4666,6 +4726,13 @@ inline DecodedNormal DecodeNormalFast(uint8_t r, uint8_t g, uint8_t b, const Col
 	return out;
 }
 
+// (the per-block light models and the 4-wide shading below are lambdas for clarity; they must cost what the inline code did)
+#if defined(__GNUC__) || defined(__clang__)
+#define HD_INLINE_LAMBDA __attribute__((always_inline))
+#else
+#define HD_INLINE_LAMBDA
+#endif
+
 bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, int y, SDL_Color c, uint32_t *dst, int outW, const uint32_t *under,
     float floorFactor, int footRow, const SDL_Color *live, OutlineCache *outlineCache, bool daylightAdditive = false, bool *daylightUnlit = nullptr)
 {
@@ -4729,6 +4796,10 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 	const DecodedNormal fallbackSprite { 0.38f, 0.38f, 0.84f, 0.72f };
 
 	// Precompute smooth per-1x-pixel world position, dLight fog-of-war envelope, and active light vectors once for the entire n x n HD block.
+	// A pillar's pixel lies on the ground under it when its normal faces up (a floor, a table top, a beam's top), else on a wall standing on
+	// the pillar's own square: the two give the light different places in the world. A block whose HD pixels are of both kinds (where a
+	// surface turns, a beam's top against the wall's face) gets both (LightModel), and each HD pixel takes the one its own normal says, so the
+	// light follows the art's edges, not the 1x blocks.
 	const float cx1 = static_cast<float>(x) + 0.5f;
 	const float cy1 = static_cast<float>(y) + 0.5f;
 	DecodedNormal repNrm = p.floor != 0 ? fallbackFloor : (img.isTile ? fallbackTile : fallbackSprite);
@@ -4745,26 +4816,106 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		}
 	}
 	const bool isFloorBlock = p.floor != 0 || (img.isTile && repNrm.nz > 0.85f);
-	float footSy = cy1;
-	float pz = 0.0f;
-	if (!isFloorBlock) {
-		if (img.isTile) {
-			const float wallSlope = 0.5f * std::clamp(repNrm.ny - repNrm.nx, -1.0f, 1.0f);
-			footSy = static_cast<float>(p.top + img.loH - 16) + wallSlope * (cx1 - static_cast<float>(p.left + 32));
-		} else {
-			footSy = static_cast<float>(footRow); // (the draw's own floor point: FootRowOf)
-		}
-		pz = std::max(0.0f, (footSy - cy1) * (1.0f / 32.0f));
+	// A pillar's ground is its floor diamond (the bottom 32 rows' diamond of its picture). Above it, a pixel that faces up may be ground of
+	// the squares behind drawn over them (a cave's or a dirt fill's top) or a raised top (a wall's cap, a bone ridge): the floor model lights
+	// it as the ground behind, which for a raised top can lie in the dark. On a raised top (normalRaised: an upright face of the pillar below
+	// it, off the diamond) the floor model may only add light to the wall model's
+	// (each HD pixel: wall + share * max(0, floor - wall)), never take it away; on the diamond the two mix as they are. The change from one
+	// rule to the other fades over DiamondFade (diamond units: 1/16 is one original pixel up).
+	constexpr float DiamondFade = 0.125f;
+	const auto diamondDist = [&](float px, float py) { // (pillar picture coordinates, original pixels from its top-left)
+		const float up = static_cast<float>(img.loH) - py;
+		return std::abs(px - 32.0f) * (1.0f / 32.0f) + std::abs(up - 16.0f) * (1.0f / 16.0f);
+	};
+	int groundState = 1; // 1 the block lies wholly on the diamond, or isn't a raised top; 0 wholly off it (and its fade); 2 across its edge
+	if (img.isTile && p.floor == 0 && inArt && img.normalRaised.size() == static_cast<size_t>(img.loW) * img.loH
+	    && img.normalRaised[static_cast<size_t>(sy) * img.loW + sx] != 0) {
+		float dmin = 1e9f, dmax = 0.0f;
+		for (const float cy : { 0.0f, 1.0f })
+			for (const float cx : { 0.0f, 1.0f }) {
+				const float d = diamondDist(static_cast<float>(sx) + cx, static_cast<float>(sy) + cy);
+				dmin = std::min(dmin, d);
+				dmax = std::max(dmax, d);
+			}
+		// (the diamond's tips can lie inside a block whose corners are all off it)
+		const float tipX = std::clamp(32.0f, static_cast<float>(sx), static_cast<float>(sx + 1));
+		const float tipY = std::clamp(static_cast<float>(img.loH - 16), static_cast<float>(sy), static_cast<float>(sy + 1));
+		dmin = std::min(dmin, diamondDist(tipX, tipY));
+		groundState = dmin >= 1.0f + DiamondFade ? 0 : (dmax <= 1.0f ? 1 : 2);
 	}
-	const float dxCam = cx1 - dl.camCx;
-	const float dyCam = footSy - dl.camCy;
-	const float tx = dl.camTx + dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
-	const float ty = dl.camTy - dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
 
-	const float dlTx = isFloorBlock ? tx : tx + repNrm.nx * 0.35f;
-	const float dlTy = isFloorBlock ? ty : ty + repNrm.ny * 0.35f;
-	float dLightVal = dl.dungeonLightGrid.empty() ? static_cast<float>(p.light) : SampleDLightBilinear(dl, dlTx, dlTy);
-	if (p.shade == ShadeLevel && p.light == 15 && dLightVal >= 14.5f) dLightVal = 15.0f;
+	// Each HD pixel's share of the floor model (upShare), from the blocks' shares (normalKinds) interpolated at the pixel; a block whose
+	// pixels all have its own model's share is lit by that model alone, as before. ``otherNrm``: the other model's normal.
+	bool mixed = false;
+	float upShare[64];
+	float onGround[64]; // (per HD pixel: 1 on the floor diamond, 0 off it: see groundState)
+	DecodedNormal otherNrm = isFloorBlock ? fallbackTile : fallbackFloor;
+	if (img.isTile && p.floor == 0 && inArt && hasNormal && exactScale && n <= 8 && img.normalKinds.size() == static_cast<size_t>(img.loW) * img.loH
+	    && img.normalKinds[static_cast<size_t>(sy) * img.loW + sx] != 255) {
+		const uint8_t *kinds = img.normalKinds.data();
+		const float own = kinds[static_cast<size_t>(sy) * img.loW + sx] * (1.0f / 250.0f);
+		const auto shareAt = [&](int bx2, int by2) {
+			if (bx2 < 0 || by2 < 0 || bx2 >= img.loW || by2 >= img.loH) return own;
+			const uint8_t k = kinds[static_cast<size_t>(by2) * img.loW + bx2];
+			return k == 255 ? own : k * (1.0f / 250.0f);
+		};
+		const float target = isFloorBlock ? 1.0f : 0.0f;
+		// (most blocks: they and the eight round them are all of the block's own kind: nothing to interpolate)
+		const uint8_t pure = isFloorBlock ? 250 : 0;
+		bool allPure = true;
+		for (int dy = -1; dy <= 1 && allPure; ++dy)
+			for (int dx = -1; dx <= 1; ++dx) {
+				const int bx2 = sx + dx, by2 = sy + dy;
+				if (bx2 < 0 || by2 < 0 || bx2 >= img.loW || by2 >= img.loH) continue;
+				const uint8_t k = kinds[static_cast<size_t>(by2) * img.loW + bx2];
+				if (k != pure && k != 255) {
+					allPure = false;
+					break;
+				}
+			}
+		for (int j = 0; j < n && !(allPure && (groundState == 1 || !isFloorBlock)); ++j) {
+			const float fy = (j + 0.5f) / n - 0.5f; // (from the block's centre, in blocks)
+			const int ny2 = fy < 0 ? sy - 1 : sy + 1;
+			const float wy = std::abs(fy);
+			for (int i = 0; i < n; ++i) {
+				const float fx = (i + 0.5f) / n - 0.5f;
+				const int nx2 = fx < 0 ? sx - 1 : sx + 1;
+				const float wx = std::abs(fx);
+				const float top = own + (shareAt(nx2, sy) - own) * wx;
+				const float bottom = shareAt(sx, ny2) + (shareAt(nx2, ny2) - shareAt(sx, ny2)) * wx;
+				const float share = allPure ? target : top + (bottom - top) * wy;
+				float ground = 1.0f;
+				if (groundState == 0) {
+					ground = 0.0f;
+				} else if (groundState == 2) {
+					const float d = diamondDist(static_cast<float>(sx) + (i + 0.5f) / n, static_cast<float>(sy) + (j + 0.5f) / n);
+					ground = std::clamp((1.0f + DiamondFade - d) * (1.0f / DiamondFade), 0.0f, 1.0f);
+				}
+				upShare[j * n + i] = share;
+				onGround[j * n + i] = ground;
+				if (std::abs(share - target) > 0.004f || (share > 0.004f && ground < 1.0f)) mixed = true;
+			}
+		}
+	}
+	if (mixed) { // (its other kind's normal: the first pixel of it, else the plain one)
+		bool found = false;
+		for (int j = 0; j < n && !found; ++j) {
+			const int v = exactScale ? (sy * n + j) : std::min(img.h - 1, (sy * n + j) * img.h / (img.loH * n));
+			const uint8_t *rnRow = RowNormal(img, v);
+			if (rnRow == nullptr) break;
+			for (int i = 0; i < n; ++i) {
+				const uint8_t *rn = &rnRow[us[i] * 3];
+				if (rn[0] == 0 && rn[1] == 0) continue;
+				// (nz > 0.85 is nx^2 + ny^2 < 1 - 0.85^2: no square root for the pixels that agree with the block)
+				const float nx = luts.normalComp[rn[0]], ny = luts.normalComp[rn[1]];
+				if ((nx * nx + ny * ny < 0.2775f) != isFloorBlock) {
+					otherNrm = DecodeNormalFast(rn[0], rn[1], rn[2], luts);
+					found = true;
+					break;
+				}
+			}
+		}
+	}
 
 	// A caster's pixels (CastGlowScope): its spell lights them from all sides, even where the dungeon is dark
 	const CastGlow *glow = nullptr;
@@ -4772,18 +4923,6 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		const auto found = Src.drawGlows->find(p.serial);
 		if (found != Src.drawGlows->end()) glow = &found->second;
 	}
-	const bool pitchBlack = dLightVal >= 14.95f && glow == nullptr;
-	if (pitchBlack && !outlined && inArt && !suppressShadow2 && BlockAllOpaque(img, p, x, y, n)) {
-		FillBlock(dst, outW, n, 0xFF000000U);
-		return true;
-	}
-
-	// Use dLight strictly as the dark-edge fog-of-war envelope (dLight >= 11.5..15) so interior lit tiles are not double-darkened.
-	const float fogMask = daylightAdditive ? 1.0f : std::clamp((15.0f - dLightVal) * (1.0f / 3.5f), 0.0f, 1.0f);
-	// (the glow is non-directional: it adds to the ambient, which no normal turns away)
-	const float ambR = daylightAdditive ? 1.0f : ((img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->r : 0.0f));
-	const float ambG = daylightAdditive ? 1.0f : ((img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->g : 0.0f));
-	const float ambB = daylightAdditive ? 1.0f : ((img.figure ? 0.44f : 0.32f) * fogMask + (glow != nullptr ? glow->b : 0.0f));
 
 	constexpr float Vx = 0.6123724f;
 	constexpr float Vy = 0.6123724f;
@@ -4796,10 +4935,46 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		float wr, wg, wb;
 		int shadowLayer;
 	};
-	BlockLight blkLights[MaxBlockLights];
-	int blkCount = 0;
-	bool anyShadow = false;
-	if (!pitchBlack && bin.count > 0) {
+	struct LightModel {
+		float dLightVal = 15.0f;
+		float ambR = 0, ambG = 0, ambB = 0;
+		BlockLight lights[MaxBlockLights];
+		int count = 0;
+		bool anyShadow = false;
+	};
+	const auto buildModel = [&](bool floorModel, const DecodedNormal &mn, LightModel &m) HD_INLINE_LAMBDA {
+		float footSy = cy1;
+		float pz = 0.0f;
+		if (!floorModel) {
+			if (img.isTile) {
+				const float wallSlope = 0.5f * std::clamp(mn.ny - mn.nx, -1.0f, 1.0f);
+				footSy = static_cast<float>(p.top + img.loH - 16) + wallSlope * (cx1 - static_cast<float>(p.left + 32));
+			} else {
+				footSy = static_cast<float>(footRow); // (the draw's own floor point: FootRowOf)
+			}
+			pz = std::max(0.0f, (footSy - cy1) * (1.0f / 32.0f));
+		}
+		const float dxCam = cx1 - dl.camCx;
+		const float dyCam = footSy - dl.camCy;
+		const float tx = dl.camTx + dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
+		const float ty = dl.camTy - dxCam * (1.0f / 64.0f) + dyCam * (1.0f / 32.0f);
+
+		const float dlTx = floorModel ? tx : tx + mn.nx * 0.35f;
+		const float dlTy = floorModel ? ty : ty + mn.ny * 0.35f;
+		m.dLightVal = dl.dungeonLightGrid.empty() ? static_cast<float>(p.light) : SampleDLightBilinear(dl, dlTx, dlTy);
+		if (p.shade == ShadeLevel && p.light == 15 && m.dLightVal >= 14.5f) m.dLightVal = 15.0f;
+		const bool black = m.dLightVal >= 14.95f && glow == nullptr;
+
+		// Use dLight strictly as the dark-edge fog-of-war envelope (dLight >= 11.5..15) so interior lit tiles are not double-darkened.
+		const float fogMask = daylightAdditive ? 1.0f : std::clamp((15.0f - m.dLightVal) * (1.0f / 3.5f), 0.0f, 1.0f);
+		// (the glow is non-directional: it adds to the ambient, which no normal turns away)
+		m.ambR = daylightAdditive ? 1.0f : ((img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->r : 0.0f));
+		m.ambG = daylightAdditive ? 1.0f : ((img.figure ? 0.42f : 0.30f) * fogMask + (glow != nullptr ? glow->g : 0.0f));
+		m.ambB = daylightAdditive ? 1.0f : ((img.figure ? 0.44f : 0.32f) * fogMask + (glow != nullptr ? glow->b : 0.0f));
+
+		m.count = 0;
+		m.anyShadow = false;
+		if (black || bin.count == 0) return;
 		struct CandLight {
 			float score;
 			float dx, dy, dz, d2, weight;
@@ -4807,8 +4982,8 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		};
 		CandLight cands[MaxBlockLights];
 		int candCount = 0;
-		const float visTx = isFloorBlock ? tx : tx + repNrm.nx * 0.45f;
-		const float visTy = isFloorBlock ? ty : ty + repNrm.ny * 0.45f;
+		const float visTx = floorModel ? tx : tx + mn.nx * 0.45f;
+		const float visTy = floorModel ? ty : ty + mn.ny * 0.45f;
 		for (uint8_t k = 0; k < bin.count; ++k) {
 			const uint8_t li = bin.idx[k];
 			const PreparedLight &pl = FrameLights[li];
@@ -4832,14 +5007,14 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 				cands[candCount++] = { score, dx, dy, dz, d2, weight, li };
 			} else {
 				int weakest = 0;
-				for (int m = 1; m < MaxBlockLights; ++m)
-					if (cands[m].score < cands[weakest].score) weakest = m;
+				for (int q = 1; q < MaxBlockLights; ++q)
+					if (cands[q].score < cands[weakest].score) weakest = q;
 				if (score > cands[weakest].score)
 					cands[weakest] = { score, dx, dy, dz, d2, weight, li };
 			}
 		}
 
-		const bool canShadow = isFloorBlock || img.isTile;
+		const bool canShadow = floorModel || img.isTile;
 		const int blkSx0 = x * ShadowScale;
 		const int blkSy0 = y * ShadowScale;
 		const int blkSx1 = blkSx0 + ShadowScale - 1;
@@ -4861,22 +5036,39 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 				const ShadowLayer &sl = ShadowLayers[pl.shadowLayer];
 				if (sl.maxX >= sl.minX && blkSx1 >= sl.minX - 1 && blkSx0 <= sl.maxX + 1 && blkSy1 >= sl.minY - 1 && blkSy0 <= sl.maxY + 1) {
 					sLayer = pl.shadowLayer;
-					anyShadow = true;
+					m.anyShadow = true;
 				}
 			}
-			blkLights[blkCount++] = { lx, ly, lz, hx * invH, hy * invH, hz * invH, L.r * cl.weight, L.g * cl.weight, L.b * cl.weight, sLayer };
+			m.lights[m.count++] = { lx, ly, lz, hx * invH, hy * invH, hz * invH, L.r * cl.weight, L.g * cl.weight, L.b * cl.weight, sLayer };
 		}
+	};
+
+	LightModel primary, other;
+	buildModel(isFloorBlock, repNrm, primary);
+	if (mixed) buildModel(!isFloorBlock, otherNrm, other);
+	const float dLightVal = mixed ? std::min(primary.dLightVal, other.dLightVal) : primary.dLightVal;
+	const bool pitchBlack = dLightVal >= 14.95f && glow == nullptr;
+	if (pitchBlack && !outlined && inArt && !suppressShadow2 && BlockAllOpaque(img, p, x, y, n)) {
+		FillBlock(dst, outW, n, 0xFF000000U);
+		return true;
 	}
+	// the floor model and the wall model, for a pixel whose normal faces up (nz > 0.85) or not
+	const LightModel &floorModel = isFloorBlock ? primary : other;
+	const LightModel &wallModel = isFloorBlock ? other : primary;
+	const float ambR = primary.ambR, ambG = primary.ambG, ambB = primary.ambB;
+	const BlockLight *blkLights = primary.lights;
+	const int blkCount = primary.count;
+	const bool anyShadow = primary.anyShadow || (mixed && other.anyShadow);
 
 	// Fast path for daylight exterior pixels (mode == 2) where no dynamic light actually contributes:
 	// fall back cleanly to the fast HD Sample() path (avoids 16x normal decode + tone-map on outer brazier/yard pixels).
-	if (daylightAdditive && blkCount == 0) {
+	if (daylightAdditive && blkCount == 0 && (!mixed || other.count == 0)) {
 		if (daylightUnlit != nullptr) *daylightUnlit = true;
 		return false;
 	}
 
 	// Fast path for images without normal maps OR ambient-only blocks (blkCount == 0): compute irradiance ONCE per 1x PalSurface pixel!
-	const bool flatLit = !hasNormal || blkCount == 0;
+	const bool flatLit = !hasNormal || (blkCount == 0 && !mixed);
 	float flatGainR = ambR, flatGainG = ambG, flatGainB = ambB;
 	float flatAddR = 0.0f, flatAddG = 0.0f, flatAddB = 0.0f;
 	if (!hasNormal && !pitchBlack && blkCount > 0) {
@@ -4936,9 +5128,6 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 		const __m128 vOne = _mm_set1_ps(1.0f);
 		const __m128 v022 = _mm_set1_ps(0.22f);
 		const __m128 v4095 = _mm_set1_ps(4095.0f);
-		const __m128 vAmbR = _mm_set1_ps(ambR);
-		const __m128 vAmbG = _mm_set1_ps(ambG);
-		const __m128 vAmbB = _mm_set1_ps(ambB);
 		const __m128 vGainR = _mm_set1_ps(flatGainR);
 		const __m128 vGainG = _mm_set1_ps(flatGainG);
 		const __m128 vGainB = _mm_set1_ps(flatGainB);
@@ -5052,32 +5241,38 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 			const int sy2 = anyShadow ? ((y << 1) + (j >> 1)) : 0;
 			const bool rowShadowValid = sx2InBounds && sy2 >= 0 && sy2 < ShadowH;
 			const size_t rowShadowOff = rowShadowValid ? static_cast<size_t>(sy2) * ShadowW + sx2_0 : 0;
-			const __m128 vFloorMask = isFloorBlock ? _mm_cmpeq_ps(vZero, vZero) : (isTileImg ? _mm_cmpgt_ps(vNz, v085) : vZero);
-
-			__m128 vDiffR = vAmbR;
-			__m128 vDiffG = vAmbG;
-			__m128 vDiffB = vAmbB;
-
-			if (rn[2] >= 216 && rn[5] >= 216 && rn[8] >= 216 && rn[11] >= 216) {
-				// Fast matte SSE2 path (stone floors, walls, dirt, wood)
-				for (int k = 0; k < blkCount; ++k) {
-					const BlockLight &bl = blkLights[k];
-					const __m128 vNdotl = _mm_add_ps(_mm_add_ps(_mm_mul_ps(vNx, _mm_set1_ps(bl.lx)), _mm_mul_ps(vNy, _mm_set1_ps(bl.ly))), _mm_mul_ps(vNz, _mm_set1_ps(bl.lz)));
-					__m128 vDiff = _mm_min_ps(vOne, _mm_max_ps(vZero, _mm_mul_ps(_mm_add_ps(vNdotl, vWWrap), vInvWrap)));
-					if (rowShadowValid && bl.shadowLayer >= 0) {
-						const uint8_t *sp = &ShadowLayers[bl.shadowLayer].map[rowShadowOff];
-						const float vs0 = sp[0] * (1.0f / 255.0f);
-						const float vs1 = sp[1] * (1.0f / 255.0f);
-						const __m128 vS = _mm_set_ps(vs1, vs1, vs0, vs0);
-						const __m128 vSprite = _mm_or_ps(_mm_and_ps(vFloorMask, vS), _mm_andnot_ps(vFloorMask, vOne));
-						vDiff = _mm_mul_ps(vDiff, vSprite);
+			const __m128 vAllLanes = _mm_cmpeq_ps(vZero, vZero);
+			const __m128 vUpLanes = _mm_cmpgt_ps(vNz, v085); // (the HD pixels whose normal faces up: the floor model's, in a mixed block)
+			const bool matte = rn[2] >= 216 && rn[5] >= 216 && rn[8] >= 216 && rn[11] >= 216;
+			// the four pixels' linear colour lit by the light model ``m`` (``floorLit``: the floor model, which sprite shadows fall on)
+			const auto shade4 = [&](const LightModel &m, bool floorLit, __m128 &oR, __m128 &oG, __m128 &oB) HD_INLINE_LAMBDA {
+				const __m128 vFloorMask = floorLit ? vAllLanes : (isTileImg ? vUpLanes : vZero);
+				__m128 vDiffR = _mm_set1_ps(m.ambR);
+				__m128 vDiffG = _mm_set1_ps(m.ambG);
+				__m128 vDiffB = _mm_set1_ps(m.ambB);
+				if (matte) {
+					// Fast matte SSE2 path (stone floors, walls, dirt, wood)
+					for (int k = 0; k < m.count; ++k) {
+						const BlockLight &bl = m.lights[k];
+						const __m128 vNdotl = _mm_add_ps(_mm_add_ps(_mm_mul_ps(vNx, _mm_set1_ps(bl.lx)), _mm_mul_ps(vNy, _mm_set1_ps(bl.ly))), _mm_mul_ps(vNz, _mm_set1_ps(bl.lz)));
+						__m128 vDiff = _mm_min_ps(vOne, _mm_max_ps(vZero, _mm_mul_ps(_mm_add_ps(vNdotl, vWWrap), vInvWrap)));
+						if (rowShadowValid && bl.shadowLayer >= 0) {
+							const uint8_t *sp = &ShadowLayers[bl.shadowLayer].map[rowShadowOff];
+							const float vs0 = sp[0] * (1.0f / 255.0f);
+							const float vs1 = sp[1] * (1.0f / 255.0f);
+							const __m128 vS = _mm_set_ps(vs1, vs1, vs0, vs0);
+							const __m128 vSprite = _mm_or_ps(_mm_and_ps(vFloorMask, vS), _mm_andnot_ps(vFloorMask, vOne));
+							vDiff = _mm_mul_ps(vDiff, vSprite);
+						}
+						vDiffR = _mm_add_ps(vDiffR, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wr)));
+						vDiffG = _mm_add_ps(vDiffG, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wg)));
+						vDiffB = _mm_add_ps(vDiffB, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wb)));
 					}
-					vDiffR = _mm_add_ps(vDiffR, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wr)));
-					vDiffG = _mm_add_ps(vDiffG, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wg)));
-					vDiffB = _mm_add_ps(vDiffB, _mm_mul_ps(vDiff, _mm_set1_ps(bl.wb)));
+					oR = _mm_mul_ps(vAr, vDiffR);
+					oG = _mm_mul_ps(vAg, vDiffG);
+					oB = _mm_mul_ps(vAb, vDiffB);
+					return;
 				}
-				store4ToneMapped(_mm_mul_ps(vAr, vDiffR), _mm_mul_ps(vAg, vDiffG), _mm_mul_ps(vAb, vDiffB), out);
-			} else {
 				// Full SSE2 diffuse + specular path (metal armor, weapons, glossy surfaces)
 				const __m128 vSpecPow = _mm_set_ps(re3.specPow, re2.specPow, re1.specPow, re0.specPow);
 				const __m128 vKSpec = _mm_set_ps(re3.kSpec, re2.kSpec, re1.kSpec, re0.kSpec);
@@ -5086,8 +5281,8 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 				__m128 vSpecR = vZero;
 				__m128 vSpecG = vZero;
 				__m128 vSpecB = vZero;
-				for (int k = 0; k < blkCount; ++k) {
-					const BlockLight &bl = blkLights[k];
+				for (int k = 0; k < m.count; ++k) {
+					const BlockLight &bl = m.lights[k];
 					const __m128 vNdotl = _mm_add_ps(_mm_add_ps(_mm_mul_ps(vNx, _mm_set1_ps(bl.lx)), _mm_mul_ps(vNy, _mm_set1_ps(bl.ly))), _mm_mul_ps(vNz, _mm_set1_ps(bl.lz)));
 					__m128 vSprite = vOne;
 					if (rowShadowValid && bl.shadowLayer >= 0) {
@@ -5117,12 +5312,32 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 						vSpecB = _mm_add_ps(vSpecB, _mm_mul_ps(vSpec, vWb));
 					}
 				}
-				store4ToneMapped(
-				    _mm_add_ps(_mm_mul_ps(vAr, _mm_add_ps(vDiffR, _mm_mul_ps(vMetal, vSpecR))), _mm_mul_ps(vDiel, vSpecR)),
-				    _mm_add_ps(_mm_mul_ps(vAg, _mm_add_ps(vDiffG, _mm_mul_ps(vMetal, vSpecG))), _mm_mul_ps(vDiel, vSpecG)),
-				    _mm_add_ps(_mm_mul_ps(vAb, _mm_add_ps(vDiffB, _mm_mul_ps(vMetal, vSpecB))), _mm_mul_ps(vDiel, vSpecB)),
-				    out);
+				oR = _mm_add_ps(_mm_mul_ps(vAr, _mm_add_ps(vDiffR, _mm_mul_ps(vMetal, vSpecR))), _mm_mul_ps(vDiel, vSpecR));
+				oG = _mm_add_ps(_mm_mul_ps(vAg, _mm_add_ps(vDiffG, _mm_mul_ps(vMetal, vSpecG))), _mm_mul_ps(vDiel, vSpecG));
+				oB = _mm_add_ps(_mm_mul_ps(vAb, _mm_add_ps(vDiffB, _mm_mul_ps(vMetal, vSpecB))), _mm_mul_ps(vDiel, vSpecB));
+			};
+			__m128 vCr, vCg, vCb;
+			shade4(primary, isFloorBlock, vCr, vCg, vCb);
+			if (mixed) {
+				__m128 vOr, vOg, vOb;
+				shade4(other, !isFloorBlock, vOr, vOg, vOb);
+				// each lane by both models in its share (upShare: the floor model's)
+				const __m128 vUp = _mm_loadu_ps(&upShare[j * 4]);
+				const __m128 vGround = _mm_loadu_ps(&onGround[j * 4]);
+				// wall + share * (floor - wall), off the diamond only what the floor adds (see groundState)
+				const auto mixChannel = [&](__m128 vPrim, __m128 vOth) HD_INLINE_LAMBDA {
+					const __m128 vFloor = isFloorBlock ? vPrim : vOth;
+					const __m128 vWall = isFloorBlock ? vOth : vPrim;
+					const __m128 vD = _mm_sub_ps(vFloor, vWall);
+					const __m128 vDPos = _mm_max_ps(vD, vZero);
+					const __m128 vDUsed = _mm_add_ps(vDPos, _mm_mul_ps(vGround, _mm_sub_ps(vD, vDPos)));
+					return _mm_add_ps(vWall, _mm_mul_ps(vUp, vDUsed));
+				};
+				vCr = mixChannel(vCr, vOr);
+				vCg = mixChannel(vCg, vOg);
+				vCb = mixChannel(vCb, vOb);
 			}
+			store4ToneMapped(vCr, vCg, vCb, out);
 		}
 		if (handledAll) return true;
 	}
@@ -5190,54 +5405,77 @@ bool SampleBlockDynamicLit(const HdImage &img, const PixelProvenance &p, int x, 
 						const bool pxShadowValid = s2Valid && sx2 >= 0 && sx2 < ShadowW;
 						const size_t pxShadowIdx = pxShadowValid ? sy2Row + sx2 : 0;
 
-						float diffR = ambR;
-						float diffG = ambG;
-						float diffB = ambB;
-						if (re.kSpec <= 0.02f) {
-							// Fast matte path (most stone floors, walls, dirt, wood): skip specular entirely
-							for (int k = 0; k < blkCount; ++k) {
-								const BlockLight &bl = blkLights[k];
-								float vSprite = 1.0f;
-								if (pxShadowValid && bl.shadowLayer >= 0)
-									vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
-								const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
-								const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
-								diffR += ndotlDiff * bl.wr;
-								diffG += ndotlDiff * bl.wg;
-								diffB += ndotlDiff * bl.wb;
-							}
-							cr = ar * diffR;
-							cg = ag * diffG;
-							cb = ab * diffB;
-						} else {
-							float specR = 0.0f;
-							float specG = 0.0f;
-							float specB = 0.0f;
-							for (int k = 0; k < blkCount; ++k) {
-								const BlockLight &bl = blkLights[k];
-								float vSprite = 1.0f;
-								if (pxShadowValid && bl.shadowLayer >= 0)
-									vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
-								const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
-								const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
-								diffR += ndotlDiff * bl.wr;
-								diffG += ndotlDiff * bl.wg;
-								diffB += ndotlDiff * bl.wb;
-								if (ndotlRaw > 0.0f) {
-									const float ndoth = nrm.nx * bl.hx + nrm.ny * bl.hy + nrm.nz * bl.hz;
-									if (ndoth > 0.15f) {
-										const float tSmooth = std::clamp(ndotlRaw * (1.0f / 0.15f), 0.0f, 1.0f);
-										const float smooth = tSmooth * tSmooth * (3.0f - 2.0f * tSmooth);
-										const float spec = re.kSpec * FastSpecPow(ndoth, re.specPow) * smooth * vSprite;
-										specR += spec * bl.wr;
-										specG += spec * bl.wg;
-										specB += spec * bl.wb;
+						// lit by the light model ``lm`` (a mixed block: each pixel by the model its own normal says, see below)
+						const auto shadePx = [&](const LightModel &lm, float &cr, float &cg, float &cb) HD_INLINE_LAMBDA {
+							float diffR = lm.ambR;
+							float diffG = lm.ambG;
+							float diffB = lm.ambB;
+							if (re.kSpec <= 0.02f) {
+								// Fast matte path (most stone floors, walls, dirt, wood): skip specular entirely
+								for (int k = 0; k < lm.count; ++k) {
+									const BlockLight &bl = lm.lights[k];
+									float vSprite = 1.0f;
+									if (pxShadowValid && bl.shadowLayer >= 0)
+										vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
+									const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
+									const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
+									diffR += ndotlDiff * bl.wr;
+									diffG += ndotlDiff * bl.wg;
+									diffB += ndotlDiff * bl.wb;
+								}
+								cr = ar * diffR;
+								cg = ag * diffG;
+								cb = ab * diffB;
+							} else {
+								float specR = 0.0f;
+								float specG = 0.0f;
+								float specB = 0.0f;
+								for (int k = 0; k < lm.count; ++k) {
+									const BlockLight &bl = lm.lights[k];
+									float vSprite = 1.0f;
+									if (pxShadowValid && bl.shadowLayer >= 0)
+										vSprite = ShadowLayers[bl.shadowLayer].map[pxShadowIdx] * (1.0f / 255.0f);
+									const float ndotlRaw = nrm.nx * bl.lx + nrm.ny * bl.ly + nrm.nz * bl.lz;
+									const float ndotlDiff = std::clamp((ndotlRaw + wWrap) * invWrap, 0.0f, 1.0f) * vSprite;
+									diffR += ndotlDiff * bl.wr;
+									diffG += ndotlDiff * bl.wg;
+									diffB += ndotlDiff * bl.wb;
+									if (ndotlRaw > 0.0f) {
+										const float ndoth = nrm.nx * bl.hx + nrm.ny * bl.hy + nrm.nz * bl.hz;
+										if (ndoth > 0.15f) {
+											const float tSmooth = std::clamp(ndotlRaw * (1.0f / 0.15f), 0.0f, 1.0f);
+											const float smooth = tSmooth * tSmooth * (3.0f - 2.0f * tSmooth);
+											const float spec = re.kSpec * FastSpecPow(ndoth, re.specPow) * smooth * vSprite;
+											specR += spec * bl.wr;
+											specG += spec * bl.wg;
+											specB += spec * bl.wb;
+										}
 									}
 								}
+								cr = ar * (diffR + re.metalMix * specR) + re.diel * specR;
+								cg = ag * (diffG + re.metalMix * specG) + re.diel * specG;
+								cb = ab * (diffB + re.metalMix * specB) + re.diel * specB;
 							}
-							cr = ar * (diffR + re.metalMix * specR) + re.diel * specR;
-							cg = ag * (diffG + re.metalMix * specG) + re.diel * specG;
-							cb = ab * (diffB + re.metalMix * specB) + re.diel * specB;
+						};
+						if (!mixed) {
+							shadePx(primary, cr, cg, cb);
+						} else {
+							const float up = upShare[j * n + i]; // (the floor model's share)
+							const float ground = onGround[j * n + i];
+							if (up >= 1.0f && ground >= 1.0f) {
+								shadePx(floorModel, cr, cg, cb);
+							} else if (up <= 0.0f) {
+								shadePx(wallModel, cr, cg, cb);
+							} else {
+								// wall + share * (floor - wall), off the diamond only what the floor adds (see groundState)
+								float fr, fg, fb;
+								shadePx(floorModel, fr, fg, fb);
+								shadePx(wallModel, cr, cg, cb);
+								const auto add = [&](float f, float w) { const float d = f - w, dp = std::max(d, 0.0f); return w + up * (dp + ground * (d - dp)); };
+								cr = add(fr, cr);
+								cg = add(fg, cg);
+								cb = add(fb, cb);
+							}
 						}
 					}
 
@@ -5418,6 +5656,214 @@ void TintBlock(uint32_t *block, int count, SDL_Color c, int times)
 	}
 }
 
+/**
+ * Edge smoothing between pillars. The layer picks the picture of each N x N block by the original pixel, so where two pillars meet the HD
+ * art changes along the 1997 masks: a straight edge of the art (a wall cap against what is behind it, a table against the floor, a lintel
+ * against the ground) is drawn as a staircase of N-pixel steps (8 x 4 for a 2:1 edge at scale 4, 16 x 8 in the Z zoom), as is the line
+ * where a wall's see-through part starts (the 1997 see-through masks) and a pillar's edge against the black the game fills unlit squares
+ * with. ComposeRows notes each pixel's owner (EdgeOwner: the pillar draw and whether it is its see-through part, or that black); afterwards
+ * (EdgeBlockRows, EdgeWriteRows, a band of rows per compose thread) every block of an owner with another owner beside it is drawn again:
+ * the owners of its 3 x 3 neighbourhood, smoothed with a Gaussian of one original pixel (EdgeTables), say how much of each HD pixel lies on
+ * its own side of the smooth edge, and the pixel is blended with the other owner's colour there (its nearest block's nearest HD pixel).
+ * Left alone: a block with another owner on two opposite sides (a feature one original pixel wide, a rope, a hanging sack: it would melt),
+ * a straight edge (owners that change along rows only or columns only: a wall's vertical side, a piece's level top or bottom), two floor pieces (a floor's diamond borders are its texture, not an edge), two owners of about the same colour (a floor that continues
+ * across), and anything that isn't a pillar (sprites, props and the panels keep their own edges). DEVILUTIONX_HD_EDGEAA=0 turns it off.
+ */
+constexpr uint32_t EdgeFloorBit = 1U << 30;
+constexpr uint32_t EdgeVoid = 0xFFFFFFFFU;
+std::vector<uint32_t> EdgeOwner; ///< per original pixel of the picture being composed (ComposeRows): 0 none, EdgeVoid, else a pillar draw
+int EdgeOwnerW = 0;              ///< its width, 0 while edge smoothing is off for the picture
+struct EdgeBlock {
+	uint32_t at; ///< frame index of the block's top-left HD pixel
+	uint32_t px[64];
+};
+std::vector<std::vector<EdgeBlock>> EdgeBlocks; ///< per compose thread: the blocks drawn again, written after every thread is done
+struct EdgeTables {
+	int n = 0;
+	std::vector<float> own;       ///< [n * n][512]: the smoothed share of the block's owner at each HD pixel, by which of the 3 x 3 are its
+	std::vector<uint8_t> nearest; ///< [n * n][256]: of the 8 neighbours (bit k), the one nearest each HD pixel (its index 0..8, 4 = none)
+};
+EdgeTables EdgeTab;
+
+bool EdgeAAEnabled()
+{
+	static const bool on = [] { const char *e = std::getenv("DEVILUTIONX_HD_EDGEAA"); return e == nullptr || std::atoi(e) != 0; }();
+	return on;
+}
+
+void PrepareEdgeTables(int n)
+{
+	if (EdgeTab.n == n) return;
+	EdgeTab.n = n;
+	EdgeTab.own.assign(static_cast<size_t>(n) * n * 512, 0.0f);
+	EdgeTab.nearest.assign(static_cast<size_t>(n) * n * 256, 4);
+	for (int j = 0; j < n; ++j) {
+		for (int i = 0; i < n; ++i) {
+			const float px = (i + 0.5f) / n - 0.5f, py = (j + 0.5f) / n - 0.5f;
+			float wt[9], dist[9];
+			float tot = 0;
+			for (int k = 0; k < 9; ++k) {
+				const float dx = px - (k % 3 - 1), dy = py - (k / 3 - 1);
+				dist[k] = dx * dx + dy * dy;
+				wt[k] = std::exp(-dist[k] / 2.0f); // (sigma: one original pixel)
+				tot += wt[k];
+			}
+			const size_t at = static_cast<size_t>(j * n + i);
+			for (int mask = 0; mask < 512; ++mask) {
+				float own = 0;
+				for (int k = 0; k < 9; ++k)
+					if ((mask >> k) & 1) own += wt[k];
+				EdgeTab.own[at * 512 + mask] = own / tot;
+			}
+			for (int mask = 0; mask < 256; ++mask) {
+				float best = 1e9f;
+				uint8_t pick = 4;
+				for (int b = 0; b < 8; ++b) {
+					if (((mask >> b) & 1) == 0) continue;
+					const int k = b < 4 ? b : b + 1; // (bit b of the 8 neighbours, the centre 4 left out)
+					if (dist[k] < best) {
+						best = dist[k];
+						pick = static_cast<uint8_t>(k);
+					}
+				}
+				EdgeTab.nearest[at * 256 + mask] = pick;
+			}
+		}
+	}
+}
+
+/** The owner ComposeRows notes for a pixel: its pillar draw (and see-through part and floor pass), the black of an unlit square, or none. */
+inline uint32_t EdgeOwnerOf(const HdImage *img, const PixelProvenance *p, uint8_t index)
+{
+	if (img != nullptr) {
+		if ((!img->isTile && !img->levelArt) || p->serial == 0) return 0;
+		const uint32_t draw = ((p->serial << 1) | (p->blend != 0 ? 1U : 0U)) & (EdgeFloorBit - 1);
+		return (draw != 0 ? draw : 2U) | (p->floor != 0 ? EdgeFloorBit : 0U);
+	}
+	return index == 0 && (p == nullptr || p->blend == 0) ? EdgeVoid : 0;
+}
+
+void EdgeBlockRows(const uint32_t *frame, int stride, int w, int h, int y0, int y1, std::vector<EdgeBlock> &out)
+{
+	const int n = EdgeTab.n;
+	constexpr float Gate = 6.0f;   // mean luma (0..255) difference across the edge below which the two sides count as one surface
+	constexpr float Width = 0.15f; // half the width of the soft edge, as a share of the smoothed owner weight (about one HD pixel each side)
+	const uint32_t *own = EdgeOwner.data();
+	const auto ownerAt = [&](int x, int y) -> uint32_t { return (x < 0 || y < 0 || x >= w || y >= h) ? 0 : own[static_cast<size_t>(y) * EdgeOwnerW + x]; };
+	const auto luma = [](uint32_t c) -> int64_t { return 299 * ((c >> 16) & 0xFF) + 587 * ((c >> 8) & 0xFF) + 114 * (c & 0xFF); };
+	for (int by = y0; by < y1; ++by) {
+		const uint32_t *row = own + static_cast<size_t>(by) * EdgeOwnerW;
+		for (int bx = 0; bx < w; ++bx) {
+			const uint32_t a = row[bx];
+			if (a == 0) continue;
+			const uint32_t l = bx > 0 ? row[bx - 1] : 0, r = bx + 1 < w ? row[bx + 1] : 0;
+			const uint32_t u = ownerAt(bx, by - 1), d = ownerAt(bx, by + 1);
+			const bool dl = l != a && l != 0, dr = r != a && r != 0, du = u != a && u != 0, dd = d != a && d != 0;
+			if (!(dl || dr || du || dd)) continue;
+			if ((l != a && r != a) || (u != a && d != a)) continue; // one original pixel wide: kept as it is
+			uint32_t nb[9];
+			for (int k = 0; k < 9; ++k)
+				nb[k] = ownerAt(bx + k % 3 - 1, by + k / 3 - 1);
+			// the other owner: the one beside it most (sides count twice, corners once)
+			uint32_t b = 0;
+			int bestW = 0;
+			for (int k = 0; k < 9; ++k) {
+				const uint32_t o = nb[k];
+				if (o == 0 || o == a) continue;
+				int wsum = 0;
+				for (int k2 = 0; k2 < 9; ++k2)
+					if (nb[k2] == o) wsum += (k2 % 2 == 1) ? 2 : 1;
+				if (wsum > bestW) {
+					bestW = wsum;
+					b = o;
+				}
+			}
+			if (b == 0) continue;
+			const bool floorPair = (a != EdgeVoid && (a & EdgeFloorBit) != 0) && (b != EdgeVoid && (b & EdgeFloorBit) != 0);
+			int maskA = 0, maskB = 0;
+			for (int k = 0; k < 9; ++k) {
+				if (nb[k] == a) maskA |= 1 << k;
+				if (k != 4 && nb[k] == b) maskB |= 1 << (k < 4 ? k : k - 1);
+			}
+			// a straight edge (the owners round it change along rows only, or columns only) is drawn as it is: only a staircase is smoothed
+			const auto uniform = [&](int a0, int step) {
+				const int bits = ((maskA >> a0) & 1) | (((maskA >> (a0 + step)) & 1) << 1) | (((maskA >> (a0 + 2 * step)) & 1) << 2);
+				return bits == 0 || bits == 7;
+			};
+			if ((uniform(0, 1) && uniform(3, 1) && uniform(6, 1)) || (uniform(0, 3) && uniform(1, 3) && uniform(2, 3))) continue;
+			// the two sides' colours: this block and the nearest side block of b
+			const uint32_t *blk = frame + static_cast<size_t>(by) * n * stride + static_cast<size_t>(bx) * n;
+			int side = -1;
+			for (const int k : { 1, 3, 5, 7, 0, 2, 6, 8 })
+				if (nb[k] == b) {
+					side = k;
+					break;
+				}
+			const uint32_t *oblk = frame + static_cast<size_t>(by + side / 3 - 1) * n * stride + static_cast<size_t>(bx + side % 3 - 1) * n;
+			// how much the two differ where they meet: the HD pixels on either side of the shared edge (a side block), pixel by pixel, so a
+			// change of texture counts as much as a change of brightness; a corner block: the two blocks' means
+			int64_t diff = 0;
+			if (side % 2 == 1) {
+				const int dx = side % 3 - 1, dy = side / 3 - 1;
+				for (int t = 0; t < n; ++t) {
+					const int ai = dx < 0 ? 0 : dx > 0 ? n - 1
+					                                   : t,
+					          aj = dy < 0 ? 0 : dy > 0 ? n - 1
+					                                   : t;
+					const int bi = dx < 0 ? n - 1 : dx > 0 ? 0
+					                                       : t,
+					          bj = dy < 0 ? n - 1 : dy > 0 ? 0
+					                                       : t;
+					diff += std::abs(luma(blk[static_cast<size_t>(aj) * stride + ai]) - luma(oblk[static_cast<size_t>(bj) * stride + bi]));
+				}
+				diff *= n; // (as if over n x n pixels)
+			} else {
+				int64_t lumA = 0, lumB = 0;
+				for (int j = 0; j < n; ++j)
+					for (int i = 0; i < n; ++i) {
+						lumA += luma(blk[static_cast<size_t>(j) * stride + i]);
+						lumB += luma(oblk[static_cast<size_t>(j) * stride + i]);
+					}
+				diff = std::abs(lumA - lumB);
+			}
+			// (two floor pieces: their diamond borders are texture, kept unless what meets there is a real edge, a parapet's top against
+			// the dark floor beside it: three times the gate)
+			if (diff < static_cast<int64_t>((floorPair ? 3.0f : 1.0f) * Gate * 1000.0f) * n * n) continue;
+			EdgeBlock eb;
+			eb.at = static_cast<uint32_t>(blk - frame);
+			bool changed = false;
+			for (int j = 0; j < n; ++j) {
+				for (int i = 0; i < n; ++i) {
+					const size_t t = static_cast<size_t>(j * n + i);
+					const uint32_t mine = blk[static_cast<size_t>(j) * stride + i];
+					const float cov = std::clamp((EdgeTab.own[t * 512 + maskA] - 0.5f) / (2 * Width) + 0.5f, 0.0f, 1.0f);
+					if (cov >= 1.0f) {
+						eb.px[t] = mine;
+						continue;
+					}
+					const int k = EdgeTab.nearest[t * 256 + maskB];
+					const int sx = std::clamp(bx * n + i, (bx + k % 3 - 1) * n, (bx + k % 3 - 1) * n + n - 1);
+					const int sy = std::clamp(by * n + j, (by + k / 3 - 1) * n, (by + k / 3 - 1) * n + n - 1);
+					const uint32_t theirs = frame[static_cast<size_t>(sy) * stride + sx];
+					const uint32_t c8 = static_cast<uint32_t>(cov * 256.0f + 0.5f);
+					const auto mix = [&](int s) { return ((((mine >> s) & 0xFF) * c8 + ((theirs >> s) & 0xFF) * (256 - c8) + 128) >> 8) << s; };
+					eb.px[t] = 0xFF000000U | mix(16) | mix(8) | mix(0);
+					changed = true;
+				}
+			}
+			if (changed) out.push_back(eb);
+		}
+	}
+}
+
+void EdgeWriteRows(uint32_t *frame, int stride, const std::vector<EdgeBlock> &blocks)
+{
+	const int n = EdgeTab.n;
+	for (const EdgeBlock &eb : blocks)
+		for (int j = 0; j < n; ++j)
+			std::memcpy(frame + eb.at + static_cast<size_t>(j) * stride, eb.px + j * n, sizeof(uint32_t) * n);
+}
+
 void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frameStride, std::atomic<int> *nextRow = nullptr, int chunk = 0)
 {
 	const int w = pal->w;
@@ -5525,6 +5971,7 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 	};
 	auto runRange = [&](int ry0, int ry1) {
 		for (int y = ry0; y < ry1; ++y) {
+			uint32_t *ownerRow = EdgeOwnerW == w ? &EdgeOwner[static_cast<size_t>(y) * EdgeOwnerW] : nullptr; // (edge smoothing: each pixel's owner)
 			for (int x = 0; x < w; ++x) {
 				const size_t at = static_cast<size_t>(y) * pal->pitch + x;
 				const uint8_t index = pixels[at];
@@ -5533,7 +5980,9 @@ void ComposeRows(SDL_Surface *pal, int y0, int y1, uint32_t *frameBuf, int frame
 				uint32_t *dst = &frameBuf[static_cast<size_t>(y) * n * outW + static_cast<size_t>(x) * n];
 				const PixelProvenance *p = havePlane ? &Src.plane[at] : nullptr; // (PrepareRows cleared the pixels drawn before the view was drawn anew)
 				const HdImage *img = p != nullptr && p->image != 0 && p->written == index ? &Images[p->image] : nullptr;
+				if (ownerRow != nullptr) ownerRow[x] = EdgeOwnerOf(img, p, index);
 				if (img == nullptr && p != nullptr && zoomed(*p, index, x, y)) {
+					if (ownerRow != nullptr) ownerRow[x] = 0;
 					zoomBlock(x, y, dst, outW);
 					continue;
 				}
@@ -6141,6 +6590,14 @@ struct ComposePool {
 		}
 		const int y0 = t * rows;
 		const int y1 = std::min(pal->h, y0 + rows);
+		if (myPhase == 6) { // edge smoothing (EdgeBlockRows): this thread's band, read only
+			if (y0 < y1) EdgeBlockRows(buf, stride, pal->w, pal->h, y0, y1, EdgeBlocks[t]);
+			return;
+		}
+		if (myPhase == 7) { // ... and its blocks written, once every band is read
+			EdgeWriteRows(buf, stride, EdgeBlocks[t]);
+			return;
+		}
 		if (y0 < y1) RunBand(myPhase, pal, buf, stride, y0, y1);
 	}
 
@@ -6302,9 +6759,24 @@ void ComposePass(SDL_Surface *pal, uint32_t *frameBuf, int frameStride)
 		PrepareGrades(pal->format->palette->colors);
 	}
 	PrepareDynamicLighting(pal);
+	const bool edges = havePlane && EdgeAAEnabled() && Scale >= 2 && Scale <= 8;
+	if (edges) {
+		PrepareEdgeTables(Scale);
+		EdgeOwner.resize(static_cast<size_t>(pal->w) * pal->h); // (ComposeRows writes every pixel's)
+		EdgeOwnerW = pal->w;
+	}
 	{
 		const PhaseTimer timer(perf::Rows);
 		pool.Dispatch(2, pal, frameBuf, frameStride, rows, grading);
+	}
+	if (edges) {
+		const PhaseTimer timer(perf::Edges);
+		EdgeBlocks.resize(std::max(threads, 1));
+		for (auto &v : EdgeBlocks)
+			v.clear();
+		pool.Dispatch(6, pal, frameBuf, frameStride, rows, grading);
+		pool.Dispatch(7, pal, frameBuf, frameStride, rows, grading);
+		EdgeOwnerW = 0;
 	}
 	if (!Src.overlays->empty()) {
 		// by bands of rows on the compose threads (perf-1201: 30-55 ms on the main thread in a fight); each band takes the layers in their
@@ -8197,6 +8669,7 @@ void RunSpritePreload(const PreloadJob &job, size_t threads, bool budgeted, cons
 			item.img.world = !item.fx; // (as ImageId has them)
 			item.img.figure = isFigure && !item.fx;
 			item.img.monster = isMonster && !item.fx;
+			item.img.levelArt = !item.fx && LevelArtFile(item.file);
 			item.img.fxDx = item.fxDx;
 			item.img.fxDy = item.fxDy;
 			item.img.lastUse = finishNow;
@@ -8448,6 +8921,10 @@ void PreloadTileset(std::string_view name, int rows)
 			PaletteCount = static_cast<uint32_t>(PaletteKeys.size());
 			RecordPaletteRef(item.img.palette, item.img);
 			item.img.world = true;
+			// (as ImageId has them: without, a preloaded pillar is lit by the dynamic lights as a sprite standing on its picture's bottom row,
+			// so neighbouring pillars disagree on where their pixels are and the light steps along their 1997 outlines)
+			item.img.isTile = item.file.rfind("tile/", 0) == 0;
+			item.img.isProp = item.file.rfind("prop/", 0) == 0;
 			item.img.lastUse = finishNow;
 			item.img.untouched = true;
 			Images.push_back(std::move(item.img));

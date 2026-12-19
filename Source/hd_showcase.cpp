@@ -302,6 +302,9 @@ void AfterGameTick()
 		if (index >= 0 && static_cast<size_t>(index) < Towners.size()) ViewPosition = Towners[index].position;
 	} else if (command.verb == "view") {
 		ViewPosition = { Int(command, 0), Int(command, 1) };
+	} else if (command.verb == "zoom") {
+		// zoom <on|off>: the game's Z key (twice the size, half the squares) (tile-seams-1218)
+		ZoomView = command.args.empty() || command.args[0] != "off";
 	} else if (command.verb == "wait") {
 		TicksToWait = Int(command, 0);
 	} else if (command.verb == "sfxstorm" && !command.args.empty()) {
